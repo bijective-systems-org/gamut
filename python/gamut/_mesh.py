@@ -4,7 +4,7 @@ names PyVista uses, and the way to a PyVista mesh and back."""
 from __future__ import annotations
 
 import warnings
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from typing import Any, Callable
 
 import numpy as np
@@ -18,16 +18,67 @@ REORDER = {11: (12, (0, 1, 3, 2, 4, 5, 7, 6)),   # voxel -> hexahedron
            8: (9, (0, 1, 3, 2))}                  # pixel -> quadrilateral
 
 
-class _Data(Mapping):
-    """The arrays on the points or the cells of a mesh, by name. Those of a
-    study are read when they are first asked for."""
+def _unmasked(what: str, value: Any) -> None:
+    if isinstance(value, np.ma.MaskedArray) and np.ma.count_masked(value):
+        raise GamutError("", f"{what} holds masked values. For a result that a run does not have, give the reason, "
+                             "such as \"failed\"; for a field that misses some values, add it as a column, with a "
+                             "reason for each", what)
 
-    def __init__(self, given: Mapping[str, Any] | None = None, *, names: list[str] = [],
+
+def _numbers(what: str, value: Any) -> np.ndarray:
+    """`value` as float64, float32 or int64, exactly as given. Anything but real
+    numbers is refused."""
+    if isinstance(value, (list, tuple)):
+        # Each on its own: in one array a boolean or a large whole number beside a
+        # fraction would become another number before it could be seen.
+        whole = [a for a in (_numbers(what, part) for part in value if not isinstance(part, float)) if a.dtype == np.int64]
+        if np.asarray(value).dtype.kind == "f" and \
+                any(np.any(a.astype(np.float64).astype(object) != a.astype(object)) for a in whole):
+            raise GamutError("", f"{what}: a whole number too large for float64 stands beside a fraction", what)
+    elif not isinstance(value, (int, float)) and not (hasattr(value, "dtype") and hasattr(value, "__array__")):
+        raise TypeError(f"{what}: numbers are needed, as a number, a list or a NumPy array, not "
+                        f"{type(value).__name__}")
+    _unmasked(what, value)
+    a = np.asarray(value)
+    if a.dtype.kind not in "fiu":
+        raise TypeError(f"{what}: numbers are needed, not {a.dtype}")
+    if a.dtype.kind == "f":
+        if a.dtype.itemsize > 8:
+            raise TypeError(f"{what}: {a.dtype} does not fit float64; convert it first")
+        a = a.astype(np.float32 if a.dtype.itemsize <= 4 else np.float64)
+    else:
+        a = _lib.int64_exactly(a, what)
+    return np.array(a, order="C", ndmin=0)
+
+
+class _Data(MutableMapping):
+    """The arrays on the points or the cells of a mesh, by name, as a
+    dictionary. Those of a study are read when they are first asked for, and an array
+    put here changes this mesh alone."""
+
+    def __init__(self, given: Mapping[str, Any] | None = None, *, mesh: Mesh, what: str, names: list[str] = [],
                  read: Callable[[str], np.ndarray] | None = None) -> None:
         self._held: dict[str, Any] = {name: None for name in names}
-        self._read = read
-        for name, values in (given or {}).items():
-            self._held[name] = np.asarray(values)
+        self._read, self._mesh, self._what = read, mesh, what
+        self.update(given or {})
+
+    def __setitem__(self, name: str, values: Any) -> None:
+        if not isinstance(name, str):
+            raise TypeError(f"the name of an array is text, not {name!r}")
+        _unmasked(name, values)
+        a = np.asarray(values)
+        if isinstance(values, (list, tuple)) and a.dtype.kind in "fiu":
+            a = _numbers(name, values)            # no whole number was rounded, no boolean made one
+        n = self._mesh.n_points if self._what == "point" else self._mesh.n_cells
+        if a.ndim == 0 or len(a) != n:
+            raise GamutError("", f"{name} needs one value per {self._what}, {n}, not an array of shape {a.shape}")
+        self._held[name] = a
+
+    def __getstate__(self) -> dict[str, Any]:     # a copy, or a pickle, has the arrays and no study
+        return {**self.__dict__, "_held": dict(self), "_read": None}
+
+    def __delitem__(self, name: str) -> None:
+        del self._held[name]
 
     def __getitem__(self, name: str) -> np.ndarray:
         if self._held[name] is None and self._read is not None:
@@ -44,13 +95,40 @@ class _Data(Mapping):
         return f"{{{', '.join(self._held)}}}"
 
 
-def _ids(given: Any, n: int, what: str) -> np.ndarray:
-    if given is None:
-        return np.arange(n, dtype=np.int64)
-    ids = np.array(_lib.int64_exactly(given, what)).reshape(-1)
-    if ids.size != n:
-        raise GamutError("", f"{what}: {ids.size} given for {n}")
-    return ids
+def _whole(what: str) -> property:
+    """An array of a mesh that is one list of whole numbers, checked when it is set."""
+    held = "_" + what
+
+    def get(mesh: Mesh) -> np.ndarray:
+        return getattr(mesh, held)
+
+    def put(mesh: Mesh, given: Any) -> None:
+        a = np.array(_lib.int64_exactly(given, what))
+        if a.ndim != 1:
+            raise GamutError("", f"{what} are one list of whole numbers, not an array of shape {a.shape}")
+        if what == "celltypes":
+            if a.size and not 0 <= a.min() <= a.max() <= 255:
+                raise GamutError("", "a cell type is a VTK type from 0 to 255")
+            a = a.astype(np.uint8)
+        setattr(mesh, held, a)
+    return property(get, put)
+
+
+def _own_ids(what: str, count: str) -> property:
+    """The numbers of the points or cells: counted unless they are given."""
+    held = "_" + what
+
+    def get(mesh: Mesh) -> np.ndarray:
+        own = getattr(mesh, held)
+        return np.arange(getattr(mesh, count), dtype=np.int64) if own is None else own
+
+    def put(mesh: Mesh, given: Any) -> None:
+        if given is not None:
+            given = np.array(_lib.int64_exactly(given, what))
+            if given.shape != (getattr(mesh, count),):
+                raise GamutError("", f"{what}: {given.size} given for {getattr(mesh, count)}")
+        setattr(mesh, held, given)
+    return property(get, put)
 
 
 class Mesh:
@@ -78,29 +156,60 @@ class Mesh:
                 raise GamutError("", "a PyVista mesh brings its own cells; leave cells out")
             points, cells, points_in, cells_in = _from_pyvista(points)
             point_data, cell_data = {**points_in, **(point_data or {})}, {**cells_in, **(cell_data or {})}
-        pts = _lib.as_array(points, "points")
-        if pts.ndim != 2 or not 1 <= pts.shape[1] <= 3:
-            raise GamutError("", f"points are one row of 1 to 3 coordinates per point, not an array of shape {pts.shape}")
-        self.points = pts.astype(np.float32 if pts.dtype == np.float32 else np.float64)
+        self.points = points
         if cells is None:
             cells = ([], [0], [])
         if not isinstance(cells, (tuple, list)) or len(cells) != 3:
             raise GamutError("", "cells are three arrays, (celltypes, cell_offsets, cell_connectivity): a VTK type per "
                                  "cell; where each cell starts, with the total last; and the points of the cells")
-        types, self.cell_offsets, self.cell_connectivity = (
-            np.array(_lib.int64_exactly(a, what)).reshape(-1)
-            for a, what in zip(cells, ("cell types", "cell offsets", "cell connectivity")))
-        if types.size and not 0 <= types.min() <= types.max() <= 255:
-            raise GamutError("", "a cell type is a VTK type from 0 to 255")
-        self.celltypes = types.astype(np.uint8)
-        self.point_data: Mapping[str, np.ndarray] = _Data(point_data)
-        self.cell_data: Mapping[str, np.ndarray] = _Data(cell_data)
-        self.point_ids = _ids(point_ids, self.n_points, "point_ids")
-        self.cell_ids = _ids(cell_ids, self.n_cells, "cell_ids")
+        self.celltypes, self.cell_offsets, self.cell_connectivity = cells
+        self._point_data = _Data(point_data, mesh=self, what="point")
+        self._cell_data = _Data(cell_data, mesh=self, what="cell")
+        self.point_ids, self.cell_ids = point_ids, cell_ids
         self.units: str | None = None
         self.name: str | None = None
         self.shape_id: int | None = None
         self._units: Mapping[str, str] = {}      # of its data, for to_pyvista
+
+    celltypes = _whole("celltypes")
+    cell_offsets = _whole("cell_offsets")
+    cell_connectivity = _whole("cell_connectivity")
+    point_ids = _own_ids("point_ids", "n_points")
+    cell_ids = _own_ids("cell_ids", "n_cells")
+
+    @property
+    def points(self) -> np.ndarray:
+        """One row of 1 to 3 coordinates per point."""
+        return self._points
+
+    @points.setter
+    def points(self, given: Any) -> None:
+        a = _numbers("points", given)
+        if a.ndim != 2 or not 1 <= a.shape[1] <= 3:
+            raise GamutError("", f"points are one row of 1 to 3 coordinates per point, not an array of shape {a.shape}")
+        if a.dtype == np.int64:
+            if np.any(a.astype(np.float64).astype(object) != a.astype(object)):
+                raise GamutError("", "points: a whole number is too large for float64")
+            a = a.astype(np.float64)
+        self._points = a
+
+    @property
+    def point_data(self) -> MutableMapping[str, np.ndarray]:
+        """The arrays on the points, by name: `mesh.point_data["p"] = values`."""
+        return self._point_data
+
+    @point_data.setter
+    def point_data(self, given: Mapping[str, Any]) -> None:
+        self._point_data = given if isinstance(given, _Data) else _Data(given, mesh=self, what="point")
+
+    @property
+    def cell_data(self) -> MutableMapping[str, np.ndarray]:
+        """The arrays on the cells, by name."""
+        return self._cell_data
+
+    @cell_data.setter
+    def cell_data(self, given: Mapping[str, Any]) -> None:
+        self._cell_data = given if isinstance(given, _Data) else _Data(given, mesh=self, what="cell")
 
     @property
     def n_points(self) -> int:
@@ -126,7 +235,7 @@ class Mesh:
         The arrays of `point_data` and `cell_data` come with it, a vector as one
         array. `point_ids` and `cell_ids` are arrays too; a filter that makes new
         points, such as a slice, gives them IDs that mean nothing. The units are
-        text in `field_data["units"]`. A field with two or more axes of its own is
+        text in `field_data["units"]`. A missing value is NaN there, and `study.reasons` says why. A field with two or more axes of its own is
         left out with a warning, since VTK has no place for it."""
         try:
             import pyvista as pv
@@ -145,14 +254,20 @@ class Mesh:
                 values = ours[name]
                 if np.ndim(values) > 2:
                     left.append(name)
-                else:
+                    continue
+                try:
                     theirs[name] = values
+                except ValueError:                # VTK has ASCII text alone
+                    warnings.warn(f"{name} is left out of the PyVista mesh, which holds no text beyond ASCII", stacklevel=2)
         if left:
             warnings.warn(f"left out of the PyVista mesh, which holds at most one axis beside the points or cells: "
                           f"{', '.join(left)}", stacklevel=2)
-        out.point_data["point_ids"] = self.point_ids
-        if self.n_cells:
-            out.cell_data["cell_ids"] = self.cell_ids
+        for name, ids, data in (("point_ids", self.point_ids, out.point_data), ("cell_ids", self.cell_ids, out.cell_data)):
+            if name in data:                      # a field of that name is what the study holds
+                warnings.warn(f"the mesh has a field called {name}, so the IDs themselves are left out of the PyVista "
+                              "mesh", stacklevel=2)
+            elif len(ids) == len(self.point_ids if name == "point_ids" else self.celltypes) and len(ids):
+                data[name] = ids
         units = {**({"points": self.units} if self.units else {}), **self._units}
         if units:
             out.field_data["units"] = [f"{name} {u}" for name, u in units.items()]

@@ -15,38 +15,23 @@ import numpy as np
 
 from . import _lib
 from ._lib import GamutError, b, call, file_path
-from ._mesh import Mesh
+from ._mesh import Mesh, _numbers, _unmasked
 from ._open import REASONS, _alone, _pointer
 
 _CODES = {word: code for code, word in enumerate(REASONS.tolist())}
 
 
-def _numbers(what: str, value: Any) -> np.ndarray:
-    """`value` as float64, float32 or int64, exactly as given. Anything but real
-    numbers is refused."""
-    if isinstance(value, (list, tuple)):
-        # Each on its own: in one array a boolean or a large whole number beside a
-        # fraction would become another number before it could be seen.
-        for part in value:
-            if not isinstance(part, float):
-                _numbers(what, part)
-    elif not isinstance(value, (int, float)) and not (hasattr(value, "dtype") and hasattr(value, "__array__")):
-        raise TypeError(f"{what}: numbers are needed, as a number, a list or a NumPy array, not "
-                        f"{type(value).__name__}")
-    if isinstance(value, np.ma.MaskedArray) and np.ma.count_masked(value):
-        raise GamutError("", f"{what} holds masked values. For a result that a run does not have, give the reason, "
-                             "such as \"failed\"; for a field that misses some values, add it as a column, with a "
-                             "reason for each", what)
-    a = np.asarray(value)
-    if a.dtype.kind not in "fiu":
-        raise TypeError(f"{what}: numbers are needed, not {a.dtype}")
-    if a.dtype.kind == "f":
-        if a.dtype.itemsize > 8:
-            raise TypeError(f"{what}: {a.dtype} does not fit float64; convert it first")
-        a = a.astype(np.float32 if a.dtype.itemsize <= 4 else np.float64)
-    else:
-        a = _lib.int64_exactly(a, what)
-    return np.array(a, order="C", ndmin=0)
+def _whole(what: str, given: Any) -> np.ndarray:
+    """A list of whole numbers as int64."""
+    a = np.array(_lib.int64_exactly(given, what))
+    if a.ndim > 1:
+        raise GamutError("", f"{what} is one list of whole numbers, not an array of shape {a.shape}")
+    return a.reshape(-1)
+
+
+def _names(given: Any) -> list[str]:
+    """One name, or a list of them."""
+    return [given] if isinstance(given, str) else list(given)
 
 
 def _is_text(a: Any) -> bool:
@@ -56,6 +41,7 @@ def _is_text(a: Any) -> bool:
 
 def _texts(what: str, values: Any) -> list[str]:
     """One text per value: a category, "true" or "false" for a boolean."""
+    _unmasked(what, values)
     out = []
     for x in np.asarray(values).reshape(-1).tolist() if not isinstance(values, (list, tuple)) else values:
         if isinstance(x, (bool, np.bool_)):
@@ -124,7 +110,13 @@ def _axis(what: str, given: Any) -> dict[str, Any]:
         given = {"labels": given}
     out = _entries(what, given)
     if "coordinates" in out:
-        out["coordinates"] = _numbers(what, out["coordinates"]).reshape(-1)
+        out["coordinates"] = _numbers(what, out["coordinates"]).astype(np.float64)
+        if out["coordinates"].ndim != 1:
+            raise GamutError("", f"{what}: coordinates are one list of numbers, not an array of shape "
+                                 f"{out['coordinates'].shape}", what)
+    elif "labels" in out and not isinstance(out["labels"], str) and \
+            any(isinstance(x, (int, float, np.number)) for x in np.asarray(out["labels"], dtype=object).flat):
+        raise GamutError("", f"{what}: an axis of numbers has units, as ([10.0, 20.0], \"Hz\")", what)
     return out
 
 
@@ -210,17 +202,19 @@ class Columns:
             if first is not None:
                 first = _mesh(first, name)
             rest = each
-        rows = None if shape_of_row is None else np.array(_lib.int64_exactly(shape_of_row, "shape_of_row")).reshape(-1)
-        ids = None if shape_ids is None else np.array(_lib.int64_exactly(shape_ids, "shape_ids")).reshape(-1)
+        rows = None if shape_of_row is None else _whole("shape_of_row", shape_of_row)
+        ids = None if shape_ids is None else _whole("shape_ids", shape_ids)
+        if counts is not None and varies != "mesh":
+            raise GamutError("", f"{name}: counts are for a mesh that varies as \"mesh\"; leave them out")
         if varies is not None:
             if group is not None:
                 n_shapes = -1 if counts is None else len(counts[0])
             else:
-                n_shapes = ids.size if ids is not None else self._row_count() if rows is None else int(rows.max()) + 1 if rows.size \
-                    else 0
+                n_shapes = len(mesh) if isinstance(mesh, (list, tuple)) else ids.size if ids is not None else \
+                    self._row_count() if rows is None else int(rows.max(initial=-1)) + 1
         sizes = [None, None, 0]
         if varies == "mesh":
-            sizes = [*(np.array(_lib.int64_exactly(c, "counts")).reshape(-1) for c in counts[:2]), int(counts[2])]
+            sizes = [*(_whole("counts", c) for c in counts[:2]), int(counts[2])]
             if sizes[0].size != n_shapes or sizes[1].size != n_shapes:
                 raise GamutError("", f"{name}: counts has {sizes[0].size} numbers of points and {sizes[1].size} of cells "
                                      f"for {n_shapes} shapes")
@@ -269,13 +263,15 @@ class Columns:
 
         The other words are those of a declaration in `create`."""
         self._need_columns()
-        entries = {"units": units, "role": role, "mesh": mesh, "at": at, "axes": list(axes) or None, "dtype": dtype,
-                   "lower": lower, "upper": upper, "vector": None if vector is None else list(vector), "of": of,
+        entries = {"units": units, "role": role, "mesh": mesh, "at": at, "axes": _names(axes) or None, "dtype": dtype,
+                   "lower": lower, "upper": upper, "vector": None if vector is None else _names(vector), "of": of,
                    "statistic": statistic, "q": q, "method": method, "with_respect_to": with_respect_to,
                    "run_group": run_group, "long_name": long_name, "description": description}
         entries = _entries(name, {k: v for k, v in entries.items() if v is not None})
-        in_parts = isinstance(values, Iterator) or \
-            isinstance(values, (list, tuple)) and any(isinstance(v, (np.ndarray, tuple)) for v in values)
+        # A list is a table of numbers, and one of arrays, or of arrays with their reasons, is parts.
+        in_parts = isinstance(values, Iterator) or isinstance(values, (list, tuple)) and any(
+            isinstance(v, np.ndarray) and v.ndim > 0 or isinstance(v, tuple) and len(v) == 2 and
+            isinstance(v[0], (np.ndarray, list, tuple)) for v in values)
         if in_parts and reasons is not None:
             raise GamutError("", f"{name}: give the reasons of parts with each part, as (values, reasons)")
         parts = iter(values) if in_parts else iter([(values, reasons)])
@@ -300,16 +296,22 @@ class Columns:
         if reasons is None:
             return a, None
         words = np.asarray(reasons)
+        if words.dtype.kind == "O" and any(not isinstance(w, str) for w in words.flat):
+            raise GamutError("", f"{name}: a reason is text, \"\" where there is a value")
         if words.shape != a.shape:
             raise GamutError("", f"{name}: reasons have the shape {words.shape} and the values {a.shape}")
         if words.dtype.kind in "iu":              # the codes of gamut.exchange, which the core checks
-            return a, np.array(np.clip(words, 0, 255), dtype=np.uint8, order="C")
+            if words.size and not 0 <= int(words.min()) <= int(words.max()) < len(REASONS):
+                raise GamutError("", f"{name}: a reason code is 0 to {len(REASONS) - 1}, not "
+                                     f"{words.min() if words.min() < 0 else words.max()}")
+            return a, np.array(words, dtype=np.uint8, order="C", ndmin=0)
         known, at = np.unique(words, return_inverse=True)
         for word in known.tolist():
             if word not in _CODES:
                 raise GamutError("", f"{name}: the reason {word!r} is none of \"\", " +
                                      ", ".join(f'"{w}"' for w in REASONS[1:]))
-        return a, np.array([_CODES[w] for w in known.tolist()] or [0], dtype=np.uint8)[at].reshape(a.shape)
+        codes = np.array([_CODES[w] for w in known.tolist()] or [0], dtype=np.uint8)
+        return a, np.asarray(codes[at]).reshape(a.shape)
 
     @_alone
     def add_label(self, name: str, values: Any, *, role: str | None = None, categories: Sequence[str] | None = None,
@@ -323,10 +325,11 @@ class Columns:
         those that come first, and others follow as they appear. One that `create`
         declared in `labels` needs only its values."""
         self._need_columns()
-        entries = {k: v for k, v in (("role", role), ("categories", None if categories is None else list(categories)),
+        entries = {k: v for k, v in (("role", role), ("categories", None if categories is None else _names(categories)),
                                      ("mesh", mesh), ("at", at), ("long_name", long_name),
                                      ("description", description)) if v is not None}
         texts = codes = None
+        _unmasked(name, values)
         given = np.asarray(values)
         if given.dtype.kind in "iu":
             codes = np.array(_lib.int64_exactly(given, name)).reshape(-1)
@@ -375,12 +378,16 @@ class NewStudy(Columns):
             _lib._lib.gamut_writer_free(h)
 
     @_alone
-    def close(self) -> None:
+    def close(self, path: Any = None) -> None:
         """Finishes the file. A refusal keeps what was added, so that it can be
-        called again; the file is not there until it succeeds, or for gamut/1
+        called again, for gamut/2 also with another `path`, as when the first was
+        taken meanwhile. The file is not there until it succeeds, or for gamut/1
         not finished."""
         if self._h is None:
             return
+        if path is not None:
+            self._call("gamut_writer_move", file_path(path))
+            self.path = os.fspath(path)
         remark = self._call("gamut_writer_finish")
         self._free()
         if remark:
@@ -407,7 +414,12 @@ class NewStudy(Columns):
                     self._free()
                 raise
             return
+        lost = self._runs if self.format == "gamut/2" and not self._columns else 0
         self._give_up()
+        if lost:
+            warnings.warn(f"{self.path} was not written: an error ended the block, and with it the {lost} "
+                          f"run{'s' * (lost != 1)} added so far. gamut/2 writes them when the study is closed; "
+                          "gamut/1 has each on the disk at once", stacklevel=2)
 
     def __del__(self) -> None:
         if getattr(self, "_h", None) is None:
@@ -417,6 +429,15 @@ class NewStudy(Columns):
         if self.format == "gamut/2" and (runs or columns):
             warnings.warn(f"{self.path} was not written: its study was never closed. Use it in a with block, or call "
                           "close()", stacklevel=2)
+
+    def __copy__(self) -> Any:
+        raise TypeError("a study being written cannot be copied")
+
+    def __deepcopy__(self, memo: Any) -> Any:
+        return self.__copy__()
+
+    def __reduce__(self) -> Any:
+        raise TypeError("a study being written cannot be pickled")
 
     def __repr__(self) -> str:
         state = "closed" if self._h is None else "written by column" if self._columns else f"{self._runs} runs so far"
@@ -560,22 +581,22 @@ class _Notes:
 
 
 def _points(m: Mesh) -> tuple[np.ndarray, tuple[Any, Any]]:
-    """The points as stored, and the IDs of points and cells where they are not
-    their positions."""
-    points = _lib.as_array(m.points, "points")
-    if points.dtype not in (np.float32, np.float64):
-        points = points.astype(np.float64)
+    """The points as stored, and the IDs of points and cells where the mesh has its
+    own. C reads as many as the counts say, so what was changed since is checked."""
+    points = m.points
     ids = []
-    for own, n in ((m.point_ids, m.n_points), (m.cell_ids, m.n_cells)):
-        own = np.ascontiguousarray(own, np.int64)
-        ids.append(None if own.size == n and np.array_equal(own, np.arange(n)) else _pointer(own))
+    for what, own, n in (("point_ids", m._point_ids, m.n_points), ("cell_ids", m._cell_ids, m.n_cells)):
+        if own is not None and own.size != n:
+            raise GamutError("", f"the mesh has {own.size} {what} for {n} {what[:-4]}s; give those of the new {what[:-4]}s")
+        ids.append(None if own is None else _pointer(own))
     return points, (ids[0], ids[1])
 
 
 def _cells(m: Mesh) -> list[Any]:
-    offsets, corners = (np.ascontiguousarray(a, np.int64) for a in (m.cell_offsets, m.cell_connectivity))
-    return [m.n_cells, _pointer(np.ascontiguousarray(m.celltypes, np.uint8)), _pointer(offsets), corners.size,
-            _pointer(corners)]
+    types, offsets, corners = m.celltypes, m.cell_offsets, m.cell_connectivity
+    if offsets.size != types.size + 1:
+        raise GamutError("", f"the mesh has {types.size} celltypes and {offsets.size} cell_offsets; there is one more of these")
+    return [types.size, _pointer(types), _pointer(offsets), corners.size, _pointer(corners)]
 
 
 def new_study(path: Any, format: str, *, inputs: Any, results: Any, meshes: Any, labels: Any, mesh_labels: Any,
@@ -601,7 +622,7 @@ def new_study(path: Any, format: str, *, inputs: Any, results: Any, meshes: Any,
         if notes:
             study._note(notes)
         if n_rows is not None or row_ids is not None:
-            ids = None if row_ids is None else np.array(_lib.int64_exactly(row_ids, "row_ids")).reshape(-1)
+            ids = None if row_ids is None else _whole("row_ids", row_ids)
             n = _lib.int64_value(n_rows, "n_rows") if n_rows is not None else ids.size
             if ids is not None and ids.size != n:
                 raise GamutError("", f"n_rows is {n} and row_ids has {ids.size}")

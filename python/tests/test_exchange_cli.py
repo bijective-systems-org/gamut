@@ -120,16 +120,16 @@ def test_info_describes_a_study(tmp_path, capsys):
         "                   pressure_std  Pa      in the cells of wing, input or result not stated, "
         "standard deviation of pressure",
         "                   spectrum      Pa      one per row, over frequency, float32, input or result not stated",
-        "  labels           case                  one per row, group",
+        "  labels           case                  one per row, group: A, B and C",
         f"  constants        count         1       {LARGE}",
         "  axes             frequency     Hz      2 positions",
         "  meshes           wing          m       the same in every row, 3 points, 1 cell",
         "                   probes        m       the same in every row, 2 points",
-        "  mesh labels      zone                  in the cells of wing",
+        "  mesh labels      zone                  in the cells of wing: wall",
         "  correspondences  seam                  points of probes to points of wing",
+        f"  marking          {MARKING}",
         "  held out         by case, its generalisation group",
         f"  identity         tunnel revision {LARGE}, parent revision 1",
-        f"  marking          {MARKING}",
         "  checked          what the file declares; gamut validate checks every value",
     ]
 
@@ -244,17 +244,17 @@ def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
     contract = write_contract(tmp_path / "model.nc")
     operation = {"name": "fit", "type": "example.lift/1", "inputs": ["angle"],
                  "results": {"lift": "force"}}
-    operation_line = "  operation fit of type example.lift/1 takes angle and gives lift from output force"
-    held = ["  inputs    angle  degree  one per row, condition from 0 to 10", "  results   lift   N       one per row",
-            operation_line]
+    operation_line = "  operation  fit of type example.lift/1 takes angle and gives lift from output force"
+    held = ["  inputs     angle  degree  one per row, condition from 0 to 10", "  results    lift   N       one per row"]
     code, out, err = run(capsys, "info", contract)
     assert (code, err) == (0, "")
     assert undated(out) == [
         f"Model '{contract}' (gamut/2, version 3.1)",
-        "  rows      none; a model takes and gives values for the rows of a request",
+        "  rows       none; a model takes and gives values for the rows of a request",
         *held,
-        "  identity  lift-model revision 3",
-        f"  marking   {MARKING}",
+        f"  marking    {MARKING}",
+        operation_line,
+        "  identity   lift-model revision 3",
     ]
     code, out, _ = run(capsys, "info", contract, "--json")
     doc = json.loads(out)
@@ -267,13 +267,14 @@ def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
     assert code == 0
     assert undated(out) == [
         f"Prediction '{prediction}' (gamut/2, version 3.1)",
-        f"  rows      1, ID {LARGE}",
+        f"  rows       1, ID {LARGE}",
         *held,
-        "  model     lift-model revision 3, as the prediction declares",
-        f"  query     tunnel revision {LARGE}, as the prediction declares",
-        "  identity  lift-answers revision 1",
-        f"  marking   {MARKING}",
-        "  checked   what the file declares; gamut validate checks every value",
+        "  model      lift-model revision 3",
+        f"  query      tunnel revision {LARGE}",
+        f"  marking    {MARKING}",
+        operation_line,
+        "  identity   lift-answers revision 1",
+        "  checked    what the file declares; gamut validate checks every value",
     ]
     doc = json.loads(run(capsys, "info", prediction, "--json")[1])
     assert doc["kind"] == "prediction" and "operations" not in doc
@@ -353,7 +354,8 @@ def test_gamut2_text_cannot_act_on_a_terminal(tmp_path, capsys):
     code, out, _ = run(capsys, "info", path)
     shown = exchange.safe(HOSTILE)
     assert code == 0
-    assert f"  identity  {shown} revision 3\n  marking   {shown}" in "\n".join(undated(out))
+    assert f"  identity   {shown} revision 3" in out and out.count("\n") == len(undated(out)) + 1
+    assert not any(c in out for c in "\x1b\u202e") and "  marking   " in out
     assert f"fit of type {shown} takes" in out
     assert not any(c in out for c in "\x1b\u202e")
     doc = json.loads(run(capsys, "info", path, "--json")[1])

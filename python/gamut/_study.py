@@ -988,7 +988,8 @@ class _NotesWriter:
 
 # What only the earlier form of `create` takes, and only the present one.
 _OLDER = ("parameters", "arrays", "scalars", "fields", "mesh", "per", "coordinates", "precision", "round_bits")
-_NEWER = ("format", "inputs", "results", "meshes", "axes", "notes", "n_rows", "row_ids", "for_reader")
+_NEWER = ("format", "inputs", "results", "meshes", "axes", "notes", "n_rows", "row_ids", "for_reader", "file_id",
+          "revision", "parent_revision", "computed_from_version_id", "derived_from_version_ids")
 
 
 def create(path: str, *, writer: str | None = None, format: str | None = None,
@@ -999,6 +1000,8 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
            n_rows: int | None = None, row_ids: Any = None, title: str | None = None, license: str | None = None,
            references: str | None = None, source: str | None = None, portion_marking: str | None = None,
            generalisation_group: str | None = None, compression: Any = True, for_reader: str | None = None,
+           file_id: str | None = None, revision: int | None = None, parent_revision: int | None = None,
+           computed_from_version_id: str | None = None, derived_from_version_ids: Any = None,
            parameters: Mapping[str, Any] | None = None, arrays: Mapping[str, Any] | None = None,
            scalars: Mapping[str, Any] | None = None, fields: Mapping[str, Any] | None = None, mesh: str | None = None,
            per: str | None = None, coordinates: Mapping[str, Any] | None = None,
@@ -1013,9 +1016,10 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
                           meshes={"wing": {"units": "m", "varies": "points"}}) as study:
             study.add_run({"angle": 2.0, "cl": 0.23}, mesh=grid)
 
-    `format` is "gamut/1", the default, or "gamut/2". gamut/1 needs `writer`, the name
-    of your program, which gamut/2 keeps in `source`. It has each run on the disk
-    at once; gamut/2 writes its file when the study is closed.
+    `format` is "gamut/1", the default, or "gamut/2". gamut/1 has each run on the disk at
+    once, and keeps those it has when an error ends the block. gamut/2 holds the runs in
+    memory and writes its file when the study is closed, so an error in the block, or a
+    program that ends before, leaves no file.
 
     Each declaration is a unit alone or a mapping, and a word that it does not know is
     refused.
@@ -1026,8 +1030,9 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
     - `results`: "units"; "at", "node" or "cell", for values on a mesh, and "mesh" where there are
       several. One that describes another names it in "of", with "statistic", "std" or
       "quantile" with "q", and a "method"; or "with_respect_to" an input.
-    - Of both: "dtype", "float32", "float64" or "int64", without which a number is stored in
-      the type it is given; "vector", as `["x", "y", "z"]`, for one column per
+    - Of both: "dtype", "float32", "float64" or "int64". Without it numbers are stored as float64,
+      whole ones too, or as float32 where all of them are given so; a whole number that
+      would be rounded is refused. "vector", as `["x", "y", "z"]`, for one column per
       direction, stored as a field each; "axes", the names of others in `axes`;
       "long_name", a name for people, and "description". gamut/1 has no axes, long
       names or descriptions, has whole numbers in inputs alone, and gives an input with
@@ -1049,7 +1054,12 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
       is at hand by column or larger than memory. Inputs, results and meshes
       are then not declared here.
     - `notes`, `title`, `license`, `references`, `source`, `portion_marking`: about the file.
+      `source` is where the numbers come from, such as your program. gamut/1 also has
+      `writer`, the name of the program, which is `source`, or Gamut, unless given.
       `generalisation_group`: the group label that a fair test holds out whole.
+    - `file_id`, `revision`, `parent_revision`, `computed_from_version_id`,
+      `derived_from_version_ids` (gamut/2): where the study comes from, as one that
+      corrects an earlier file, or late results for its rows.
     - `compression`: True, False or a gzip level from 0 to 9. `for_reader="3.0"` writes a
       gamut/2 file that Gamut 3.0 opens.
 
@@ -1136,7 +1146,14 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
                          row_ids=row_ids, compression=compression,
                          texts={"writer": writer, "title": title, "license": license, "references": references,
                                 "source": source, "portion_marking": portion_marking,
-                                "generalisation_group": generalisation_group, "for_reader": for_reader})
+                                "generalisation_group": generalisation_group, "for_reader": for_reader,
+                                "file_id": file_id, "computed_from_version_id": computed_from_version_id,
+                                "revision": None if revision is None else str(_lib.int64_value(revision, "revision")),
+                                "parent_revision": None if parent_revision is None else
+                                str(_lib.int64_value(parent_revision, "parent_revision")),
+                                "derived_from_version_ids": None if derived_from_version_ids is None else
+                                "/".join([derived_from_version_ids] if isinstance(derived_from_version_ids, str)
+                                         else derived_from_version_ids)})
     if writer is None:
         raise TypeError("create() needs writer, the name of your program")
     axes = _axes(coordinates)        # before the file exists: a refusal leaves none
@@ -1153,8 +1170,11 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
         call("gamut_create", file_path(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
         precision = dict(precision or {})
         round_bits = dict(round_bits or {})
-        if not compression:
-            call("gamut_set_compression", handle, 0, 0)
+        if compression is not True:
+            level = 0 if compression is False else _lib.int64_value(compression, "compression")
+            if not 0 <= level <= 9:
+                raise GamutError("", f"compression is a level from 0 to 9, not {level}")
+            call("gamut_set_compression", handle, level, int(level > 0))
         for key, value in (("title", title), ("license", license),
                            ("references", references), ("source", source),
                            ("portion_marking", portion_marking)):
@@ -1228,8 +1248,12 @@ def _open_two(path: str, threads: int, check: str | None, memory: int | None) ->
     from . import exchange
     try:
         kind = exchange.identify(path)
-    except exchange.ExchangeError:
-        return None
+    except exchange.ExchangeError as e:
+        # What cannot be opened at all is told by the reader of gamut/1, and what the
+        # file is by this one.
+        if e.rule.startswith("E") or e.rule == "X1" and not e.message.startswith("the file "):
+            return None
+        raise
     if kind == exchange.CONTRACT:
         raise GamutError("", f"{path} is a model of gamut/2, not a study; open it with gamut.exchange.open_contract")
     if threads != 1:
@@ -1260,7 +1284,7 @@ def open(path: str, mode: str = "r", threads: int = 1, *, check: str | None = No
         except GamutError as e:
             if e.rule != "E1":
                 raise
-            coupled = _open_two(path, threads, check, memory)
+            coupled = _open_two(path, threads, check, memory)     # which says why, where it is gamut/2
             if coupled is None:
                 raise
             return coupled
@@ -1269,6 +1293,8 @@ def open(path: str, mode: str = "r", threads: int = 1, *, check: str | None = No
             raise GamutError("", f"{path} is a gamut/1 file; check and memory are for gamut/2 files")
         return study
     if mode == "a":
+        if threads != 1:
+            raise GamutError("", "threads is for reading; leave it out with mode \"a\"")
         reader = open(path, "r", check=check, memory=memory)
         if not isinstance(reader, Study):
             reader.close()

@@ -219,10 +219,51 @@ Value relation(const std::string& of, const std::string& statistic, const std::o
   return Value::dict(std::move(d));
 }
 
-Dict vector_of(const gamut_study& s, const Vector& v, Dict (*one)(const gamut_study&, const std::string&)) {
+// The vector that holds the field `name` as its component along `direction`.
+std::string vector_with(const std::vector<Vector>& all, const std::string& name, const std::string& direction) {
+  for (const Vector& v : all) {
+    for (std::size_t i = 0; i < v.components.size(); ++i) {
+      if (v.components[i] == name && v.directions[i] == direction) return v.name;
+    }
+  }
+  return {};
+}
+
+bool same(const Value& a, const Value& b) {
+  if (a.kind() != b.kind()) return false;
+  if (a.kind() != Value::Kind::Dict) {
+    return a.as_int() == b.as_int() && a.as_float() == b.as_float() && a.as_text() == b.as_text() &&
+           a.shape() == b.shape() && a.bytes() == b.bytes() && a.items() == b.items();
+  }
+  return a.as_dict().size() == b.as_dict().size() &&
+         std::all_of(a.as_dict().begin(), a.as_dict().end(), [&](const auto& item) {
+           const auto other = b.as_dict().find(item.first);
+           return other != b.as_dict().end() && same(item.second, other->second);
+         });
+}
+
+// What all of its components have in common.  Where they describe the components of
+// another vector, it describes that vector.
+Dict vector_of(const gamut_study& s, const std::vector<Vector>& all, const Vector& v,
+               Dict (*one)(const gamut_study&, const std::string&)) {
   Dict d = one(s, v.components.front());
+  const auto of_vector = [&](Dict c, std::size_t i) {
+    if (c.at("relation").kind() != Value::Kind::Dict) return c;
+    Dict r = c.at("relation").as_dict();
+    r["of"] = text(vector_with(all, r.at("of").as_text(), v.directions[i]));
+    c["relation"] = r.at("of").kind() == Value::Kind::Null ? Value::null() : Value::dict(std::move(r));
+    return c;
+  };
+  d = of_vector(std::move(d), 0);
+  for (std::size_t i = 1; i < v.components.size(); ++i) {
+    const Dict other = of_vector(one(s, v.components[i]), i);
+    for (auto& [key, value] : d) {
+      const auto at = other.find(key);
+      if (at == other.end() || !same(value, at->second)) value = Value::null();
+    }
+  }
   d["name"] = Value::text(v.name);
-  d["vector"] = d["component"] = d["relation"] = d["long_name"] = d["description"] = Value::null();
+  d["vector"] = d["component"] = Value::null();
   d["components"] = strings_value(v.components);
   return d;
 }
@@ -400,14 +441,17 @@ Dict describe_file(const gamut_study& s);
 Dict describe(const gamut_study& s, const std::string& name) {
   if (name.empty()) return describe_file(s);
   const auto one = s.one != nullptr ? describe_one : describe_two;
-  for (const Vector& v : vectors_of(s)) {
-    if (v.name == name) return vector_of(s, v, one);
+  const std::vector<Vector> vectors = vectors_of(s);
+  for (const Vector& v : vectors) {
+    if (v.name == name) return vector_of(s, vectors, v, one);
   }
   return one(s, name);
 }
 
 const std::vector<std::int64_t>& row_ids(const gamut_study& s) {
-  if (!s.ids) {
+  // A study that is being built can be given other rows.
+  if (s.two != nullptr && !s.two->opened) s.position.clear();
+  if (!s.ids || (s.two != nullptr && !s.two->opened)) {
     std::vector<std::int64_t> ids;
     if (s.one != nullptr) {
       ids.resize(static_cast<std::size_t>(s.schema().rows));
@@ -446,6 +490,7 @@ Dict describe_file(const gamut_study& s) {
     put("source", m.source);
     put("portion_marking", m.portion_marking);
     put("generalisation_group", m.generalisation_group);
+    put("kind", m.kind == "model" ? "model" : "study");
     return d;
   }
   const ex::Study& study = s.study();
@@ -463,6 +508,21 @@ Dict describe_file(const gamut_study& s) {
   put("note", m.note.value_or(""));
   put("portion_marking", m.marking.value_or(""));
   put("generalisation_group", study.generalisation_group.value_or(""));
+  // Where it comes from.
+  d["parent_revision"] = m.parent_revision ? count(*m.parent_revision) : Value::null();
+  d["ancestor_version_ids"] = strings_value(m.ancestors);
+  d["added_version_ids"] = strings_value(m.added);
+  put("computed_from_version_id", m.computed_from.value_or(""));
+  d["derived_from_version_ids"] = strings_value(m.derived_from);
+  put("kind", study.attribution ? "prediction" : "study");
+  if (study.attribution) {
+    const ex::Attribution& a = *study.attribution;
+    const auto source = [&](const char* key, const std::string& id, std::int64_t revision, const std::string& version) {
+      d[key] = Value::dict({{"file_id", text(id)}, {"revision", count(revision)}, {"version_id", text(version)}});
+    };
+    source("model", a.model_id, a.model_revision, a.model_version_id.value_or(""));
+    source("query", a.query_id, a.query_revision, a.query_version_id.value_or(""));
+  }
   return d;
 }
 
@@ -1321,12 +1381,16 @@ void mesh_out(const gamut_study& s, const Found& f, const MeshOut& out) {
 
 Names mesh_data(const gamut_study& s, const std::string& mesh, const std::string& where) {
   Names out;
+  const Names vectors = names(s, "vectors");
   for (const char* kind : {"results", "inputs", "other", "vectors", "mesh_labels"}) {
     for (const std::string& name : names(s, kind)) {
       const Dict d = describe(s, name);
       // A vector is one array, so its components are not others.
       const auto part = d.find("vector");
-      if (part != d.end() && part->second.kind() == Value::Kind::Str) continue;
+      if (part != d.end() && part->second.kind() == Value::Kind::Str &&
+          std::find(vectors.begin(), vectors.end(), part->second.as_text()) != vectors.end()) {
+        continue;
+      }
       if (d.at("mesh").kind() == Value::Kind::Str && d.at("mesh").as_text() == mesh &&
           d.at("at").as_text() == where) {
         out.push_back(name);
@@ -1392,6 +1456,18 @@ Names summary(const gamut_study& s) {
   };
   std::vector<Line> lines;
   const bool one = s.one != nullptr;
+  const Dict file = describe_file(s);
+  std::vector<Line> origin;
+  for (const char* key : {"model", "query"}) {
+    const auto at = file.find(key);
+    if (at == file.end()) continue;
+    const Dict& d = at->second.as_dict();
+    origin.push_back({key, "", "", or_empty(d.at("file_id")) + " revision " + std::to_string(d.at("revision").as_int())});
+  }
+  for (const char* key : {"title", "portion_marking"}) {
+    if (or_empty(file.at(key)).empty()) continue;
+    origin.push_back({key == std::string("title") ? key : "marking", "", "", or_empty(file.at(key))});
+  }
   for (const char* kind : {"inputs", "results", "other", "labels", "constants", "axes", "meshes", "mesh_labels",
                            "correspondences"}) {
     bool first = true;
@@ -1419,6 +1495,12 @@ Names summary(const gamut_study& s) {
         if (!d.at("axes").items().empty()) l.what += ", over " + listed(d.at("axes").items());
         const std::string role = or_empty(d.at("role"));
         if (is == "inputs" || is == "labels") l.what += ", " + role;
+        if ((is == "labels" || is == "mesh_labels") && d.at("categories").kind() == Value::Kind::Strings) {
+          Names all = d.at("categories").items();
+          const std::size_t n = all.size();
+          if (n > 6) all.resize(5);
+          l.what += ": " + listed(all, n > 6 ? "," : "and") + (n > 6 ? " and " + std::to_string(n - 5) + " more" : "");
+        }
         if (d.at("bounds").kind() == Value::Kind::Numbers) {
           double both[2];
           std::memcpy(both, d.at("bounds").bytes().data(), sizeof both);
@@ -1452,7 +1534,9 @@ Names summary(const gamut_study& s) {
     units = std::max(units, characters(l.units));
   }
   Names out;
-  out.push_back((s.path.empty() ? "Study" : "Study '" + shown_text(s.path) + "'") + " (" + gamut_study_format(&s) + ")");
+  const std::string is = or_empty(file.at("kind"));
+  const std::string called = is == "prediction" ? "Prediction" : is == "model" ? "Model" : "Study";
+  out.push_back(called + (s.path.empty() ? "" : " '" + shown_text(s.path) + "'") + " (" + gamut_study_format(&s) + ")");
   std::string rows = "  " + padded("rows", kinds + 2) + std::to_string(row_count(s));
   try {
     const std::vector<std::int64_t>& ids = row_ids(s);
@@ -1465,6 +1549,11 @@ Names summary(const gamut_study& s) {
   out.push_back(rows);
   for (const Line& l : lines) {
     out.push_back("  " + padded(l.kind, kinds + 2) + padded(l.name, wide + 2) + padded(l.units, units + 2) + l.what);
+  }
+  // Where a prediction comes from, and what the file says of itself, on one line each.
+  for (Line& l : origin) {
+    std::replace(l.what.begin(), l.what.end(), '\n', ' ');
+    out.push_back("  " + padded(l.kind, kinds + 2) + l.what);
   }
   for (std::string& line : out) line = shown_text(line);
   return out;
@@ -1509,9 +1598,9 @@ int gamut_study_open(const char* path, const gamut_exchange_options* options, ga
       call([&](gamut_error* e) { return gamut_exchange_open_with(path, options, &s->own_two, e); });
       s->two = s->own_two;
     } else {
-      require(options == nullptr || (!options->memory && !options->as_read),
-              "\"" + s->path + "\" is a gamut/1 file, which is always read as it is asked for; the options check and "
-              "memory are for gamut/2");
+      require(options == nullptr || (!options->memory && !options->as_read && !options->version && !options->level &&
+                                     !options->shuffle && !options->strict && !options->use_model_constants),
+              "\"" + s->path + "\" is a gamut/1 file, which is always read as it is asked for; options are for gamut/2");
       call([&](gamut_error* e) { return gamut_open(path, &s->own_one, e); });
       s->one = s->own_one;
     }

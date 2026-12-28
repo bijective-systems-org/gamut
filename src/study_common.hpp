@@ -55,6 +55,12 @@ inline void require(bool ok, const std::string& message, const std::string& path
   if (!ok) throw Error("", message, path);
 }
 
+// The same for a check in a loop over values: the message is only made when it is needed.
+template <class Message>
+auto require(bool ok, Message message, const std::string& path = {}) -> decltype(std::string(message()), void()) {
+  if (!ok) throw Error("", message(), path);
+}
+
 inline std::string given(const char* s) { return s == nullptr ? std::string() : std::string(s); }
 
 // "a, b and c", or with another last word.

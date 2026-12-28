@@ -78,7 +78,13 @@ GAMUT_API int gamut_study_names(const gamut_study* s, const char* kind, gamut_st
  * has_reference; n_shapes; group; n_points and n_cells, null where they differ
  * from row to row; long_name; description.
  * An axis: name; units; kind, "coordinates", "labels" or "index"; length;
- * long_name; description. */
+ * long_name; description.
+ * The file: format; kind, "study", "prediction" or, of gamut/1, "model"; n_rows; its
+ * texts; and of gamut/2 its version_id, revision and where it comes from:
+ * parent_revision, ancestor_version_ids, added_version_ids,
+ * computed_from_version_id, derived_from_version_ids, and of a prediction model
+ * and query, dictionaries of file_id, revision and version_id.
+ * Of a vector, an entry in which its components differ is null. */
 GAMUT_API int gamut_study_describe(const gamut_study* s, const char* name, gamut_tree** out,
                                    gamut_error* err);
 /* The free public notes of the file, as a dictionary. */
@@ -96,9 +102,10 @@ enum { GAMUT_TEXT = 0 };
  * "cell", which must be where the field is.
  *
  * The dimensions are the rows; the nodes or cells; the axes; and for a vector its
- * components.  A constant has none.  An axis has its positions, and a mesh label
- * the nodes or cells of its mesh; neither takes rows, unless the mesh is another
- * one in each row.  A field on such a mesh is read one row at a time.
+ * components.  A constant has none.  An axis has its positions, and takes no rows.
+ * A mesh label has the nodes or cells of its mesh, also where one row is named, as
+ * it must be where the mesh is another one in each row.  A field on such a mesh is
+ * read one row at a time.
  *
  * *rank is always set, and a capacity below it is refused; 11 is enough.
  * *dtype is GAMUT_FLOAT64, _FLOAT32 or _INT64 as stored, or GAMUT_TEXT for
@@ -167,11 +174,15 @@ GAMUT_API int gamut_writer_new(const char* path, const char* format, gamut_write
 GAMUT_API int gamut_writer_of(gamut_exchange* s, gamut_writer** out, gamut_error* err);
 /* As gamut_study_count_from. */
 GAMUT_API int gamut_writer_count_from(gamut_writer* w, int first, gamut_error* err);
-/* A text about the file: "writer", the name of your program, which gamut/1
- * needs and gamut/2 calls "source"; "source", "title", "license", "references",
- * "portion_marking"; "generalisation_group", a label of the role group; or how
- * to store it: "compression", "0" to "9", and for gamut/2 "for_reader", "3.0" or
- * "3.1". */
+/* A text about the file: "writer", the name of your program, for gamut/1
+ * alone, which takes "source" or Gamut's own name without it; "source", "title", "license", "references",
+ * "portion_marking"; "generalisation_group", a label of the role group.  For
+ * gamut/2 also where the study comes from: "file_id" and "revision", with
+ * "parent_revision", which one artifact keeps through its versions;
+ * "computed_from_version_id", the study whose rows late results are for;
+ * "derived_from_version_ids", the files it was made from, a "/" between them.
+ * Or how to store it: "compression", "0" to "9", and for gamut/2 "for_reader",
+ * "3.0" or "3.1". */
 GAMUT_API int gamut_writer_set(gamut_writer* w, const char* key, const char* value,
                                gamut_error* err);
 /* Free public notes: text, whole numbers and numbers by key. */
@@ -213,7 +224,8 @@ GAMUT_API int gamut_writer_run(gamut_writer* w, gamut_error* err);
 GAMUT_API int gamut_writer_value(gamut_writer* w, const char* name, int dtype, int rank,
                                  const int64_t* shape, const void* values, gamut_error* err);
 /* The category of a label, or why the run has no value of a result: "not
- * observed", "failed", "withheld" or "unspecified". */
+ * observed", "failed", "withheld" or "unspecified".  gamut/1 keeps no reason, so
+ * it takes the last alone, or NaN. */
 GAMUT_API int gamut_writer_text(gamut_writer* w, const char* name, const char* text,
                                 gamut_error* err);
 /* A mesh of the run; mesh NULL or "" is the one declared.  points is GAMUT_FLOAT64
@@ -289,6 +301,9 @@ GAMUT_API int gamut_writer_label(gamut_writer* w, const char* name, const gamut_
 GAMUT_API int gamut_writer_end(gamut_writer* w, gamut_error* err);
 GAMUT_API int gamut_writer_drop(gamut_writer* w, gamut_error* err);
 
+/* Another path for a gamut/2 study that is not finished, as when its own was taken
+ * meanwhile. */
+GAMUT_API int gamut_writer_move(gamut_writer* w, const char* path, gamut_error* err);
 /* Writes what is not on the disk yet and finishes the file.  A refusal keeps
  * the runs, so it can be called again. */
 GAMUT_API int gamut_writer_finish(gamut_writer* w, gamut_error* err);

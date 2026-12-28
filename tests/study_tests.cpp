@@ -90,7 +90,7 @@ void test_runs(const std::string& format) {
     declare(s, format, mesh, "points");
     for (int k = 0; k < 3; ++k) {
       gamut::Run run{{"angle", 1.0 + k}, {"count", k}, {"cl", 0.1 * k}, {"cl_high", 0.2 * k}, {"status", "converged"}};
-      if (k == 1) run.insert_or_assign("cl", "failed");
+      if (k == 1) run.insert_or_assign("cl", format == "gamut/1" ? "unspecified" : "failed");
       CHECK(s.add_run(run, wing(0.5 * k, 10.0 * k)) == k);
     }
     const gamut::Run run{{"angle", 1.0}, {"count", 1}, {"cl", 0.1}, {"cl_high", 0.2}, {"status", "converged"}};
@@ -108,6 +108,7 @@ void test_runs(const std::string& format) {
     gamut::Mesh extra = wing(0, 0);
     extra.cell_data["Normals"] = Reals{0, 0};
     s.add_run(run, extra);
+    if (format == "gamut/1") CHECK(refused("NaN", [&] { gamut::Run r = run; r.insert_or_assign("cl", "failed"); s.add_run(r, wing(0, 0)); }));
     CHECK(s.remarks().size() == 1 && s.remarks()[0].find("Normals") != std::string::npos);
     s.close();
     s.close();
@@ -192,7 +193,7 @@ void test_ids_and_shapes() {
   s.result("pressure", {{"units", "Pa"}, {"at", "cell"}, {"mesh", "wing"}});
   s.mesh("wing", {{"units", "m"}, {"varies", "points"}});
   s.mesh("duct", {{"units", "m"}, {"varies", "mesh"}, {"long_name", "Duct"}});
-  s.mesh_label("zone", {{"mesh", "duct"}, {"at", "cell"}, {"categories", {"in"}}});
+  s.mesh_label("zone", {{"mesh", "duct"}, {"at", "cell"}, {"categories", {"in", "out"}}});
   gamut::Mesh duct = wing(0, 0);
   duct.point_data.clear();
   duct.cell_data = {{"zone", Texts{"in", "out"}}};

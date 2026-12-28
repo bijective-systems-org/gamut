@@ -224,7 +224,8 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         entry = {"name": name, "kind": kind, "units": units,
                  "dimensions": layout._site_dimensions(i), "sites": sites, "cells": cells}
         if kind == "position_fields":
-            entry["position_vector"], entry["reference"] = layout._position_vector(i)
+            held = OpenStudy(layout).describe(name)
+            entry["position_vector"], entry["reference"] = held.positions, held.has_reference
         elif kind != "fixed":
             entry.update(instances=instances, group=layout.support_group(name))
         doc["supports"].append(entry)
@@ -272,26 +273,31 @@ def _exchange_summary(path: str, opened: Any) -> dict:
 
 
 def _described(study: Any, details: dict[str, str] = {}) -> list[str]:
-    """What a study holds, as printing it shows, each line with what `details`
-    adds about its name."""
+    """What a study holds, as printing it shows, each line with what `details` adds about
+    its name; of a label, in place of its categories."""
     lines = str(study).split("\n")
-    names = [n for kind in ("inputs", "results", "other", "labels", "constants", "axes", "meshes", "mesh_labels",
-                            "correspondences") for n in study.names(kind)]
-    return lines[:2] + [line + details.get(name, "") for name, line in zip(names, lines[2:])]
+    names = [(kind, n) for kind in ("inputs", "results", "other", "labels", "constants", "axes", "meshes", "mesh_labels",
+                                    "correspondences") for n in study.names(kind)]
+    for k, (kind, name) in enumerate(names, start=2):
+        if name in details:
+            lines[k] = (lines[k].split(": ", 1)[0] if "label" in kind else lines[k]) + details[name]
+    return lines
 
 
 def _lines(described: list[str], more: list[tuple[str, str]]) -> str:
     """`described`, and further lines in its first column."""
     width = re.match(r"  rows +", described[1]).end()
-    return "\n".join(described + [f"  {what:<{width - 2}}{text}" for what, text in more])
+    wide = max([width - 2, *(len(what) + 2 for what, _ in more)])
+    pad = " " * (wide - width + 2)
+    return "\n".join([described[0], *(line[:width] + pad + line[width:] for line in described[1:])] +
+                     [f"  {what:<{wide}}{text}" for what, text in more])
 
 
 def _exchange_human(doc: dict, opened: Any) -> str:
     """`gamut info` of a gamut/2 study or model."""
     safe, contract = exchange.safe, doc["kind"] == "model contract"
     lines = _described(OpenStudy(opened.layout() if contract else opened, doc["file"]))
-    lines[0] = lines[0].replace("Study", {"model contract": "Model", "prediction": "Prediction"}.get(doc["kind"], "Study"),
-                                1).replace("(gamut/2)", f"(gamut/2, version {doc['format_version']})")
+    lines[0] = lines[0].replace("Study", "Model" if contract else "Study", 1).replace("(gamut/2)", f"(gamut/2, version {doc['format_version']})")
     if contract:
         lines[1] = re.match(r"  rows +", lines[1])[0] + "none; a model takes and gives values for the rows of a request"
     more: list[tuple[str, str]] = []
@@ -300,9 +306,6 @@ def _exchange_human(doc: dict, opened: Any) -> str:
         results = ", ".join(f"{safe(r)} from output {safe(k)}" for r, k in op["results"].items())
         more.append(("operation", f"{safe(op['name'])} of type {safe(op['type'])} takes "
                                   f"{', '.join(map(safe, op['inputs']))} and gives {results}"))
-    if claim:
-        more += [(source, f"{safe(claim[source]['file_id'])} revision {claim[source]['revision']}, as the prediction "
-                          "declares") for source in ("model", "query")]
     if (group := metadata.get("generalisation_group")) is not None:
         more.append(("held out", f"by {safe(group)}, its generalisation group"))
     identity = "no file_id declared" if doc["file_id"] is None else safe(doc["file_id"])
@@ -312,9 +315,11 @@ def _exchange_human(doc: dict, opened: Any) -> str:
     if doc["parent_revision"] is not None:
         identity += f", parent revision {doc['parent_revision']}"
     more.append(("identity", identity))
+    more += [(key, safe(metadata[key])) for key in ("source", "license", "references", "note") if key in metadata]
     if doc["created"] is not None:
         more.append(("made", safe(doc["created"]) + (f" with {safe(doc['written_with'])}" if doc["written_with"] else "")))
-    more.append(("marking", safe(metadata["marking"]) if "marking" in metadata else "none declared"))
+    if "marking" not in metadata:
+        more.append(("marking", "none declared"))
     for entries in ("supports", "axes", "quantities", "row_labels", "mesh_labels", "correspondences"):
         for entry in doc[entries]:
             for key in ("long_name", "description"):
@@ -491,13 +496,10 @@ def _human(doc: dict, study: Any) -> str:
     """`gamut info` of a gamut/1 file."""
     details = {p["name"]: f"; values{_range(p)}" for p in doc["parameters"] + doc["arrays"] if _range(p) and doc["row_count"]}
     details.update({l["name"]: _label_words(l) for l in doc["labels"]})
-    details.update({m["name"]: ": " + ", ".join(m["categories"]) for m in (doc.get("mesh") or {}).get("mesh_labels", [])
-                    if m.get("categories")})
     for entry in doc["parameters"] + doc["arrays"] + doc["scalars"] + doc["constants"]:
         entry["units"].strip()                    # a file that is damaged lacks them
     lines = _described(study, details)
     if doc["kind"] == "model":
-        lines[0] = lines[0].replace("Study", "Model", 1)
         lines[1] = re.match(r"  rows +", lines[1])[0] + "none; evaluate computes the results for the inputs given"
     # Transient rows are saved steps; their runs are the run group's names.
     group = next((p["run_group"] for p in doc["parameters"] if p.get("run_group")), None)
@@ -509,6 +511,7 @@ def _human(doc: dict, study: Any) -> str:
     metadata = doc["metadata"]
     if metadata.get("generalisation_group"):
         more.append(("held out", f"by {metadata['generalisation_group']}, its generalisation group"))
+    more += [(key, metadata[key]) for key in ("source", "license", "references") if metadata.get(key)]
     if metadata.get("trained_on"):
         more.append(("trained on", metadata["trained_on"]))
     for what, held in (("notes", doc["notes"]), ("private", doc["private_records"])):

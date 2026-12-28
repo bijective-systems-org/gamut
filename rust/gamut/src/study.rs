@@ -718,7 +718,34 @@ impl<'a> OpenStudy<'a> {
         for key in t.view().keys("")? {
             if let Some(text) = t.word(&key)?.or(t.whole(&key)?.map(|v| v.to_string())) {
                 out.insert(key, text);
+            } else if t.kind(&key)? == sys::GAMUT_TREE_STRINGS {
+                out.insert(key.clone(), t.words(&key)?.join("/"));
+            } else if t.kind(&key)? == sys::GAMUT_TREE_DICT {
+                // Of a prediction, its "model" and "query".
+                for part in t.view().keys(&key)? {
+                    let whole = format!("{key}/{part}");
+                    if let Some(text) = t.word(&whole)?.or(t.whole(&whole)?.map(|v| v.to_string())) {
+                        out.insert(whole, text);
+                    }
+                }
             }
+        }
+        Ok(out)
+    }
+
+    /// The free public notes: a text, a whole number or a number for each key.
+    pub fn notes(&self) -> Result<BTreeMap<String, Entry>> {
+        let mut t = Tree(ptr::null_mut());
+        call(|e| unsafe { y::gamut_study_notes(self.s, &mut t.0, e) })?;
+        let mut out = BTreeMap::new();
+        for key in t.view().keys("")? {
+            let value = match t.kind(&key)? {
+                sys::GAMUT_TREE_INT => Entry::Int(t.view().get_int(&key)?),
+                sys::GAMUT_TREE_FLOAT => Entry::Float(t.view().get_float(&key)?),
+                sys::GAMUT_TREE_BOOL => Entry::Bool(t.view().get_bool(&key)?),
+                _ => Entry::Text(t.view().get_string(&key)?),
+            };
+            out.insert(key, value);
         }
         Ok(out)
     }
@@ -1185,12 +1212,14 @@ impl<'a> NewStudy<'a> {
         Ok(id)
     }
 
-    /// What the calls so far remarked on.
+    /// What the calls so far remarked on, which is on stderr too.
     pub fn remarks(&self) -> &[String] {
         &self.remarks
     }
+    // On stderr too, as the marking notice is, so that nobody has to ask.
     fn remember(&mut self, remark: String) {
         if !remark.is_empty() {
+            eprintln!("gamut: {remark}");
             self.remarks.push(remark);
         }
     }
@@ -1215,10 +1244,13 @@ impl<'a> NewStudy<'a> {
     }
     /// A mesh that varies from row to row, by its shapes.
     pub fn add_meshes(&mut self, name: &str, shapes: &[Mesh], entries: Entries, which: &Shapes) -> Result<()> {
-        let counts = Counts {
-            n_points: shapes.iter().map(|m| count(m.n_points())).collect(),
-            n_cells: shapes.iter().map(|m| count(m.n_cells())).collect(),
-            n_corners: shapes.iter().map(|m| count(m.cell_connectivity.len())).sum(),
+        let counts = match entries.iter().any(|(word, v)| *word == "varies" && *v == Entry::from("mesh")) {
+            true => Counts {
+                n_points: shapes.iter().map(|m| count(m.n_points())).collect(),
+                n_cells: shapes.iter().map(|m| count(m.n_cells())).collect(),
+                n_corners: shapes.iter().map(|m| count(m.cell_connectivity.len())).sum(),
+            },
+            false => Counts::default(),
         };
         self.shapes(name, shapes.len(), |k, give| give(&shapes[k]), entries, which, &counts)
     }
@@ -1357,6 +1389,13 @@ impl<'a> NewStudy<'a> {
         call(|e| unsafe {
             y::gamut_writer_label(w, name.as_ptr(), t.0, ptr::null(), numbers.as_ptr(), count(numbers.len()), e)
         })
+    }
+
+    /// Another path for a gamut/2 study that is not finished, as when its own was taken
+    /// meanwhile.
+    pub fn move_to(&mut self, path: &str) -> Result<()> {
+        let (w, path) = (self.open()?, c(path)?);
+        call(|e| unsafe { y::gamut_writer_move(w, path.as_ptr(), e) })
     }
 
     /// Finishes the file. A refusal keeps what was added, so that it can be called

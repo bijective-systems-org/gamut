@@ -177,8 +177,6 @@ def test_a_wrong_argument_says_what_was_given_and_what_to_give(tmp_path):
         for call, says in (
                 (lambda: study.set_rows([1, 2]), "row IDs: .*int64 is required, not a list .*" + makes.format("int64")),
                 (lambda: study.set_rows(range(2)), "not a range"),
-                (lambda: study.add_quantity("p", "Pa", [1.0]), "p: .*float64 is required, not a list .*"
-                 + makes.format("float64")),
                 (lambda: study.add_typed_quantity("p", "Pa", [1.0]),
                  "p: .*float32, int64 or float64 is required, not a list .*" + makes.format("float64")),
                 (lambda: study.add_typed_quantity("p", "Pa", np.ones(1, np.int32)),

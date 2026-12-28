@@ -67,6 +67,7 @@ extern "C" {
     pub fn gamut_writer_label(w: *mut gamut_writer, name: *const c_char, entries: *const gamut_tree, texts: *const *const c_char, codes: *const i64, n: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_end(w: *mut gamut_writer, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_drop(w: *mut gamut_writer, err: *mut gamut_error) -> c_int;
+    pub fn gamut_writer_move(w: *mut gamut_writer, path: *const c_char, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_finish(w: *mut gamut_writer, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_stop(w: *mut gamut_writer, keep_runs: c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_free(w: *mut gamut_writer);

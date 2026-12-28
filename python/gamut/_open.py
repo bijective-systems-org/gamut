@@ -74,6 +74,8 @@ def _positions(given: Any, n: int, what: str) -> tuple[np.ndarray | None, bool]:
         return np.flatnonzero(asked).astype(np.int64), False
     if asked.size and asked.dtype.kind not in "iu" or asked.ndim > 1:
         raise GamutError("", f"{what}: a position, a list of them, a slice, or one true or false for each; got {given!r}")
+    if asked.dtype.kind == "u" and asked.size and int(asked.max()) >= 2**63:
+        raise GamutError("", f"{what}: no position {asked.max()}; there are {n}")
     at = asked.astype(np.int64).reshape(-1)
     return np.where((at < 0) & (at >= -n), at + n, at), single   # the core names one that is outside
 
@@ -111,8 +113,9 @@ class OpenStudy:
         """The core's handle for these calls."""
         if self._exchange is None:
             raise GamutError("", f"{self.path} is closed")
+        handle = self._exchange.handle            # refused once that study is released
         if self._core is None:
-            self._core = _view(None, self._exchange.handle, self.path)
+            self._core = _view(None, handle, self.path)
         return self._core
 
     def _forget(self) -> None:
@@ -137,6 +140,15 @@ class OpenStudy:
     def __del__(self) -> None:
         if getattr(self, "_exchange", None) is not None:
             self.close()
+
+    def __copy__(self) -> Any:
+        raise TypeError("a study cannot be copied; open the file again")
+
+    def __deepcopy__(self, memo: Any) -> Any:
+        return self.__copy__()
+
+    def __reduce__(self) -> Any:
+        raise TypeError("a study cannot be pickled; open the file where it is needed")
 
     def __repr__(self) -> str:
         if self._exchange is None:
@@ -205,6 +217,29 @@ class OpenStudy:
     def notes(self) -> dict[str, Any]:
         """The free public notes of the file."""
         return _tree("gamut_study_notes", self._view())
+
+    # --- a later version -----------------------------------------------------------
+
+    def _coupled(self) -> Any:
+        if self._exchange is None:
+            raise GamutError("", f"{self.path} is closed")
+        return self._exchange
+
+    @_alone
+    def create_revision(self, batch: Any, revision: int, path: Any, **options: Any) -> tuple[int, str]:
+        """Writes a new file with these rows and those of `batch`, another study of
+        gamut/2, as revision `revision` of this study. Returns how many rows were
+        added, and what the call remarks on. `options` are those of
+        `gamut.exchange.Study.create`: for_reader, compression and shuffle."""
+        return self._coupled().create_revision(batch, revision, path, **options)
+
+    @_alone
+    def add_results(self, results: Any, revision: int, path: Any, **options: Any) -> Any:
+        """Writes a new file with this study and the results that another study of
+        gamut/2 holds for some of its rows: quantities this one lacks, and values it is
+        missing. `gamut.exchange.Study.add_results` lists the options and what is
+        returned."""
+        return self._coupled().add_results(results, revision, path, **options)
 
     # --- values ------------------------------------------------------------------
 
@@ -330,7 +365,8 @@ class OpenStudy:
                         raise GamutError("", f"{field} is read from {self.path} when it is first asked for, and the "
                                              "study is closed; ask for it before") from None
                     raise
-            out.point_data, out.cell_data = (_Data(names=on[where], read=read) for where in ("node", "cell"))
+            out.point_data = _Data(mesh=out, what="point", names=on["node"], read=read)
+            out.cell_data = _Data(mesh=out, what="cell", names=on["cell"], read=read)
             described = {field: self._facts(field) for names in on.values() for field in names}
             out._units = {field: d["units"] for field, d in described.items() if d["units"]}
         return out

@@ -297,7 +297,7 @@ view releases nothing.
 """
 mutable struct Study
     handle::Ptr{Cvoid}
-    owner::Union{Nothing,Contract,Request}
+    owner::Any                  # a contract, a request or an open study that it is a view of, or nothing
     function Study(h::Ptr{Cvoid}, owner=nothing)
         s = new(h, owner)
         return owner === nothing ? owns!(s) : s

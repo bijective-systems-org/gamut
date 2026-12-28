@@ -24,8 +24,8 @@
 #include <gamut/study.h>
 
 #include <algorithm>
-#include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <functional>
 #include <map>
@@ -348,6 +348,30 @@ class OpenStudy {
       const int kind = t.kind(key.c_str());
       if (kind == GAMUT_TREE_STRING) out[key] = t.word(key.c_str());
       if (kind == GAMUT_TREE_INT) out[key] = std::to_string(*t.whole(key.c_str()));
+      if (kind == GAMUT_TREE_STRINGS) {
+        for (const std::string& each : t.list(key.c_str())) out[key] += (out[key].empty() ? "" : "/") + each;
+      }
+      if (kind != GAMUT_TREE_DICT) continue;                 // of a prediction, its "model" and "query"
+      for (const char* part : {"file_id", "revision", "version_id"}) {
+        const std::string whole = key + "/" + part;
+        if (t.kind(whole.c_str()) == GAMUT_TREE_STRING) out[whole] = t.word(whole.c_str());
+        if (t.kind(whole.c_str()) == GAMUT_TREE_INT) out[whole] = std::to_string(*t.whole(whole.c_str()));
+      }
+    }
+    return out;
+  }
+  // The free public notes: a text, a whole number or a number for each key.
+  std::map<std::string, std::variant<std::string, int64_t, double>> notes() const {
+    detail::Tree t;
+    call([&](gamut_error* e) { return gamut_study_notes(need(), &t.t, e); });
+    std::map<std::string, std::variant<std::string, int64_t, double>> out;
+    for (const std::string& key : strings([&](gamut_strings** s, gamut_error* e) {
+           return gamut_tree_keys(t.t, "", s, e);
+         })) {
+      const int kind = t.kind(key.c_str());
+      if (kind == GAMUT_TREE_STRING) out[key] = t.word(key.c_str());
+      else if (kind == GAMUT_TREE_FLOAT) out[key] = *t.real(key.c_str());
+      else out[key] = t.scalar(key.c_str()).first;
     }
     return out;
   }
@@ -569,6 +593,10 @@ class Entry {
   Entry(std::vector<std::string> v) : v_(std::move(v)) {}
   Entry(std::initializer_list<const char*> v) : v_(std::vector<std::string>(v.begin(), v.end())) {}
   Entry(std::vector<double> v) : v_(std::move(v)) {}
+  bool is(const char* text) const {
+    const auto* s = std::get_if<std::string>(&v_);
+    return s != nullptr && *s == text;
+  }
 
  private:
   friend class NewStudy;
@@ -697,7 +725,7 @@ class NewStudy {
     for (const auto& [name, m] : meshes) given.emplace_back(name, &m);
     return add(values, given, ids);
   }
-  // What the calls so far remarked on.
+  // What the calls so far remarked on, which is on stderr too.
   const std::vector<std::string>& remarks() const { return remarks_; }
 
   // --- a column at a time (gamut/2) ----------------------------------------------
@@ -719,16 +747,16 @@ class NewStudy {
   // One that varies from row to row, by its shapes.
   void add_mesh(const std::string& name, const std::vector<Mesh>& shapes, const Entries& entries,
                 const Shapes& which = {}) {
-    std::array<std::vector<int64_t>, 2> counts;
-    int64_t corners = 0;
-    for (const Mesh& m : shapes) {
-      counts[0].push_back(m.n_points());
-      counts[1].push_back(m.n_cells());
-      corners += static_cast<int64_t>(m.cell_connectivity.size());
+    Counts counts;
+    const auto varies = entries.find("varies");
+    const bool own = varies != entries.end() && varies->second.is("mesh");
+    for (size_t k = 0; own && k < shapes.size(); ++k) {
+      counts.n_points.push_back(shapes[k].n_points());
+      counts.n_cells.push_back(shapes[k].n_cells());
+      counts.n_corners += static_cast<int64_t>(shapes[k].cell_connectivity.size());
     }
     add_shapes(name, static_cast<int64_t>(shapes.size()),
-               [&](int64_t k) -> const Mesh& { return shapes[static_cast<size_t>(k)]; }, entries, which,
-               {counts[0], counts[1], corners});
+               [&](int64_t k) -> const Mesh& { return shapes[static_cast<size_t>(k)]; }, entries, which, counts);
   }
   // The same with n shapes, each made by next(k) when it is written.
   void add_mesh(const std::string& name, int64_t n, const std::function<Mesh(int64_t)>& next, const Entries& entries,
@@ -782,6 +810,11 @@ class NewStudy {
     });
   }
 
+  // Another path for a gamut/2 study that is not finished, as when its own was taken
+  // meanwhile.
+  void move_to(const std::string& path) {
+    call([&](gamut_error* e) { return gamut_writer_move(need(), detail::text(path), e); });
+  }
   // Finishes the file.  A refusal keeps what was added, so that it can be called
   // again.
   void close() {
@@ -810,8 +843,11 @@ class NewStudy {
     detail::check(f(&e), e);
     return e.message;
   }
+  // On stderr too, as the marking notice is, so that nobody has to ask.
   void remember(const std::string& remark) {
-    if (!remark.empty()) remarks_.push_back(remark);
+    if (remark.empty()) return;
+    std::fprintf(stderr, "gamut: %s\n", remark.c_str());
+    remarks_.push_back(remark);
   }
 
   static detail::Tree tree(const Entries& entries) {

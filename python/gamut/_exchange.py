@@ -522,6 +522,8 @@ class ExchangeError(GamutError):
     whose `rule` is that of gamut/2 ("P2") when one applies, and `path` what
     it refuses ("quantity/T_left")."""
 
+    __module__ = "gamut.exchange"
+
     def __init__(self, call: str, err: _Error):
         self.call = call                          # the C function
         super().__init__(err.rule.decode("ascii", "replace"),
@@ -972,7 +974,31 @@ def _study(value, what: str) -> C.c_void_p:
 
 class Study(_Handle):
     """One in-memory study. A contract's layout or a request's inputs
-    give a read-only view of the study held by that owner."""
+    give a read-only view of the study held by that owner.
+
+    `print(study)`, `values`, `reasons` and `mesh` are those of `gamut.OpenStudy`, by the same
+    names and positions."""
+
+    def __str__(self) -> str:
+        return repr(self) if self._h is None else str(self._shared())
+
+    def _shared(self):
+        from ._open import OpenStudy
+        return OpenStudy(self)
+
+    def values(self, name: str, **part):
+        """The values of a quantity, label, axis or mesh label, as
+        `gamut.OpenStudy.values` reads them, with its rows, row_ids, nodes and cells."""
+        return self._shared().values(name, **part)
+
+    def reasons(self, name: str, **part):
+        """Why values are missing, as `gamut.OpenStudy.reasons` says it."""
+        return self._shared().reasons(name, **part)
+
+    def mesh(self, name: str | None = None, **which):
+        """The mesh of a row, with the values on it, as `gamut.OpenStudy.mesh`
+        reads it."""
+        return self._shared().mesh(name, **which)
 
     _release, _what = "gamut_exchange_release", "study"
     _added = None                                 # what adds columns by the words of gamut.create
@@ -1131,12 +1157,12 @@ class Study(_Handle):
         the words: role, mesh, at, axes, dtype, reasons, lower, upper, vector, of,
         statistic, q, method, with_respect_to, run_group, long_name and description.
         `support` is the earlier word for a mesh whose nodes have the values."""
-        if words:
-            if support is not None:
-                raise ValueError(f"{name}: say mesh, not support, beside {', '.join(words)}")
-            self._columns().add_quantity(name, units, values, **words)
-        else:
+        if words and support is not None:
+            raise ValueError(f"{name}: say mesh, not support, beside {', '.join(words)}")
+        if not words and isinstance(values, np.ndarray) and values.dtype == np.float64:
             self._add_values(name, units, values, (), support, None, _dtype_code(name, values))
+            return
+        self._columns().add_quantity(name, units, values, **({"mesh": support} if support is not None else {}), **words)
 
     def add_mesh(self, name: str, mesh, **words) -> None:
         """One mesh, the same in every row, or one for each row or shape, as
@@ -1509,7 +1535,7 @@ class Study(_Handle):
             if role == "status":
                 now = dict(zip(self.rows().tolist(), (given[c] for c in codes)))
                 now.update(changed)
-                shown = {r: now[r] for r in results.rows().tolist()}
+                shown = {r: now[r] for r in getattr(results, "_exchange", results).rows().tolist()}
         return Added(added.value, repeated.value, compared.value, shown, err.message.decode("utf-8", "replace"))
 
     def create_contract(self, model_id: str, revision: int,

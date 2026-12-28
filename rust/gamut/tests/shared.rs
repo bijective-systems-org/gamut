@@ -71,7 +71,7 @@ fn runs_in_both_formats() {
             assert!(refused(s.input("mach", &[("unit", "1".into())])).contains("\"unit\" is none of"));
             let run = |k: i64| {
                 [("angle", (1.0 + k as f64).into()), ("count", k.into()), ("status", "converged".into()),
-                 ("cl", if k == 1 { "failed".into() } else { 0.5.into() }), ("cl_std", 0.1.into())]
+                 ("cl", if k == 1 { if one { "unspecified" } else { "failed" }.into() } else { 0.5.into() }), ("cl_std", 0.1.into())]
             };
             for k in 0..3 {
                 let m = wing(0.5 * k as f64, 10.0 * k as f64);
@@ -171,7 +171,7 @@ fn ids_shapes_and_studies_given_up() {
     let mut s = study::create(&path, "gamut/2").unwrap();
     s.result("pressure", &[("units", "Pa".into()), ("at", "cell".into())]).unwrap();
     s.mesh("wing", &[("units", "m".into()), ("varies", "points".into())]).unwrap();
-    s.mesh_label("zone", &[("at", "cell".into()), ("categories", ["in"].into())]).unwrap();
+    s.mesh_label("zone", &[("at", "cell".into()), ("categories", ["in", "out"].into())]).unwrap();
     let shape = |moved: f64, pressure: f64| {
         let mut m = wing(moved, pressure);
         m.point_data.clear();

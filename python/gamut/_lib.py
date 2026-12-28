@@ -37,6 +37,8 @@ class GamutError(Exception):
     """The one error: `rule` is the spec's rule id ("E7") or empty, `path`
     a concept path or empty, `message` what went wrong and how to fix it."""
 
+    __module__ = "gamut"                          # as people type it, in a traceback too
+
     def __init__(self, rule: str, message: str, path: str = "") -> None:
         super().__init__(f"{rule}: {message}" if rule else message)
         self.rule = rule
@@ -274,6 +276,7 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "gamut_writer_note": (_I, [_P, _P, _E]),
     "gamut_writer_declare": (_I, [_P, _S, _S, _P, _E]),
     "gamut_writer_start": (_I, [_P, _E]),
+    "gamut_writer_move": (_I, [_P, _S, _E]),
     "gamut_writer_run": (_I, [_P, _E]),
     "gamut_writer_value": (_I, [_P, _S, _I, _I, ctypes.POINTER(_L), _P, _E]),
     "gamut_writer_text": (_I, [_P, _S, _S, _E]),
@@ -543,6 +546,8 @@ def float64_exactly(values: Any, what: str) -> np.ndarray:
 def int64_value(value: Any, what: str) -> int:
     """One integer as a Python int in int64's range: ctypes would wrap one
     outside it, and int() cut a fraction, without a word."""
+    if isinstance(value, (bool, np.bool_, str, bytes)):
+        raise GamutError("E4", f"{what} is a whole number, not {value!r}")
     value = real(value, what)
     v = int(value)
     if isinstance(value, (numbers.Real, Decimal)) and v != value:

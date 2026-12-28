@@ -91,7 +91,7 @@ mutable struct OpenStudy
 end
 
 # The two kinds of study that these calls read.
-const Readable = Union{Study,OpenStudy}
+const Readable = Union{Study,OpenStudy,Exchange.Study}
 
 function Base.close(s::OpenStudy)
     @lock s.turn begin
@@ -123,6 +123,7 @@ end
 function core(f, s::OpenStudy)
     @lock s.turn begin
         s.handle == C_NULL && throw(GamutError("", "$(s.path) is closed"))
+        s.source === nothing || Exchange.handle(s.source)          # refused once that study is released
         return GC.@preserve s f(s.handle)
     end
 end
@@ -136,6 +137,15 @@ function core(f, s::Study)
         finally
             ccall(sym(:gamut_study_close), Cvoid, (Ptr{Cvoid},), out[])
         end
+    end
+end
+
+function core(f, s::Exchange.Study)
+    view = OpenStudy(s)
+    try
+        return core(f, view)
+    finally
+        close(view)
     end
 end
 
@@ -248,7 +258,7 @@ chosen(x, n, what) = throw(GamutError("", "$what: a position, a list of them, a 
 function chosen_rows(h, rows, row_ids)
     row_ids === nothing && return chosen(rows, () -> row_total(h), "rows")
     rows === nothing || throw(GamutError("", "give rows, which are positions, or row_ids, not both"))
-    ids = int64_exactly(row_ids isa AbstractArray ? vec(collect(row_ids)) : [row_ids], "row_ids")
+    ids = row_ids isa AbstractArray ? one_list(row_ids, "row_ids") : int64_exactly([row_ids], "row_ids")
     out = similar(ids)
     @mes gamut_study_find_rows (Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{Int64}) h ids length(ids) out
     return out, !(row_ids isa AbstractArray)
@@ -400,6 +410,21 @@ function OpenStudy(study::Exchange.Study)
     return s
 end
 
+# A study of gamut/2 from GamutFile.open for the calls of GamutFile.Exchange, open while it is.
+function exchange(s::OpenStudy)
+    s.source === nothing || return s.source
+    return Exchange.Study(core(h -> ccall(sym(:gamut_study_exchange), Ptr{Cvoid}, (Ptr{Cvoid},), h), s), s)
+end
+exchange(s) = s
+Exchange.live(s::OpenStudy) = core(identity, s)
+
+Exchange.create_revision(base::OpenStudy, batch, args...; kw...) = Exchange.create_revision(exchange(base), exchange(batch), args...; kw...)
+Exchange.create_revision(base::Exchange.Study, batch::OpenStudy, args...; kw...) = Exchange.create_revision(base, exchange(batch), args...; kw...)
+Exchange.add_results(base::OpenStudy, results, args...; kw...) = Exchange.add_results(exchange(base), exchange(results), args...; kw...)
+Exchange.add_results(base::Exchange.Study, results::OpenStudy, args...; kw...) = Exchange.add_results(base, exchange(results), args...; kw...)
+Exchange.prepare_request(model::Exchange.Contract, query::OpenStudy, args...; kw...) = Exchange.prepare_request(model, exchange(query), args...; kw...)
+Base.show(io::IO, s::Exchange.Study) = print(io, getfield(s, :handle) == C_NULL ? "GamutFile.Exchange.Study, released" : summary_text(s))
+
 # --- writing ------------------------------------------------------------------------------------
 
 """
@@ -417,20 +442,25 @@ mutable struct NewStudy
     columns::Bool
     rows::Int                    # of a study written by column
     building::Any                # the study of Exchange that columns are added to
+    runs::Int                    # added and not in a file yet
     turn::ReentrantLock
     function NewStudy(handle::Ptr{Cvoid}, path, format, building=nothing)
         s = new(handle, path, format, building !== nothing, building === nothing ? 0 : Exchange.row_count(building),
-                building, ReentrantLock())
+                building, 0, ReentrantLock())
         stop, free = sym(:gamut_writer_stop), sym(:gamut_writer_free)
         return finalizer(s) do x
             h = getfield(x, :handle)
             h == C_NULL && return
+            getfield(x, :runs) > 0 && print_at_once("Warning: $(lost(x)) It was never closed.\n")
             ccall(stop, Cint, (Ptr{Cvoid}, Cint, Ptr{Cvoid}), h, 1, C_NULL)
             ccall(free, Cvoid, (Ptr{Cvoid},), h)
             setfield!(x, :handle, C_NULL)
         end
     end
 end
+
+lost(s) = "$(getfield(s, :path)) was not written, and the $(getfield(s, :runs)) runs added so far are lost. gamut/2 writes them " *
+          "when the study is closed; gamut/1 has each on the disk at once."
 
 Base.isopen(s::NewStudy) = s.handle != C_NULL
 Base.show(io::IO, s::NewStudy) = print(io, "GamutFile.NewStudy(", repr(s.path), ", ", s.format, isopen(s) ? "" : ", closed", ")")
@@ -449,9 +479,19 @@ function remarked(s, status, err)
     return nothing
 end
 
-function Base.close(s::NewStudy)
+"""
+    close(study, path=nothing)
+
+Finishes a study being written. A refusal keeps what was added, so that it can be called
+again, for `gamut/2` also with another `path`, as when the first was taken meanwhile.
+"""
+function Base.close(s::NewStudy, path=nothing)
     @lock s.turn begin
         s.handle == C_NULL && return nothing
+        if path !== nothing
+            @mes gamut_writer_move (Ptr{Cvoid}, Cstring) s.handle cs(path)
+            s.path = String(path)
+        end
         err = Ref{CError}()
         remarked(s, ccall(sym(:gamut_writer_finish), Cint, (Ptr{Cvoid}, Ref{CError}), s.handle, err), err)
         release(s)
@@ -459,7 +499,7 @@ function Base.close(s::NewStudy)
     return nothing
 end
 function release(s::NewStudy)
-    h, s.handle = s.handle, C_NULL
+    h, s.handle, s.runs = s.handle, C_NULL, 0
     h == C_NULL || ccall(sym(:gamut_writer_free), Cvoid, (Ptr{Cvoid},), h)
     return nothing
 end
@@ -477,6 +517,7 @@ function with_study(f, s::NewStudy)
     r = try
         f(s)
     catch
+        s.runs > 0 && @warn lost(s)
         give_up(s)
         rethrow()
     end
@@ -522,20 +563,21 @@ end
 function axis_entries(name, v)
     v isa Integer && !(v isa Bool) && return Dict{String,Any}("length" => v)
     v isa Tuple && length(v) == 2 && v[2] isa AbstractString && !(v[1] isa AbstractString) &&
-        return Dict{String,Any}("coordinates" => float64_exactly(vec(collect(v[1])), name), "units" => v[2])
+        return Dict{String,Any}("coordinates" => float64_exactly(one_axis(v[1], name), name), "units" => v[2])
     v isa Union{AbstractDict,NamedTuple} || return Dict{String,Any}("labels" => String[cs(x) for x in v])
     d = entries_of(name, v)
-    haskey(d, "coordinates") && (d["coordinates"] = float64_exactly(vec(collect(d["coordinates"])), name))
+    haskey(d, "coordinates") && (d["coordinates"] = float64_exactly(one_axis(d["coordinates"], name), name))
     return d
 end
 
-const NEW_TEXTS = (:writer, :title, :license, :references, :source, :portion_marking, :generalisation_group, :for_reader)
+const ORIGIN = (:file_id, :revision, :parent_revision, :computed_from_version_id, :derived_from_version_ids)
+const NEW_TEXTS = (ORIGIN..., :writer, :title, :license, :references, :source, :portion_marking, :generalisation_group, :for_reader)
 const NEW_KINDS = (:axes => ("axis", axis_entries), :meshes => ("mesh", entries_of), :labels => ("label", label_entries),
                    :mesh_labels => ("mesh_label", entries_of), :inputs => ("input", entries_of),
                    :results => ("result", entries_of), :constants => ("constant", constant_entries))
 # What only the older form of create takes, and what only this one does.
 const OLDER_WORDS = (:parameters, :arrays, :scalars, :fields, :mesh, :per, :coordinates, :precision, :round_bits)
-const NEWER_WORDS = (:format, :inputs, :results, :meshes, :axes, :notes, :n_rows, :row_ids, :for_reader)
+const NEWER_WORDS = (:format, :inputs, :results, :meshes, :axes, :notes, :n_rows, :row_ids, :for_reader, ORIGIN...)
 
 function new_study(path, format, kw)
     mixed = intersect(keys(kw), OLDER_WORDS)
@@ -553,7 +595,7 @@ function new_study(path, format, kw)
         set(key, value) = @mes gamut_writer_set (Ptr{Cvoid}, Cstring, Cstring) h key cs(value)
         for key in NEW_TEXTS
             v = get(kw, key, nothing)
-            v === nothing || set(String(key), v)
+            v === nothing || set(String(key), v isa AbstractVector ? join(cs.(v), "/") : v isa Integer ? string(v) : v)
         end
         level = get(kw, :compression, true)
         level === true || set("compression", string(level === false ? 0 : level))
@@ -567,7 +609,7 @@ function new_study(path, format, kw)
         end
         n, ids = get(kw, :n_rows, nothing), get(kw, :row_ids, nothing)
         if n !== nothing || ids !== nothing
-            given = ids === nothing ? nothing : int64_exactly(vec(collect(ids)), "row_ids")
+            given = ids === nothing ? nothing : one_list(ids, "row_ids")
             n === nothing || given === nothing || n == length(given) ||
                 throw(GamutError("", "n_rows is $n and row_ids has $(length(given))"))
             n = given === nothing ? int64_exactly([n], "n_rows")[1] : length(given)
@@ -642,7 +684,7 @@ function add_run!(s::NewStudy, values=nothing; mesh=nothing, meshes=nothing, row
                 continue
             end
             a = v isa AbstractArray ? v : fill(v)
-            buf = numbers(vec(c_order_of(a)), name)
+            buf = present_numbers(s, a, name)
             @mes gamut_writer_value (Ptr{Cvoid}, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}) h cs(name) DTYPE[eltype(buf)] ndims(a) Int64[size(a)..., 0] buf
         end
         for (name, m) in given
@@ -658,16 +700,29 @@ function add_run!(s::NewStudy, values=nothing; mesh=nothing, meshes=nothing, row
                     end
                     continue
                 end
-                buf = numbers(vec(c_order_of(v)), field)
+                buf = present_numbers(s, v, field)
                 @mes gamut_writer_mesh_data (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}) h cs(name) place cs(field) DTYPE[eltype(buf)] ndims(v) Int64[size(v)...] buf
             end
         end
         got, err = Ref{Int64}(0), Ref{CError}()
         status = ccall(sym(:gamut_writer_add), Cint, (Ptr{Cvoid}, Cint, Int64, Ref{Int64}, Ref{CError}), h, row_id === nothing ? 0 : 1,
                        row_id === nothing ? 0 : int64_exactly([row_id], "row_id")[1], got, err)
+        s.format == "gamut/2" && status == 0 && (s.runs += 1)
         remarked(s, status, err)
         return got[]
     end
+end
+
+# One list, never a table read as one.
+one_axis(v, what) = v isa AbstractArray && ndims(v) != 1 ?
+    throw(GamutError("", "$what is one list, not an array of size $(size(v))")) : collect(v)
+one_list(v, what) = int64_exactly(one_axis(v, what), what)
+
+function present_numbers(s::NewStudy, v, name)
+    any(ismissing, v) && throw(GamutError("", "$name holds a missing value. For a result that a run does not have, give " *
+        (s.format == "gamut/1" ? "NaN" : "the reason, such as \"failed\"; for a field that misses some values, add it as a " *
+                                         "column, with a reason for each")))
+    return numbers(vec(c_order_of(v)), name)
 end
 
 c_order_of(a::AbstractArray{<:Any,0}) = [a[]]
@@ -745,12 +800,14 @@ function add_mesh!(s::Columned, name, mesh; units, varies=nothing, shape_ids=not
         end
         n = nothing
     end
-    rows = shape_of_row === nothing ? nothing : int64_exactly(vec(collect(shape_of_row)), "shape_of_row")
-    ids = shape_ids === nothing ? nothing : int64_exactly(vec(collect(shape_ids)), "shape_ids")
-    sizes = string(something(varies, "")) == "mesh" ? (int64_exactly(vec(collect(counts[1])), "counts"), int64_exactly(vec(collect(counts[2])), "counts"), Int64(counts[3])) : (nothing, nothing, 0)
+    counts === nothing || string(something(varies, "")) == "mesh" ||
+        throw(GamutError("", "$name: counts are for a mesh that varies as \"mesh\"; leave them out"))
+    rows = shape_of_row === nothing ? nothing : one_list(shape_of_row, "shape_of_row")
+    ids = shape_ids === nothing ? nothing : one_list(shape_ids, "shape_ids")
+    sizes = string(something(varies, "")) == "mesh" ? (one_list(counts[1], "counts"), one_list(counts[2], "counts"), Int64(counts[3])) : (nothing, nothing, 0)
     return columns(s) do h, w
         if n === nothing
-            n = group !== nothing ? (sizes[1] === nothing ? -1 : length(sizes[1])) : ids !== nothing ? length(ids) :
+            n = shapes isa AbstractVector && group === nothing ? length(shapes) : group !== nothing ? (sizes[1] === nothing ? -1 : length(sizes[1])) : ids !== nothing ? length(ids) :
                 rows !== nothing ? maximum(rows; init=0) : sizes[1] !== nothing ? length(sizes[1]) : w.rows
         end
         sizes[1] === nothing || length(sizes[1]) == length(sizes[2]) == (n < 0 ? length(sizes[1]) : n) ||
@@ -800,7 +857,9 @@ function add_quantity!(s::Columned, name, units, values; role=nothing, mesh=noth
     whole = values isa AbstractArray && (eltype(values) <: Number || !any(v -> v isa Union{AbstractArray,Tuple}, values))
     whole || reasons === nothing ||
         throw(GamutError("", "$name: give the reasons of parts with each part, as (values, reasons)"))
-    each = whole ? [(values, reasons)] : (p isa Tuple ? p : (p, nothing) for p in values)
+    values isa AbstractVector{<:Tuple{Number,Vararg{Number}}} &&
+        throw(GamutError("", "$name: give a table as a matrix, a row for each row"))
+    each = whole ? [(values, reasons)] : (p isa Tuple{Any,Any} ? p : (p, nothing) for p in values)
     laid((v, why)) = quantity_part(name, v, why)
     return columns(s) do h, w
         next = dtype === nothing ? iterate(each) : nothing        # its type is that of the quantity
@@ -827,11 +886,16 @@ end
 # One part in C order, its size, and its reasons as codes.
 function quantity_part(name, v, why)
     a = v isa AbstractArray ? v : fill(v)
+    any(ismissing, a) && throw(GamutError("", "$name holds a missing value; give NaN there, and its reason in reasons"))
     buf = numbers(vec(c_order_of(a)), name)
+    why = why isa AbstractString ? fill(why) : why
     why === nothing && return buf, size(a), nothing
     size(why) == size(a) || throw(GamutError("", "$name: reasons have the size $(size(why)) and the values $(size(a))"))
     codes = map(vec(c_order_of(why))) do w
-        w isa Integer && !(w isa Bool) && return UInt8(clamp(w, 0, 255))      # a code of Exchange, which the core checks
+        if w isa Integer && !(w isa Bool)                  # a code of Exchange
+            0 <= w < length(REASON_WORDS) || throw(GamutError("", "$name: a reason code is 0 to $(length(REASON_WORDS) - 1), not $w"))
+            return UInt8(w)
+        end
         k = findfirst(==(string(w)), REASON_WORDS)
         k === nothing && throw(GamutError("", "$name: the reason $(repr(w)) is none of \"\", " *
                                               join(repr.(REASON_WORDS[2:end]), ", ")))
@@ -854,9 +918,9 @@ only its values.
 """
 function add_label!(s::Columned, name, values; role=nothing, categories=nothing, mesh=nothing, at=nothing, long_name=nothing,
                     description=nothing)
-    entries = given_words(; role, categories=categories === nothing ? nothing : String[cs(c) for c in categories], mesh, at,
+    entries = given_words(; role, categories=categories === nothing ? nothing : categories isa AbstractString ? [cs(categories)] : String[cs(c) for c in categories], mesh, at,
                           long_name, description)
-    v = vec(collect(values))
+    v = one_axis(values, name)
     whole = eltype(v) <: Integer && !(eltype(v) <: Bool)
     strs, ptrs = whole ? (String[], C_NULL) : cstrings(label_names(v, name))
     codes = whole ? int64_exactly(v, name) : C_NULL

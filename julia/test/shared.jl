@@ -38,7 +38,7 @@ mktempdir() do folder
                                       velocity=(units="m s-1", at="node", vector=("x", "y"))),
                              labels=(ok=Bool, status=(role="status", categories=["converged"])), constants=(area=(2.5, "m2"), blades=(3, 1)),
                              meshes=Dict(name => (units="m", varies="points")), notes=Dict("solver" => "a", "n" => 3))
-            run(k; more...) = (; angle=float(k), count=2^53 + k, cl=k == 2 ? "failed" : 0.5, cl_std=0.1, ok=k == 1, status="converged", more...)
+            run(k; more...) = (; angle=float(k), count=2^53 + k, cl=k == 2 ? (one ? NaN : "failed") : 0.5, cl_std=0.1, ok=k == 1, status="converged", more...)
             @test [G.add_run!(study, run(k); mesh=wing(0.5k, 10.0k)) for k in 1:3] == [0, 1, 2]
             @test refused(() -> G.add_run!(study, run(4)), "run 4: ")
             @test refused(() -> G.add_run!(study, run(4; mach=0.3); mesh=wing()), "mach")
@@ -114,7 +114,7 @@ mktempdir() do folder
     @testset "what a format has no place for" begin
         p = joinpath(folder, "x.gamut")
         @test refused(() -> G.create(p; writer="t", results=(y="1",), meshes=(wing="m",)), "wing")
-        @test refused(() -> G.create(p; results=(y="1",)), "writer") && refused(() -> G.create(p; scalars=(y="1",)), "writer")
+        @test refused(() -> G.create(p; format="gamut/2", writer="t", results=(y="1",)), "source") && refused(() -> G.create(p; scalars=(y="1",)), "writer")
         @test refused(() -> G.create(p; format="gamut/3", results=(y="1",)), "gamut/3")
         @test refused(() -> G.create(p; writer="t", n_rows=3), "gamut/2")
         # An unknown word is refused in the older form too, as is the type of nothing.
@@ -129,7 +129,7 @@ mktempdir() do folder
         path = joinpath(folder, "ids.gamut")
         G.create(path; format="gamut/2", results=(q=(units="Pa", at="cell", mesh="wing"), p=(units="Pa", mesh="duct")),
                  meshes=(wing=(units="m", varies="points"), duct=(units="mm", varies="mesh", long_name="Duct")),
-                 mesh_labels=(zone=(mesh="duct", at="node", categories=["in"]),)) do study
+                 mesh_labels=(zone=(mesh="duct", at="node", categories=["in", "out"]),)) do study
             for (k, moved, shape) in ((1, 0.0, 7), (2, 1.0, 9), (3, 0.0, 7))
                 w = bare(moved)
                 w.cell_data["q"] = [k, k + 0.5]

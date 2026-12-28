@@ -516,7 +516,7 @@ end
 function known_names(kw, what, groups...)
     all = [k for g in groups for (k, _) in pairs_of(get(kw, g, nothing))]
     for (name, _) in pairs_of(get(kw, what, nothing))
-        name in all || name == "coordinates" && what === :precision ||
+        name in all || name == "coordinates" && what === :precision && get(kw, :coordinates, nothing) !== nothing ||
             throw(GamutError("", "$what names $(repr(name)), which is not declared", name))
     end
 end
@@ -532,8 +532,11 @@ function declare(h, kw)
     round_bits = Dict(pairs_of(get(kw, :round_bits, nothing)))
     known_names(kw, :precision, :parameters, :arrays, :scalars, :fields)
     known_names(kw, :round_bits, :scalars, :fields)
-    if !get(kw, :compression, true)
-        @mes gamut_set_compression (Ptr{Cvoid}, Cint, Cint) h 0 0
+    level = get(kw, :compression, true)
+    if level !== true
+        level = level === false ? 0 : level
+        level isa Integer && 0 <= level <= 9 || throw(GamutError("", "compression is true, false or a level from 0 to 9, not $(repr(level))"))
+        @mes gamut_set_compression (Ptr{Cvoid}, Cint, Cint) h level (level > 0 ? 1 : 0)
     end
     for key in (:title, :license, :references, :source, :portion_marking, :trained_on)
         v = get(kw, key, nothing)
@@ -687,7 +690,9 @@ function is_exchange(path)
     try
         return Exchange.identify(path) in (Exchange.STUDY, Exchange.CONTRACT)
     catch e
-        e isa GamutError || rethrow()
+        # What cannot be opened at all is told by the reader of gamut/1, and what the file is by
+        # this one.
+        e isa GamutError && (startswith(e.rule, "E") || e.rule == "X1" && !startswith(e.message, "the file ")) || rethrow()
         return false
     end
 end
@@ -727,6 +732,7 @@ function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1
         end
         return s
     elseif mode == "a"
+        threads == 1 || throw(GamutError("", "threads is for reading; leave it out with mode \"a\""))
         is_exchange(path) && throw(GamutError("", "$path is a gamut/2 file, which is not changed in place; " *
                                                   "GamutFile.Exchange writes a new revision of it"))
         kind, per, axes = open(path) do r
