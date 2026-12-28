@@ -258,7 +258,10 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   for (const RowLabel& l : base.labels) {
     const RowLabel& in = *batch.find_label(l.name);
     same_label(l, in, true);
-    if (told != nullptr && l.role != in.role) told->push_back(other_role(l, in.role, "batch"));
+    if (told != nullptr && l.role != in.role) {
+      told->push_back(label_path(l.name) + " has the role \"" + l.role + "\" in the base and \"" + in.role +
+                      "\" in the batch, so the revision says only \"" + kCategoricalRole + "\"");
+    }
   }
   check_displays(base, batch, told);
   need(batch.generalisation_group == base.generalisation_group, "R3",
@@ -292,7 +295,7 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   // A quantity missing a value in either input has a reason plane in the
   // revision; one complete in both has none.
   std::set<std::string> masked;
-  std::string only_base, only_batch;   // where the one says that a quantity is a result
+  std::string only_base, only_batch;   // where one alone says that a quantity is a result
   for (const Quantity& q : base.quantities) {
     const Quantity& in = *batch.find_quantity(q.name);
     same_quantity(q, in, Bounds::Both);
@@ -303,8 +306,7 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
     if (!q.reasons.empty() || !in.reasons.empty()) masked.insert(q.name);
   }
   if (told != nullptr && !only_base.empty()) {
-    told->push_back("the batch does not say that these are results: " + only_base +
-                    "; the base's statement now covers its rows too");
+    told->push_back("only the base says that these are results, so the revision does not: " + only_base);
   }
   if (told != nullptr && !only_batch.empty()) {
     told->push_back("only the batch says that these are results, so the revision does not: " + only_batch);
@@ -338,7 +340,9 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
   }
   // The batch's codes, each already a position in the one dictionary both
   // share, after the base's; counted with the rows above.
+  // What only one of the two says of a category or a quantity does not hold for all rows.
   for (RowLabel& l : next.labels) {
+    if (batch.find_label(l.name)->role != l.role) l.role = kCategoricalRole;
     const std::vector<std::int64_t>& in = batch.find_label(l.name)->codes;
     const std::vector<std::string>& theirs = batch.find_label(l.name)->categories;
     if (theirs.size() > l.categories.size()) l.categories = theirs;   // the base's, then new ones
@@ -349,6 +353,7 @@ Study compose_revision(const Study& base, const Study& batch, std::int64_t revis
     // which same_quantity found to be the batch's.
     if (q.association == Association::Constant) continue;
     const Quantity& in = *batch.find_quantity(q.name);
+    q.result = q.result && in.result;
     if (q.lower) {   // the rows of each were declared within its own
       need(*in.lower <= *q.upper && *q.lower <= *in.upper, "R3",
            quantity_path(q.name) + " has the limits " + shown(*in.lower) + " to " +

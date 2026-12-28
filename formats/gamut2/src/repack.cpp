@@ -60,12 +60,18 @@ void repack(const std::string& from, const std::string& to, const std::set<std::
       validate(*study);
     }
   };
+  std::string gone;
+  const auto leaves_out = [&] {
+    return left_out(model ? model->layout : *study, write.version, model.has_value());
+  };
   try {
     open();
+    gone = leaves_out();
   } catch (const Error& e) {
     if (!of_storage(e.rule())) throw;
     options.foreign = &foreign;
     open();
+    gone = leaves_out();   // before its ids are taken away
     // Another program may have changed what it saved. The file is a new
     // version, and a study names the one that it was.
     Metadata& m = model ? model->layout.metadata : study->metadata;
@@ -90,7 +96,6 @@ void repack(const std::string& from, const std::string& to, const std::set<std::
     m.ancestor_rows.clear();
     m.added.clear();
   }
-  std::string gone = left_out(model ? model->layout : *study, write.version, model.has_value());
   if (!gone.empty()) told.push_back(std::move(gone));
   if (model) {
     publish_contract(std::move(*model), to, note, size, write);

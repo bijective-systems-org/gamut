@@ -392,7 +392,7 @@ void outside(const Study& inputs, std::vector<std::string>& out) {
     std::set<std::size_t> rows;
     std::string worst;
     q.values.visit([&](const auto& values) {
-      // The farthest is the lowest of those below or the highest of those above.
+      // The farthest on each side. Which of the two is farther is left to the reader.
       std::optional<typename std::decay_t<decltype(values)>::value_type> lowest, highest;
       values.each_block([&](std::size_t first, const auto* v, std::size_t n) {
         for (std::size_t k = 0; k < n; ++k) {
@@ -403,10 +403,8 @@ void outside(const Study& inputs, std::vector<std::string>& out) {
           if (at > 0 && (!highest || v[k] > *highest)) highest = v[k];
         }
       });
-      const bool below = lowest && (!highest || *q.lower - static_cast<double>(*lowest) >
-                                                    static_cast<double>(*highest) - *q.upper);
-      if (below) worst = shown(*lowest);
-      else if (highest) worst = shown(*highest);
+      if (lowest) worst = shown(*lowest);
+      if (highest) worst += (lowest ? " and " : "") + shown(*highest);
     });
     if (rows.empty()) continue;
     out.push_back(quantity_path(q.name) + " is outside the model's bounds " + shown(*q.lower) +
@@ -417,7 +415,7 @@ void outside(const Study& inputs, std::vector<std::string>& out) {
 }
 
 // What the query says of its rows that the model knows nothing of: declared
-// inputs and constants by other names than the model's, and an uncertainty that
+// inputs, set categories and constants by other names than the model's, and an uncertainty that
 // the query gives an input as one of its own.
 void unknown(const Study& layout, const Study& inputs, const Study& query,
              std::vector<std::string>& out) {
@@ -431,6 +429,11 @@ void unknown(const Study& layout, const Study& inputs, const Study& query,
       out.push_back(quantity_path(q.name) + " is the " +
                     (q.relation.statistic.empty() ? "derivative" : q.relation.statistic) + " of " +
                     quoted(q.relation.of) + " in the query, which the prediction does not say");
+    }
+  }
+  for (const RowLabel& l : query.labels) {
+    if ((l.role == kDesignRole || l.role == kConditionRole) && layout.find_label(l.name) == nullptr) {
+      names += (names.empty() ? "" : ", ") + quoted(l.name);
     }
   }
   if (!names.empty()) {

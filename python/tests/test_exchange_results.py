@@ -171,8 +171,7 @@ def test_results_of_an_earlier_version_and_of_none(tmp_path, base):
     add_temp(newer)
     with pytest.raises(ExchangeError, match="R5"):
         base.add_results(newer, 9, tmp_path / "9.gamut")
-    with pytest.raises(ExchangeError, match="R5"):
-        base.add_results(newer, 9, tmp_path / "9.gamut", belong=True)
+    assert base.add_results(newer, 9, tmp_path / "8.gamut", belong=True).values > 0
     unnamed = results(None, [5])
     add_temp(unnamed)
     with pytest.raises(ExchangeError, match="R5.*state that they belong"):

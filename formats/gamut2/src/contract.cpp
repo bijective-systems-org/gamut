@@ -46,6 +46,7 @@ void check_layout(const Study& s) {
 // codec. Scalars occupy attributes. Arrays and dictionaries
 // occupy links, in the same namespace as their generated dimensions.
 void check_storage(const Dict& d, DataBudget& budget, const std::string& path) {
+  std::size_t scalars = 0;   // each an attribute of the dictionary's group
   for (const auto& entry : d) {
     const Value& v = entry.second;
     const auto& key = entry.first;
@@ -54,6 +55,9 @@ void check_storage(const Dict& d, DataBudget& budget, const std::string& path) {
     if (!array && v.kind() != Value::Kind::Dict) {
       need(!internal::kMachinery.count(key), "X2",
            "a scalar key is reserved for file metadata", path + "/" + key);
+      need(++scalars <= kMaxObjectAttributes || !budget.marked(), "X11",
+           "a dictionary has at most " + std::to_string(kMaxObjectAttributes) +
+               " entries that are no array and no dictionary; put more into an array", path);
     }
     if (v.kind() == Value::Kind::Str) {
       need(v.as_text().size() <= internal::max_root_text_bytes(key), "X11",

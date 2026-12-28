@@ -409,7 +409,7 @@ classdef Study < handle
 
         function notice = create(s, path, varargin)
             %CREATE Publishes the study at a new path.
-            notice = gamutexchange_mex('create', s.Handle, path, struct(varargin{:}));
+            notice = gamutexchange.internal.publish('create', s.Handle, path, struct(varargin{:}));
         end
 
         function added = addResults(s, results, revision, path, varargin)
@@ -444,7 +444,7 @@ classdef Study < handle
                 end
                 changed(k, 1) = id;
             end
-            added = gamutexchange_mex('add_results', s.Handle, results.Handle, revision, path, ...
+            added = gamutexchange.internal.publish('add_results', s.Handle, results.Handle, revision, path, ...
                 own.belong, own.missing, changed, own.status(:, 2), options);
             now = [];
             for name = s.names('row_labels')'
@@ -467,7 +467,7 @@ classdef Study < handle
             %   gamutexchange.Study of the same declarations and no
             %   identity: this study's rows, then batch's. appended is the
             %   number of rows batch added.
-            [appended, notice] = gamutexchange_mex('create_revision', s.Handle, batch.Handle, ...
+            [appended, notice] = gamutexchange.internal.publish('create_revision', s.Handle, batch.Handle, ...
                 revision, path, struct(varargin{:}));
         end
 
@@ -479,7 +479,7 @@ classdef Study < handle
             %   (a struct only the application interprets: a vector is one
             %   axis, uint8 raw bytes) and repr (descriptive text).
             if nargin < 6, parent = []; end
-            notice = gamutexchange_mex('create_contract', s.Handle, modelId, revision, ...
+            notice = gamutexchange.internal.publish('create_contract', s.Handle, modelId, revision, ...
                 operations, path, parent, struct(varargin{:}));
         end
 

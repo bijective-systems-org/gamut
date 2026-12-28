@@ -98,7 +98,7 @@ classdef Request < handle
             %   gamutexchange.Study/create. A refusal publishes nothing and
             %   leaves the request as it was, to answer again. The options are
             %   those of create.
-            notice = gamutexchange_mex('publish', r.Handle, rows, answers, path, struct(varargin{:}));
+            notice = gamutexchange.internal.publish('publish', r.Handle, rows, answers, path, struct(varargin{:}));
         end
     end
 end

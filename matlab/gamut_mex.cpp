@@ -1027,7 +1027,8 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     gamut_set_marking_notice(warn_marking, nullptr);
   } else if (cmd == "notices") {
     // Loads this gateway, whose sink the core's notices go to whichever
-    // gateway opens the file, and issues those that wait, below.
+    // gateway opens the file, and issues those that wait, below. With a
+    // second argument a file was written, and none is raised as an error.
   } else if (cmd == "append") {
     int64_t n = 0;
     const std::string dst = text(arg(1), "dst"), src = text(arg(2), "src");
@@ -1167,7 +1168,7 @@ void mexFunction(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     if (nrhs > 0 && mxIsChar(prhs[0])) {
       char* c = mxArrayToString(prhs[0]);
       opens = c != nullptr && (std::strcmp(c, "open") == 0 || std::strcmp(c, "open_append") == 0 ||
-                             std::strcmp(c, "notices") == 0);
+                             (std::strcmp(c, "notices") == 0 && nrhs == 1));
       mxFree(c);
     }
     std::string i, m;

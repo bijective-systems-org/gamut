@@ -227,7 +227,7 @@ class Adding {
 
  private:
   void check_inputs() const;
-  void check_belong() const;
+  void check_belong();
   void join_rows();
   void add_supports();
   void add_axes();
@@ -274,6 +274,9 @@ class Adding {
     std::vector<std::size_t> fills, leaves;
   };
   std::map<std::string, Given> components_;
+  // Of a support whose positions are fields: the rows in which the results give
+  // a value of a field there that the base lacks.
+  std::map<std::string, std::set<std::size_t>> on_shape_;
   std::string only_results_;              // declared results of which the base does not say it
 };
 
@@ -292,7 +295,7 @@ void Adding::check_inputs() const {
        "the results have a note or description, which the new revision would drop", "the results");
 }
 
-void Adding::check_belong() const {
+void Adding::check_belong() {
   const Metadata& m = base_.metadata;
   const std::optional<std::string>& from = results_.metadata.computed_from;
   if (!from) {
@@ -311,16 +314,21 @@ void Adding::check_belong() const {
   }
   // One that the base was made from, for instance to correct it: what was kept
   // of its rows only the caller can say.
-  const bool made_from = std::find(m.derived_from.begin(), m.derived_from.end(), *from) !=
-                         m.derived_from.end();
-  if (known == m.ancestors.end() && made_from && options_.belong) return;
-  need(known != m.ancestors.end(), "R5",
-       "the results were computed from the version " + *from +
-           (made_from ? ", which this base was made from, and that does not say what was kept of "
-                        "its rows; state that the results belong to this base if they do"
-                      : ", which is neither this base nor a version it grew from") +
-           (m.version_id ? "" : "; the base is of version 3.0 and has no version id"),
-       "computed_from_version_id");
+  if (known == m.ancestors.end()) {
+    const bool made_from = std::find(m.derived_from.begin(), m.derived_from.end(), *from) !=
+                           m.derived_from.end();
+    const std::string text = "the results were computed from the version " + *from;
+    need(options_.belong, "R5",
+         text +
+             (made_from ? ", which this base was made from, and that does not say what was kept of "
+                          "its rows"
+                        : ", which is neither this base nor a version it grew from") +
+             (m.version_id ? "" : " (the base is of version 3.0 and has no version id)") +
+             "; state that the results belong to this base if they do",
+         "computed_from_version_id");
+    if (!made_from) out_.told.push_back(text + ", which the base does not know; they are added on your word");
+    return;
+  }
   // The rows it had stand first, in every version that grew from it.
   const std::int64_t rows = m.ancestor_rows[static_cast<std::size_t>(known - m.ancestors.begin())];
   for (std::size_t r = 0; r < row_of_.size(); ++r) {
@@ -501,7 +509,9 @@ void Adding::change_status() {
     const auto at = std::find(label->categories.begin(), label->categories.end(), category);
     need(at != label->categories.end(), "R5",
          path + " has no category " + quoted(category), path);
-    codes[row_of_[rows[k]]] = at - label->categories.begin();
+    std::int64_t& code = codes[row_of_[rows[k]]];
+    any_ = any_ || code != at - label->categories.begin();
+    code = at - label->categories.begin();
   }
 }
 
@@ -570,6 +580,7 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
   // One pass over both decides the values given again and what is still
   // missing; writing makes the second.
   const bool input = !q.role.empty();
+  const auto before = out_.added + out_.repeated;
   bool missing = false;
   // Part of a row's values from one run and the rest from another are not a
   // result. Values that complete a row come with those that the base has.
@@ -579,6 +590,9 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
     component = &components_[q.name];
     component->rows = rows;
   }
+  const Support* shape = q.support.empty() ? nullptr : base_.find_support(q.support);
+  std::set<std::size_t>* on_shape =
+      shape != nullptr && shape->position_fields() ? &on_shape_[shape->name] : nullptr;
   for (std::size_t r = 0; r < rows->rows(); ++r) {
     const std::size_t first = rows->start(r), n = rows->start(r + 1) - first;
     if (rows->theirs(r) == kNoRow && mine != nullptr && mine->reasons.empty()) continue;
@@ -616,6 +630,7 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
              " and leave out values that the base has there. Give the whole row, so that the "
              "values that both have show that it is the same result",
          path);
+    if (on_shape != nullptr && fills) on_shape->insert(r);
     if (component != nullptr && fills) component->fills.push_back(r);
     if (component != nullptr && leaves) component->leaves.push_back(r);
   }
@@ -623,7 +638,7 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
     ++out_.compared;
     return;
   }
-  any_ = true;
+  any_ = any_ || mine == nullptr || out_.added + out_.repeated != before;
   out.values = QuantityValues(Array<T>(std::make_shared<MergedValues<T>>(merge)));
   out.reasons = missing ? Array<std::uint8_t>(std::make_shared<MergedCodes<T>>(merge))
                         : Array<std::uint8_t>();
@@ -706,22 +721,25 @@ void Adding::check_shapes() const {
       had.emplace_back(here[c]->reasons);
       given.emplace_back(codes[c]);
     }
+    const auto on_shape = on_shape_.find(mine.name);
     for (std::size_t r = 0; sites != 0 && r < row_of_.size(); ++r) {
-      bool fills = false, lacks = false;
+      const bool valued = on_shape != on_shape_.end() && on_shape->second.count(row_of_[r]) != 0;
+      bool fills = false, lacks = false, leaves = false;
       for (std::size_t c = 0; c < mine.dimensions; ++c) {
         const std::uint8_t* a = here[c]->reasons.empty() ? nullptr : had[c].at(row_of_[r] * sites, sites);
         const std::uint8_t* b = there[c]->reasons.empty() ? nullptr : given[c].at(r * sites, sites);
         for (std::size_t k = 0; k < sites; ++k) {
           const bool present = b == nullptr || b[k] == kPresent;
           lacks = lacks || !present;
+          leaves = leaves || (!present && (a == nullptr || a[k] == kPresent));
           fills = fills || (present && a != nullptr && a[k] != kPresent);
         }
       }
-      need(!fills || !lacks, "R5",
-           support_path(mine.name) + ": the results complete the shape of row ID " +
+      need((!fills || !lacks) && (!valued || !leaves), "R5",
+           support_path(mine.name) + ": the results give values for row ID " +
                format_i64(results_.rows[r]) +
-               " with some of its positions only. Give all of them, so that the ones the base has "
-               "show that it is the same shape",
+               " and leave out some of its positions. Give all of them, so that the ones the base "
+               "has show that it is the same shape",
            support_path(mine.name));
     }
   }
@@ -774,7 +792,8 @@ void Adding::add_quantities() {
     out_.told.push_back("only the file of results says that these are results, so the revision does not: " +
                         only_results_);
   }
-  need(any_, "R5", "the results hold no result for the base's rows", "the results");
+  need(any_, "R5", "the results hold no result for the base's rows: no value that is present, no new "
+                   "quantity or row label, and no status is changed", "the results");
 }
 
 AddedResults Adding::add(std::int64_t revision) {
@@ -794,8 +813,8 @@ AddedResults Adding::add(std::int64_t revision) {
   change_status();
   add_mesh_labels();
   add_correspondences();
-  check_shapes();
   add_quantities();
+  check_shapes();
   place(next.supports, base_.supports.size());
   place(next.axes, base_.axes.size());
   place(next.quantities, base_.quantities.size());

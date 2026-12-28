@@ -370,6 +370,8 @@ inline Study saved_study(const gamut_exchange* s) {
   if (m.file_id && !m.revision) m.revision = 1;
   m.version_id = s->version_id;
   m.created = s->created;
+  // A study held to 3.0 can have been saved for a later version all the same.
+  if (m.version_id) study.version = kLatest;
   return study;
 }
 

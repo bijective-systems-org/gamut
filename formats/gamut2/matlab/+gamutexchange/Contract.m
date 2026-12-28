@@ -65,7 +65,7 @@ classdef Contract < handle
             %COPY Publishes the whole contract unchanged at a new path and
             %   returns the library's notice, as gamutexchange.Study/create,
             %   whose options it takes.
-            notice = gamutexchange_mex('copy', c.Handle, path, struct(varargin{:}));
+            notice = gamutexchange.internal.publish('copy', c.Handle, path, struct(varargin{:}));
         end
 
         function r = prepareRequest(c, query, rows, resultId, resultRevision, varargin)

@@ -8,5 +8,5 @@ function notice = repack(source, path, varargin)
 %   library's notice after publication.
 [own, options] = gamutexchange.internal.split(varargin, {'complete'});
 if ~isfield(own, 'complete'), own.complete = {}; end
-notice = gamutexchange_mex('repack', source, path, own.complete, options);
+notice = gamutexchange.internal.publish('repack', source, path, own.complete, options);
 end

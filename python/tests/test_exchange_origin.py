@@ -118,7 +118,7 @@ def test_another_writers_order(tmp_path):
         assert e.value.rule == rule
 
 
-def test_descriptions(tmp_path):
+def test_descriptions(tmp_path, capfd):
     s = mixed()
     words = "Positive nose up, about the quarter chord.\nGauge, not absolute: 0 Pa is the free stream. é"
     for name in ("mach", "wing", "z", "first", "label_a", "zone_wing", "area"):
@@ -136,8 +136,11 @@ def test_descriptions(tmp_path):
     assert s.description("mach") == "x" * 4096
     with pytest.raises(ExchangeError):
         s.set_description("nothing", "x")
-    with pytest.raises(ExchangeError, match="from version 3.1"):
-        s.create(tmp_path / "old.gamut", for_reader="3.0")
+    capfd.readouterr()
+    s.create(tmp_path / "old.gamut", for_reader="3.0")
+    assert 'the display names and descriptions of "wing", "z", "mach"' in capfd.readouterr().err
+    old = exchange.open_study(tmp_path / "old.gamut")
+    assert old.text("format_version") == "3.0" and old.description("mach") is None
 
 
 def test_a_revision_names_the_files_it_was_made_of(tmp_path):
@@ -285,7 +288,7 @@ def test_what_a_revision_says_of_itself(tmp_path, capfd):
         b.add_results(r, 2, tmp_path / "no.gamut", for_reader="3.0")
 
 
-def test_a_study_names_what_it_was_made_from(tmp_path):
+def test_a_study_names_what_it_was_made_from(tmp_path, capfd):
     family = saved(runs(1), tmp_path / "family.gamut").text("version_id")
     other = saved(runs(1), tmp_path / "other.gamut").text("version_id")
 
@@ -301,7 +304,9 @@ def test_a_study_names_what_it_was_made_from(tmp_path):
     assert b.text("derived_from_version_ids") == f"{family}/{other}"
     b.create(tmp_path / "copy.gamut")
     assert exchange.open_study(tmp_path / "copy.gamut").text("derived_from_version_ids") == f"{family}/{other}"
-    assert refused(sweep(1, family).create, tmp_path / "no.gamut", for_reader="3.0") == "X2"
+    a.create(tmp_path / "old.gamut", for_reader="3.0")
+    assert "the version ids of the files it was made from" in capfd.readouterr().err
+    assert exchange.open_study(tmp_path / "old.gamut").text("derived_from_version_ids") is None
     assert refused(sweep(1).set_text, "derived_from_version_ids", "family 3") == "X10"
     # A results file is for one study's rows; a model names what it was trained on.
     assert refused(sweep(1, family).set_text, "computed_from_version_id", family) == "X10"
@@ -463,7 +468,8 @@ def test_an_integer_that_no_double_holds_is_outside(tmp_path):
     top, low = 2.0**63, -2.0**63
     for k, (bounds, given, worst) in enumerate((
             ((0.0, 2.0**55), (2**55 + 1, 2**55 + 3), 2**55 + 3), ((-1.0, 0.0), (2**54, 2**54 + 1), 2**54 + 1),
-            ((-1.0, 0.0), (-2**54 - 1, -2**54), -2**54 - 1), ((0.0, 1.5), (-1, 4), 4), ((0.0, 1.5), (-3, 4), -3),
+            ((-1.0, 0.0), (-2**54 - 1, -2**54), -2**54 - 1), ((0.0, 1.5), (-1, 4), "-1 and 4"),
+            ((0.0, 0.0), (-2**54 - 1, 2**54), f"{-2**54 - 1} and {2**54}"),
             ((top, top + 2048), (2**63 - 1, 2**63 - 2), 2**63 - 2), ((low - 4096, low - 2048), (-2**63, -5), -5))):
         s.declare_input("n", "design", bounds)
         s.create_contract("m", 1, [Operation("o", "t", ["n"], {"cl": "cl"}, {})], tmp_path / f"m{k}.gamut")
@@ -599,7 +605,7 @@ def test_a_producer_can_say_what_is_a_result(tmp_path, capfd):
     exchange.repack(tmp_path / "a.gamut", tmp_path / "old.gamut", for_reader="3.0")
     old = exchange.open_study(tmp_path / "old.gamut")
     assert old.text("format_version") == "3.0" and not old.is_result("cl")
-    # Files that say it and files that do not go together, and the base's word stands.
+    # Files that say it and files that do not go together, and the revision says what both do.
     capfd.readouterr()
 
     def batch(row, said):
@@ -613,8 +619,8 @@ def test_a_producer_can_say_what_is_a_result(tmp_path, capfd):
     a.create_revision(batch(3, True), 2, tmp_path / "b.gamut")
     assert capfd.readouterr().err == ""
     a.create_revision(batch(3, False), 2, tmp_path / "c.gamut")
-    assert 'the batch does not say that these are results: "cl", "u"' in capfd.readouterr().err
-    assert exchange.open_study(tmp_path / "c.gamut").is_result("cl")
+    assert 'only the base says that these are results, so the revision does not: "cl", "u"' in capfd.readouterr().err
+    assert not exchange.open_study(tmp_path / "c.gamut").is_result("cl")
     old.create_revision(batch(3, True), 2, tmp_path / "d.gamut")
     assert 'only the batch says that these are results, so the revision does not: "cl", "u"' in capfd.readouterr().err
     assert not exchange.open_study(tmp_path / "d.gamut").is_result("cl")
@@ -677,14 +683,23 @@ def test_a_category_that_was_set_or_found(tmp_path, capfd):
     assert role("a") == "condition"
     for k, (given, told) in enumerate((("condition", False), ("categorical", True))):
         a.create_revision(study(2, given), 2, tmp_path / f"b{k}.gamut")
-        assert role(f"b{k}") == "condition" and ("the revision has the base's" in capfd.readouterr().err) == told
+        assert role(f"b{k}") == given and ('the revision says only "categorical"' in capfd.readouterr().err) == told
     for other in ("design", "result", "group"):
         assert refused(a.create_revision, study(2, other), 2, tmp_path / "no.gamut") == "R3"
     # Version 3.0 has only "categorical".
     exchange.repack(tmp_path / "a.gamut", tmp_path / "old.gamut", for_reader="3.0")
     assert role("old") == "categorical"
     exchange.open_study(tmp_path / "old.gamut").create_revision(study(2, "condition"), 2, tmp_path / "c.gamut")
-    assert role("c") == "categorical" and 'has the role "condition" in the batch' in capfd.readouterr().err
+    assert role("c") == "categorical" and 'and "condition" in the batch' in capfd.readouterr().err
+    # What was found in one file and set in another is neither in a revision of both.
+    b = exchange.open_study(tmp_path / "old.gamut")
+    b.create_revision(study(2, "result"), 2, tmp_path / "found.gamut")
+    exchange.open_study(tmp_path / "found.gamut").create_revision(study(3, "condition"), 3, tmp_path / "both.gamut")
+    study(4, "condition").create(tmp_path / "set.gamut")
+    exchange.open_study(tmp_path / "set.gamut").create_revision(
+        exchange.open_study(tmp_path / "both.gamut"), 2, tmp_path / "all.gamut")
+    assert role("all") == "categorical"
+    capfd.readouterr()
 
     def contract(role):
         s = exchange.new_study()
@@ -708,7 +723,7 @@ def test_a_category_that_was_set_or_found(tmp_path, capfd):
     assert refused(contract, "result") == "M6"
 
 
-def test_a_prediction_in_words(tmp_path):
+def test_a_prediction_in_words(tmp_path, capfd):
     m = model(tmp_path / "m.gamut")
     q = saved(query([5, 6], [1, 1]), tmp_path / "q.gamut")
     request = m.prepare_request(q, q.rows(), "r", 1)
@@ -732,10 +747,12 @@ def test_a_prediction_in_words(tmp_path):
     assert p.is_result("cl") and not p.is_result("mach") and m.layout().is_result("cl")
     p.create(tmp_path / "copy.gamut")
     assert exchange.open_study(tmp_path / "copy.gamut").notes() == p.notes()
-    assert refused(publish, "old.gamut", for_reader="3.0") == "P7"
-    request.set_text("source", None)
-    request.set_notes({})
-    assert publish("old.gamut", for_reader="3.0").text("source") is None
+    capfd.readouterr()
+    old = publish("old.gamut", for_reader="3.0")
+    assert old.text("source") is None and old.notes() == {}
+    assert "the prediction's title, source, license, references and notes" in capfd.readouterr().err
+    exchange.repack(tmp_path / "copy.gamut", tmp_path / "old copy.gamut", for_reader="3.0")
+    assert exchange.open_study(tmp_path / "old copy.gamut").text("source") is None
 
 
 def test_repack_names_the_version_that_another_program_saved(tmp_path, capfd):
@@ -760,6 +777,8 @@ def test_repack_names_the_version_that_another_program_saved(tmp_path, capfd):
     c = exchange.open_study(tmp_path / "c.gamut")
     assert c.text("version_id") != was and c.text("derived_from_version_ids") == was
     assert was in told and "It does not name the versions before that. Results computed from an earlier" in told
+    exchange.repack(tmp_path / "saved.gamut", tmp_path / "c30.gamut", for_reader="3.0")
+    assert "its version id; the version ids of the files it grew from" in capfd.readouterr().err
     # Late results of the file as it was fit where the caller says so.
     late = exchange.new_study()
     late.set_rows(ids(1))
@@ -771,9 +790,52 @@ def test_repack_names_the_version_that_another_program_saved(tmp_path, capfd):
         c.add_results(late, 3, tmp_path / "no.gamut", missing="failed")
     assert c.add_results(late, 3, tmp_path / "d.gamut", missing="failed", belong=True).compared == 1
     late.set_text("computed_from_version_id", "12345678-1234-4234-9234-123456789abc")
-    assert refused(c.add_results, late, 3, tmp_path / "no.gamut", missing="failed", belong=True) == "R5"
+    assert refused(c.add_results, late, 3, tmp_path / "no.gamut", missing="failed") == "R5"
+    capfd.readouterr()
+    c.add_results(late, 3, tmp_path / "word.gamut", missing="failed", belong=True)
+    assert "which the base does not know; they are added on your word" in capfd.readouterr().err
     exchange.repack(tmp_path / "b.gamut", tmp_path / "same.gamut")
     assert capfd.readouterr().err == "" and exchange.open_study(tmp_path / "same.gamut").text("version_id") == was
+
+
+def test_a_study_held_to_3_0_and_saved_for_3_1(tmp_path):
+    exchange.set_for_reader("3.0")
+    try:
+        s = runs(1)
+        s.create(tmp_path / "a.gamut", for_reader="3.1")
+    finally:
+        exchange.set_for_reader("3.1")
+    s.create_revision(runs(2), 2, tmp_path / "b.gamut")
+    first = exchange.open_study(tmp_path / "a.gamut").text("version_id")
+    assert first and exchange.open_study(tmp_path / "b.gamut").text("ancestor_version_ids") == first
+
+
+def test_the_limits_of_a_dictionary_of_model_data(tmp_path):
+    def create(count):
+        s = exchange.new_study()
+        s.add_quantity("a", "1", np.empty(0))
+        s.declare_input("a", "design", (0.0, 1.0))
+        s.add_quantity("b", "1", np.empty(0))
+        numbers = {"x": {f"k{i}": i for i in range(count)}, "words": []}
+        s.create_contract("m", 1, [Operation("o", "t", ["a"], {"b": "b"}, numbers)], tmp_path / f"{count}.gamut")
+        return exchange.open_contract(tmp_path / f"{count}.gamut")
+
+    create(65535)
+    assert refused(create, 65536) == "X11"
+    create(1)
+    with h5py.File(tmp_path / "1.gamut", "r+") as f:
+        data = f["gamut_operators/o/data"]
+        attrs, scale = dict(data["words"].attrs), data["gamut_words_d0"]
+        del data["words"]
+        plist = h5py.h5p.create(h5py.h5p.DATASET_CREATE)
+        plist.set_chunk((1,))
+        kind = h5py.h5t.C_S1.copy()
+        kind.set_size(2**26 + 1)
+        kind.set_strpad(h5py.h5t.STR_NULLPAD)
+        kind.set_cset(h5py.h5t.CSET_UTF8)
+        h5py.h5d.create(data.id, b"words", kind, h5py.h5s.create_simple((0,), (h5py.h5s.UNLIMITED,)), plist)
+        data["words"].dims[0].attach_scale(scale)
+    assert refused(exchange.open_contract, tmp_path / "1.gamut") == "X11"
 
 
 def test_what_a_file_for_an_older_reader_leaves_out(tmp_path, capfd):
@@ -784,12 +846,18 @@ def test_what_a_file_for_an_older_reader_leaves_out(tmp_path, capfd):
     s.declare_result("cl")
     s.add_row_label("turbulence", "condition", ["sa"], np.array([0], np.int32))
     a = saved(s, tmp_path / "a.gamut")
+    again = runs(2)
+    again.declare_result("cl")
+    again.add_row_label("turbulence", "condition", ["sa"], np.array([0], np.int32))
     assert capfd.readouterr().err == ""
-    want = ('its version id; the order of its objects; which quantities are results: "cl"; '
+    want = ('its version id; when and with what it was written; the order of its objects; which quantities are results: "cl"; '
             'which categories were set or found: "turbulence"')
     exchange.repack(tmp_path / "a.gamut", tmp_path / "b.gamut", for_reader="3.0")
     assert want in capfd.readouterr().err
     a.create(tmp_path / "c.gamut", for_reader="3.0")
+    assert want in capfd.readouterr().err
+    # A study that is still being built has the id it was saved with.
+    s.create(tmp_path / "again.gamut", for_reader="3.0")
     assert want in capfd.readouterr().err
     # A file of 3.0 has nothing to lose, and the operations of a model still say what a result is.
     exchange.repack(tmp_path / "b.gamut", tmp_path / "d.gamut", for_reader="3.0")
@@ -801,6 +869,40 @@ def test_what_a_file_for_an_older_reader_leaves_out(tmp_path, capfd):
     m.declare_result("b")
     m.create_contract("m", 1, [Operation("o", "t", ["a"], {"b": "b"}, {})], tmp_path / "m.gamut", for_reader="3.0")
     assert capfd.readouterr().err == ""
+    # What the statement refuses in 3.1 is refused here too, although the file could not hold it.
+    f = exchange.new_study()
+    f.add_support("s", "m", ids(1), np.zeros((1, 2)))
+    f.add_quantity("u", "1", np.empty((0, 1)), "s")
+    f.declare_result("u")
+    f.add_quantity("b", "1", np.empty(0))
+    for reader in (None, "3.0"):
+        assert refused(f.create_contract, "m", 1, [Operation("o", "t", ["u"], {"b": "b"}, {})], tmp_path / "no.gamut",
+                       for_reader=reader) == "M6"
+    # A prediction names its sources, a revision the files it grew from.
+    q = exchange.new_study()
+    q.set_rows(ids(1))
+    q.add_quantity("a", "1", np.ones(1))
+    q = saved(q, tmp_path / "q.gamut")
+    m.create_contract("m", 1, [Operation("o", "t", ["a"], {"b": "b"}, {})], tmp_path / "m31.gamut")
+    request = exchange.open_contract(tmp_path / "m31.gamut").prepare_request(q, ids(1), "r", 1)
+    request.publish(ids(1), [exchange.Answer("b", "1", [("row", "row", 1)], None, np.ones(1))], tmp_path / "p.gamut",
+                    for_reader="3.0")
+    assert "left out: the version ids of the model and the query" in capfd.readouterr().err
+    a.create_revision(again, 2, tmp_path / "r.gamut", for_reader="3.0")
+    assert "the version ids of the files it grew from" in capfd.readouterr().err
+
+
+def test_a_set_category_that_the_model_does_not_know(tmp_path):
+    m = model(tmp_path / "m.gamut")
+    for role, told in (("condition", True), ("design", True), ("result", False), ("categorical", False)):
+        q = query([5], [1])
+        q.add_row_label("turbulence", role, ["sa"], np.array([0], np.int32))
+        q = saved(q, tmp_path / f"{role}.gamut")
+        if told:
+            assert "does not know" in m.prepare_request(q, q.rows(), "r", 1).remarks()[-1]
+            assert refused(m.prepare_request, q, q.rows(), "r", 1, strict=True) == "P2"
+        else:
+            m.prepare_request(q, q.rows(), "r", 1, strict=True)
 
 
 def test_a_remark_stays_when_the_marking_is_turned_off(tmp_path, capsys):

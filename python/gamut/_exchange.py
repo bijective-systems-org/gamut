@@ -1626,8 +1626,8 @@ class Study(_Handle):
 
         `results` names the study it was computed from in the text
         "computed_from_version_id" (this study's "version_id", or that of a
-        version it grew from); without it, or where this study was derived from
-        that version, belong=True is your word for it.
+        version it grew from); without it, or where it names another version,
+        belong=True is your word for it.
         `missing` is the reason, one of REASON_NAMES, why a new quantity
         misses the rows that `results` lacks. `status` gives rows of
         `results` another category of the status label. Look at the status

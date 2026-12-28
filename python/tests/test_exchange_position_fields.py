@@ -273,6 +273,33 @@ def test_a_study_holds_measured_shapes(tmp_path, check, dtype):
         assert b.geometry("wing", row=1).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
 
 
+def test_late_values_come_with_the_shape_that_they_are_on(tmp_path):
+    gone = np.array([[0, 0, 0], [0, 2, 0]], np.uint8)
+    y = np.where(gone, np.nan, Y)
+    measured((1, 2), X, y, gone).create(tmp_path / "a.gamut")
+    a = exchange.open_study(tmp_path / "a.gamut")
+
+    def late(name, y, reasons):
+        s = results(a, (1, 2), X, y, reasons)
+        s.add_typed_quantity("pressure", "Pa", X * 2, support="wing")
+        return a.add_results(s, 2, tmp_path / name)
+
+    # A position that both lack is no disagreement. One that the base has is given again.
+    assert late("b.gamut", y, gone).values == 6
+    less = np.array([[0, 0, 0], [0, 2, 2]], np.uint8)
+    assert refused(late, "no.gamut", np.where(less, np.nan, Y), less) == "R5"
+    # Nothing but missing values is no result.
+    none = results(a, (2,), X[1:], y[1:], gone[1:])
+    none.add_typed_quantity("cl", "1", np.array([np.nan]), reasons=np.array([2], np.uint8))
+    a.add_results(none, 2, tmp_path / "c.gamut", missing="not observed")   # a new quantity, failed so far
+    c = exchange.open_study(tmp_path / "c.gamut")
+    more = exchange.new_study()
+    more.set_rows(np.array([2], I64))
+    more.add_typed_quantity("cl", "1", np.array([np.nan]), reasons=np.array([2], np.uint8))
+    more.set_text("computed_from_version_id", c.text("version_id"))
+    assert refused(c.add_results, more, 3, tmp_path / "no.gamut") == "R5"
+
+
 def test_a_shape_larger_than_one_part_is_read_whole(tmp_path):
     n = 70000   # the core reads 65536 sites at a time
     rng = np.random.default_rng(3)

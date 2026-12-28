@@ -931,7 +931,9 @@ GAMUT_API int gamut_exchange_checked(const gamut_exchange* s, int* all, gamut_er
  * A shared instance keeps the same positions by site ID. On a changing
  * support match sites, cells and mesh label codes within each shared
  * instance. Values and reasons follow the resulting local site or cell
- * order. See SPEC.md section 6.1. Neither input changes.
+ * order. Where only one of the two says that a quantity is a result, or
+ * whether a category was set or found, the new file does not say it, and the
+ * call reports that. See SPEC.md section 6.1. Neither input changes.
  * The file is published as every new file is (see New files
  * above).  On success *appended, when not NULL, is the number of rows
  * batch added; it is not set otherwise. */
@@ -959,9 +961,9 @@ GAMUT_API int gamut_exchange_create_revision_with(const gamut_exchange* base,
  *
  * That the two belong together is shown by computed_from_version_id
  * (gamut_exchange_set_text) in results, the version id of base or of a
- * version it grew from.  Without it, or where it names one of the base's
- * derived_from_version_ids, belong nonzero is the caller's word for
- * it; with neither the call is refused (R5).
+ * version it grew from.  Without it, or where it names another version,
+ * belong nonzero is the caller's word for it; with neither the call is
+ * refused (R5).
  *
  * missing_reason, a GAMUT_EXCHANGE_* reason code, says why a new quantity
  * misses the rows of base that results lack; 0 where results have them all.

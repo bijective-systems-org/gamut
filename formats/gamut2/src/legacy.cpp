@@ -734,7 +734,9 @@ class Mapper {
         if (a == "role" && !field.kind) {
           if (constant) return Verdict{kMapped, "one value for the study, independent of rows"};
           return input ? Verdict{kMapped, "the input role and its dimensions"}
-                       : Verdict{kMapped, "a scalar result"};
+                       : Verdict{kMapped, writing_version() == Version::V3_0
+                                              ? "a scalar; a file for Gamut 3.0 cannot say that it is a result"
+                                              : "a scalar result"};
         }
         if (param && a == "run_group" && model_file_) {
           return Verdict{kBlocked, "a time input's group label; a model contract's labels are "

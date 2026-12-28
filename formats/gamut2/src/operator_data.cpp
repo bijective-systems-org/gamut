@@ -228,6 +228,8 @@ void check_array(const File& f, const std::string& path, const std::string& name
     need(!info.type.variable_length && info.type.cset == H5T_CSET_UTF8 &&
              info.type.strpad == H5T_STR_NULLPAD && info.type.size > 0,
          "X4", quoted(child) + " is not a list of fixed-length, NUL-padded UTF-8 strings", child);
+    need(!budget.stored_as_marked() || info.type.size <= kMaxChunk, "X11",
+         quoted(child) + " stores items of more than " + std::to_string(kMaxChunk) + " bytes", child);
   } else {
     need(stored_dtype(type.get(), codec_of(original)), "X4",
          quoted(child) + " must hold " + (original ? "" : "uint8, ") +

@@ -2002,7 +2002,8 @@ int gamut_exchange_create_with(const gamut_exchange* s, const char* path,
     const ex::WriteOptions how = begun ? study.spool->options() : write_options(options);
     Saving saving(s, how.version);
     ex::publish_study(saving.study(), target, message_of(err), message_size(err), how);
-    tell_left_out(target, saving.study(), how.version);
+    // A study being built has its version ids beside it.
+    tell_left_out(target, how.version == ex::Version::V3_0 ? saved_study(s) : saving.study(), how.version);
     saving.done();
     return 0;
   } catch (...) {

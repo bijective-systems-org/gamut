@@ -45,8 +45,9 @@ Gamut 3.0 refuses the `gamut/2` files that Gamut 3.1 writes, and names the
 version they need. For a receiver who still has 3.0, pass
 `for_reader="3.0"` to the call that writes the file. Such a file is
 uncompressed, lists its objects by name, does not say which quantities are
-results or whether a category was set or found, and has no version ids. The call
-reports what it left out. It has the
+results or whether a category was set or found, and has no version ids, display
+names or descriptions. The call reports what it left out. Send the descriptions
+with it in another way. The file has the
 [limits of version 3.0](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits),
 2 GiB of values among them.
 
@@ -156,7 +157,8 @@ only compares them, when a model is asked and when files are put together.
   attack from a lift coefficient. The bounds say where the study is meant to be used. A later revision
   can widen them, and Gamut reports that. A row label for a category has the role `design` or `condition`
   where it was set, such as the turbulence model, and `result` where it was
-  found, such as a flow regime.
+  found, such as a flow regime. Say it in every file of runs: a revision says only what
+  both of its files say, and Gamut reports what it leaves out.
 - **Uncertainty.** `set_relation(name, of, statistic="std")` says that one
   quantity is the standard deviation of another, also of an input. Give one
   standard deviation, not an expanded uncertainty with `k = 2`, and say in `method` or a

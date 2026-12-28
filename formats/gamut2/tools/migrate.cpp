@@ -381,6 +381,9 @@ int run(std::vector<string> args) {
   }
 
   if (lift) {
+    const std::string gone = ex::left_out(layout(expected), ex::writing_version(),
+                                          std::holds_alternative<ex::Contract>(expected));
+    if (!gone.empty()) std::cerr << "exchange_migrate: " << gone << '\n';
     std::visit([](auto& content) { content = ex::prepared(std::move(content), ex::writing_version()); },
                expected);
   }

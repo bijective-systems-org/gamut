@@ -30,7 +30,6 @@ namespace {
 
 // The largest decoded chunk, and the most an attribute counts, name and
 // stored value together, when the object keeps attributes outside its header.
-const std::uint64_t kMaxChunk = std::uint64_t(1) << 26;
 const std::size_t kMaxOutsideAttribute = 3900;
 
 std::uint64_t physical_memory() {

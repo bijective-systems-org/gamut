@@ -64,6 +64,8 @@ int read_threads(std::uint64_t bytes);
 // What is wrong with how a marked file stores the values of a dataset without
 // an extent 0, created with `dcpl`, of the stored `type`; "" when nothing is.
 // `text`: a list of strings, which has no fill value of its own.
+// The most bytes a chunk of a marked file decodes to.
+const std::uint64_t kMaxChunk = std::uint64_t(1) << 26;
 std::string marked_storage_problem(hid_t dcpl, hid_t type, const internal::DsetInfo& info,
                                    bool text = false);
 

@@ -1244,6 +1244,21 @@ r.release();
 c.release();
 q.release();
 
+% What a call leaves out is said by that call, and the file is there also
+% when the warning is an error.
+q = gamutexchange.newStudy();
+q.setRows(int64(1));
+q.addTypedQuantity('cl', '1', 0.5);
+q.declareResult('cl');
+shown = evalc("q.create(fullfile(tmp, 'said.gamut'), 'forReader', '3.0');");
+ok(contains(regexprep(shown, '\s+', ' '), 'which quantities are results'), 'a file for 3.0 says at once what it leaves out');
+was = warning('error', 'gamut:remark');
+shown = evalc("q.create(fullfile(tmp, 'said again.gamut'), 'forReader', '3.0');");
+warning(was);
+ok(contains(shown, 'which quantities are results') && isfile(fullfile(tmp, 'said again.gamut')), ...
+    'a warning made an error does not hide that the file was written');
+q.release();
+
 % --- handles across a reload of the gateway -----------------------------------
 % A reloaded gateway numbers its objects from 1 again. A view reads its
 % owner's handle on every call and nothing saved keeps one, so neither can

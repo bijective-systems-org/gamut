@@ -426,7 +426,9 @@ and 12 joined by hyphens, not all zero.
 taken over, under the same row IDs and with the same values, inputs, constants, geometry
 and row labels. The objects have the same names and units. Two things may differ: a status
 label can be changed when results are added, and the bounds of an input can be
-wider. An operation that changes, removes or renumbers anything else writes
+wider. The lists promise nothing about whether a category was set or found or whether a quantity is
+declared a result. The revision says what its base said, or less (section 6.1), and one of the files
+can have said something else. An operation that changes, removes or renumbers anything else writes
 neither list. So does `gamut repack` for a file that gets a new id: it names the
 id that the file had in `derived_from_version_ids`, and reports that. A corrected
 study can take a later revision of the same `file_id`, name its
@@ -505,8 +507,8 @@ result has no bounds and no run group.
 **A quantity without a role is one whose producer did not say.** It can
 be an input all the same, such as an angle of attack that nobody declared, or a
 field of an unmarked file, which has no role to declare. The rules of this
-document treat it as they treat a declared result, and an operation never takes a
-declared result as an input. This classification decides only
+document treat it as they treat a declared result. A contract never binds a
+declared result as an input. A query's declared result can be one (section 8.1). This classification decides only
 which declarations a quantity may carry. A result may have a reason plane
 (section 2.6), a relationship (section 2.5.4) and a precision declaration
 (section 2.5.6). An input has none of these. **3.1** Another quantity can state
@@ -585,8 +587,9 @@ of a study, such as a measured Mach number.
   CR or LF. **3.1** It has at most 1024 bytes.
   A `std` is one standard deviation. Divide an expanded uncertainty, such as
   one with 95 % coverage, by its coverage factor first. It is a difference
-  of two values: a conversion of its units applies the factor and never the
-  offset, so 0.5 `degC` is 0.5 K.
+  of two values: a conversion of its units applies the absolute value of the factor and
+  never the offset, so 0.5 `degC` is 0.5 K. A conversion with a negative factor turns
+  a quantile of probability q into one of 1 − q.
 - For a partial derivative, set `gamut_with_respect_to` to the name
   of an input with shape `[row]`. The producer supplies the derivative's
   units. No statistic, probability or method accompanies it.
@@ -1272,7 +1275,8 @@ use `[gamut_cells_S]` for every support kind.
   told from one written; the reader does not try.
 - Only the root may carry `_NCProperties` (X2), as scalar text in one of
   the encodings above (X4). It describes the producing libraries.
-- In an unmarked file `REFERENCE_LIST` has the type that HDF5 gives it (X6).
+- In an unmarked file `REFERENCE_LIST` holds pairs of an object reference and an
+  integer, as HDF5 writes it (X6).
 - **3.1** `REFERENCE_LIST` does not occur in a marked file (X2). HDF5 adds
   it when a scale is attached. A writer removes it, or attaches scales by
   writing `DIMENSION_LIST` alone. The list grows with every array on a
@@ -1534,7 +1538,7 @@ This library checks in steps unless the caller asks for the other way.
 | **Open** | The root, every object, link, attribute, type, extent, dimension, unit, role, name and reference, how each array is stored, `gamut_labels`, and for models and predictions the bindings. No array is read | X1 to X6, X9, X10, X11, the M rules, P1, P5, P7, V1. Of X7, X8, X12, X13 and X14 what the attributes, extents and present objects decide |
 | **First use of rows** | All row IDs | X7, X8, V3 |
 | **First use of a row label** | Its categories, and its codes for all rows | X3, X7, V3 |
-| **First use of a support** | Rows as above, and the label of its group. Instance IDs, geometry offsets, selectors, row offsets and the group link, whole. Site IDs, whole for a fixed or moving support. On a changing support the site IDs of the instances used. Points, cells and mesh labels when returned or needed, for the instances used, with all categories of a mesh label | X3, X5, X7, X8, X13, X14, V3 |
+| **First use of a support** | Rows as above, and the label of its group. Instance IDs, geometry offsets, selectors, row offsets and the group link, whole. Site IDs, whole for a fixed or moving support. On a changing support the site IDs of an instance with the first of its sites, points, cells or values. Points, cells and mesh labels when returned or needed, for the instances used, with all categories of a mesh label | X3, X5, X7, X8, X13, X14, V3 |
 | **First use of an axis or correspondence** | All of its positions, coordinates, categories or pairs, and for a correspondence the site IDs of both supports | X3, X7, X8, V3 |
 | **Read** | Every value returned and its reason code. In a model, every value of operator data returned | X7, X8, X12, V3, E18 |
 | **Validate** | Every rule for every value and every chunk, the ones no other step reaches included, such as a reason plane of zeros | All |
@@ -1550,7 +1554,8 @@ This library checks in steps unless the caller asks for the other way.
   have been compared with its declarations (X6).
 - A failed check returns nothing. A failure of the file (any X or M rule,
   P1, P5, P7 or V3) also makes the reader refuse every later request for
-  that object and for what uses it. A wrong request and V2 have no such
+  that object and for what uses it. What an earlier step has checked, such as the instance that
+  each row selects, can still be returned. A wrong request and V2 have no such
   effect: the caller can correct the request or raise the budget and ask
   again.
 - A step says nothing about content it did not reach. A damaged field does
@@ -1655,7 +1660,7 @@ The table above does not limit a marked file, nor do the numbers of section
 | inputs and results of one operation | 256 each |
 | keyed public notes | 65471 |
 | attributes of one object | 65535 |
-| decoded bytes of a chunk | 2²⁶ |
+| decoded bytes of a stored chunk | 2²⁶ |
 | bytes of a table entry or of a description | 4096 |
 | bytes of a display name, of a method or of the marker's text | 1024 |
 | names, units, labels in `gamut_labels`, identities, notes and descriptions | as in sections 2.1 to 2.5 |
@@ -1703,12 +1708,12 @@ version ids of section 2.4.1.
   `ancestor_version_ids` where the base has a `version_id` (section 2.4.1).
 - The revision is marked when its content or storage needs it. Either input
   may be marked or not.
-- **3.1** The role `result` of a quantity stays as in the base. The batch can have
-  it or not, and this library reports a difference. In the same way a row label
-  that is `categorical` in one of the two agrees with one that is `design`, `condition` or
-  `result` in the other. When results are added
-  (section 6.4) it stays too, and this library reports a result that only the added
-  file declares.
+- **3.1** A quantity has the role `result` in the revision when it has it in both
+  the base and the batch. In the same way a row label that is `categorical` in one of the
+  two agrees with one that is `design`, `condition` or `result` in the other, and
+  is `categorical` in the revision. What only one producer said does not hold for all rows.
+  This library reports each such difference. When results are added
+  (section 6.4) no row is, so both stay as in the base.
 - Display names and descriptions stay as in the base. The batch has the same or
   none. Where it lacks a description that the base has, this library reports that the
   base's now covers the batch's rows.
@@ -1744,7 +1749,7 @@ version ids of section 2.4.1.
 - For either catalog keep each base selector and resolve each batch
   selector by instance ID in the combined catalog. On a changing support
   recompute row offsets in the combined row order.
-- Row labels keep their roles, code widths and ordered dictionaries. Append
+- Row labels keep their roles, except as said above, code widths and ordered dictionaries. Append
   each batch code in the same order as the corresponding row ID. **3.1** One
   dictionary may also be the beginning of the other, so that every code means
   the same in both. Both inputs can
@@ -1785,7 +1790,7 @@ What counts as equal depends on what is compared.
 | Compared | In a revision or added results | In a request |
 |---|---|---|
 | Points, reference shapes, axis coordinates | By number, 0 equals -0 | By number, 0 equals -0 |
-| Constants | Bit for bit | By number |
+| Constants | Bit for bit | By number, with the same element type |
 | A value that both hold, inputs and position fields included | Bit for bit | Not compared |
 | Units, names, categories, descriptions | Byte for byte | Byte for byte |
 | Bounds | By number, as this section and section 6.4 say | Not compared |
@@ -1879,13 +1884,13 @@ cannot show it: two studies of the same design have them too.
 
 - The results file names the study it was computed from in
   `computed_from_version_id`, and that is the base's `version_id`, one of
-  its `ancestor_version_ids` or one of its `added_version_ids`. Another id is
-  refused. For an ancestor its rows are rows that this version had: the first
+  its `ancestor_version_ids` or one of its `added_version_ids`. For an ancestor its rows are rows that this version had: the first
   of the base up to its count in `ancestor_row_counts`. For an added version
   no count is kept, and nothing checks which of the rows it had.
-- Without `computed_from_version_id`, the caller states that the files
-  belong together. The caller can also state it where the named version stands in the
-  base's `derived_from_version_ids`, for example of a study that was corrected.
+- Without `computed_from_version_id`, or with another id, the operation is refused unless the
+  caller states that the files belong together. Examples are results for a study that was corrected
+  since, whose old version stands in `derived_from_version_ids`, and for one that went through a file for
+  3.0, which has no version ids. This library reports an id that the base does not have at all.
 
 **What must agree** (R3). Everything that both files hold is compared as
 section 6.1 compares it, with three differences. The dictionary of a row label is
@@ -1927,8 +1932,9 @@ rest from another are not a result, and nothing in the revision would show it.
 So where a results file gives a value that the base lacks in a row of a quantity,
 it also gives every value that the base has in that row of the quantity, and of the
 other components where the quantity is a component of a vector (R5). Those are then
-compared as any value is. On a position-field support that the base has, it
-gives every position of that row.
+compared as any value is. On a position-field support that the base has, a file that gives a
+position that the base lacks gives every position of that row, and one that gives such a value of
+another field there gives every position that the base has in that row.
 
 A value for a place that already has one is accepted when it has the same
 bits, counted and reported, and refused otherwise (R6). A plane whose codes
@@ -1949,7 +1955,7 @@ failed.
 | R1 | as in section 6.2: `r` not greater than the base's revision, a base that is itself a results file |
 | R2 | another marking than the base's; a note, keyed notes, title, license, source or references in the results file |
 | R3 | a disagreement on anything that both files hold |
-| R5 | files not shown to belong together; a row that the base lacks; no result to add; a new quantity that is an input or a constant; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
+| R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present and no status that changes; a new quantity that is an input or a constant; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
 | R6 | another value where the base already has one |
 
 ## 7. Models
@@ -2013,7 +2019,7 @@ empty arrays inside `data` are different (below).
 
 A contract can declare
 quantities, fixed axes, fixed supports with or without cells, constants
-and categorical row labels. **3.1** It can also declare position-field
+and row labels that name a category. **3.1** It can also declare position-field
 supports (section 2.9.2). Each support has at least one site and
 carries a field. A node field suffices: cells need no cell field. Every
 axis is used by a quantity. There are no correspondences,
@@ -2036,7 +2042,7 @@ exactly one. No result can feed an operation in the same contract.
   operation. Keep unused categories.
 - A field names its support, its association with sites or cells and any
   ordered axes. Its place in the operation declares whether it is an
-  input or a result. A field result has no role or bounds. A field input can
+  input or a result. A field result has no bounds, and no role but **3.1** `result`. A field input can
   have a role with both bounds in a marked file. The same support can
   carry several fields.
 - Only a result can describe another result (section 2.5.4). An
@@ -2308,8 +2314,9 @@ hold (P7 unless another rule is named):
   unmarked file it has no note, keyed notes, `title`, `source`, `license` or
   `references`.
 - It declares only what a contract may declare (section 7.4): fixed and
-  position-field supports, each with a site and a field; every axis used; categorical row
-  labels; a role only with both bounds. It has no correspondence, mesh
+  position-field supports, each with a site and a field; every axis used; row
+  labels with a role that a label input can have; a quantity's role other than `result` only
+  with both bounds. It has no correspondence, mesh
   label, generalization group, precision declaration or reason plane.
 - Its bindings meet the binding rules of section 7.4 against the study's
   own quantities and labels. An invalid operator type is P7 here.

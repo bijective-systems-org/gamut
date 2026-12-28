@@ -141,7 +141,8 @@ const std::size_t kMaxKeyedNotes = 1024;
 const std::size_t kMaxNoteBytes = std::size_t(1) << 22;
 // The attributes of one object of a marked file, notes included, leave room
 // for the layout's own (SPEC.md 5.1).
-const std::size_t kMaxMarkedNotes = 65535 - 64;
+const std::size_t kMaxObjectAttributes = 65535;   // of a marked file
+const std::size_t kMaxMarkedNotes = kMaxObjectAttributes - 64;
 const std::size_t kNoteNumberBytes = 8;
 const char kKeyedNotePrefix[] = "gamut_note_";
 

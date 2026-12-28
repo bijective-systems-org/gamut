@@ -406,6 +406,13 @@ void stamp(Study& study, Version version) {
     }
     m.created.reset();
     m.writer.reset();
+    m.trained_on.clear();
+    m.derived_from.clear();
+    if (study.attribution) {   // which has no words of its own there
+      m.note.reset();
+      m.keyed_notes.clear();
+      m.title = m.source = m.license = m.references = std::nullopt;
+    }
     return;
   }
   // What was read and is written again unchanged is still that version.
@@ -433,15 +440,16 @@ namespace {
 
 // What the producer added first comes first. Only a study that was built here
 // has an order that nobody stated yet.
-// A file for 3.0 has no places, and says of no quantity that it is a result
-// and of no category whether it was set or found.
+// A file for 3.0 has no places, display names and descriptions, and says of no
+// quantity that it is a result and of no category whether it was set or found.
 void state_places(Study& study, Version version) {
   const bool none = version == Version::V3_0;
   if (!study.ordered && !none) return;
   const auto number = [&](auto& items) {
     for (std::size_t i = 0; i < items.size(); ++i) {
       items[i].shown.place.reset();
-      if (!none) items[i].shown.place = static_cast<std::int64_t>(i);
+      if (none) items[i].shown = Shown();
+      else items[i].shown.place = static_cast<std::int64_t>(i);
     }
   };
   if (none) {
@@ -463,7 +471,18 @@ void state_places(Study& study, Version version) {
 std::string left_out(const Study& study, Version version, bool model) {
   if (version != Version::V3_0) return "";
   std::vector<std::string> what;
-  if (study.metadata.version_id) what.push_back("its version id");
+  const Metadata& m = study.metadata;
+  if (m.version_id) what.push_back("its version id");
+  if (!m.ancestors.empty() || !m.added.empty()) what.push_back("the version ids of the files it grew from");
+  if (study.attribution && (study.attribution->model_version_id || study.attribution->query_version_id)) {
+    what.push_back("the version ids of the model and the query");
+  }
+  if (!m.derived_from.empty()) what.push_back("the version ids of the files it was made from");
+  if (!m.trained_on.empty()) what.push_back("the version ids of the studies it was trained on");
+  if (m.created || m.writer) what.push_back("when and with what it was written");
+  if (study.attribution && (m.has_description() || m.note || !m.keyed_notes.empty())) {
+    what.push_back("the prediction's title, source, license, references and notes");
+  }
   bool by_name = true;
   const auto look = [&](const auto& items) {
     by_name = by_name && std::is_sorted(items.begin(), items.end(),
@@ -489,6 +508,20 @@ std::string left_out(const Study& study, Version version, bool model) {
   list(study.labels, [](const RowLabel& l) {
     return names_category(l.role) && l.role != kCategoricalRole;
   }, "which categories were set or found: ");
+  std::string described;
+  const auto shown = [&](const auto& items) {
+    for (const auto& x : items) {
+      if (x.shown.name.empty() && x.shown.description.empty()) continue;
+      described += (described.empty() ? "\"" : ", \"") + x.name + "\"";
+    }
+  };
+  shown(study.supports);
+  shown(study.axes);
+  shown(study.quantities);
+  shown(study.correspondences);
+  shown(study.labels);
+  shown(study.mesh_labels);
+  if (!described.empty()) what.push_back("the display names and descriptions of " + described);
   std::string out;
   for (const std::string& w : what) out += (out.empty() ? "" : "; ") + w;
   return out.empty() ? out : "a file for Gamut 3.0 cannot say these, so they are left out: " + out;
@@ -509,6 +542,8 @@ Contract prepared(Contract c, Version version) {
        "derived_from_version_ids belongs to a study, and this is a model, which names the studies "
        "it was trained on (trained_on_version_ids)",
        "derived_from_version_ids");
+  // What a file for 3.0 leaves out is checked too.
+  if (version == Version::V3_0) validate_contract(c);
   state_places(c.layout, version);
   stamp(c.layout, version);
   validate_contract(c);
