@@ -51,7 +51,7 @@ use crate::{
 
 const NAME_SIZE: usize = x::GAMUT_EXCHANGE_NAME_SIZE as usize;
 const TEXT_SIZE: usize = x::GAMUT_EXCHANGE_TEXT_SIZE as usize;
-const DISPLAY_SIZE: usize = x::GAMUT_EXCHANGE_DISPLAY_SIZE as usize;
+const LONG_NAME_SIZE: usize = x::GAMUT_EXCHANGE_LONG_NAME_SIZE as usize;
 const DESCRIPTION_SIZE: usize = x::GAMUT_EXCHANGE_DESCRIPTION_SIZE as usize;
 const CATEGORY_SIZE: usize = x::GAMUT_EXCHANGE_CATEGORY_SIZE as usize;
 
@@ -106,8 +106,8 @@ impl Options {
 
     /// Takes the contract's constants, and the supports and axes of results,
     /// where a query states others. Without it such a query is refused.
-    pub fn model_values(self) -> Options {
-        self.with("model_values", "1".into())
+    pub fn use_model_constants(self) -> Options {
+        self.with("use_model_constants", "1".into())
     }
 
     /// Refuses what a request would otherwise only remark on
@@ -143,13 +143,6 @@ impl Drop for Given {
     fn drop(&mut self) {
         unsafe { x::gamut_exchange_options_release(self.0) }
     }
-}
-
-/// The version this process writes from now on where a call's options do not
-/// say: "3.1", or "3.0" for receivers that have Gamut 3.0.
-pub fn set_for_reader(version: &str) -> Result<()> {
-    let version = c(version)?;
-    call(|e| unsafe { x::gamut_exchange_set_for_reader(version.as_ptr(), e) })
 }
 
 // --- element types -----------------------------------------------------------
@@ -258,7 +251,17 @@ pub enum Reason {
 }
 
 impl Reason {
-    fn of(code: u8) -> Result<Reason> {
+    /// "not observed", "failed", "withheld" or "unspecified"; "" for `Present`.
+    pub fn word(self) -> &'static str {
+        match self {
+            Reason::Present => "",
+            Reason::NotObserved => "not observed",
+            Reason::Failed => "failed",
+            Reason::Withheld => "withheld",
+            Reason::Unspecified => "unspecified",
+        }
+    }
+    pub(crate) fn of(code: u8) -> Result<Reason> {
         [
             Reason::Present,
             Reason::NotObserved,
@@ -506,18 +509,6 @@ pub struct MovingSupport {
     pub group: Option<String>,
 }
 
-/// A support whose sites have other positions in each row, which are the
-/// components of `vector`, fields of the study. `reference`, sites x
-/// dimensions in C order, is a shape to compare with and no row's.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PositionFieldSupport {
-    pub units: String,
-    pub dimensions: usize,
-    pub vector: String,
-    pub site_ids: Vec<i64>,
-    pub reference: Option<Vec<f64>>,
-}
-
 /// A changing support's catalog: instance k, with the ID `instance_ids[k]`,
 /// holds the sites `site_ids[geometry[k]..geometry[k + 1]]`, points as
 /// sites x dimensions in C order. A site ID has meaning within its instance
@@ -566,23 +557,12 @@ pub struct ChangingCells {
     pub instance_offsets: Vec<i64>,
 }
 
-/// One instance of a support alone: its ID (none without instances), its
-/// sites, their points [sites, dimensions] in C order and its cells with
-/// offsets from 0, none for a point set.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct Geometry {
-    pub instance: Option<i64>,
-    pub site_ids: Vec<i64>,
-    pub points: Vec<f64>,
-    pub cells: Option<Cells>,
-}
-
 /// What [`StudyView::add_results`] may be told beside the results.
 #[derive(Debug, Clone, Default)]
 pub struct Adding<'a> {
     /// States that the results belong to the study, where they do not name it
     /// by the text computed_from_version_id.
-    pub belong: bool,
+    pub assume_same_study: bool,
     /// Why a new quantity misses the rows that the results lack.
     pub missing: Option<Reason>,
     /// Rows of the results and the category that the status label gives them
@@ -814,12 +794,12 @@ impl StudyView {
 
     /// The name for people of a support, axis, quantity, label or
     /// correspondence, when it has one.
-    pub fn display_name(&self, name: &str) -> Result<Option<String>> {
+    pub fn long_name(&self, name: &str) -> Result<Option<String>> {
         let name = c(name)?;
-        let mut buffer = vec![0u8; DISPLAY_SIZE];
+        let mut buffer = vec![0u8; LONG_NAME_SIZE];
         let (mut length, mut present) = (0, 0);
         call(|e| unsafe {
-            x::gamut_exchange_display_name(
+            x::gamut_exchange_long_name(
                 self.handle(),
                 name.as_ptr(),
                 buffer.as_mut_ptr().cast(),
@@ -1315,8 +1295,8 @@ impl StudyView {
         })
     }
 
-    /// A fixed support without the cells of a mesh. [`Self::geometry`] and
-    /// [`Self::row_geometry`] give sites, points and cells together.
+    /// A fixed support without the cells of a mesh. [`crate::study::OpenStudy::mesh`]
+    /// gives points and cells together, of any support.
     pub fn support(&self, name: &str) -> Result<Support> {
         let (s, index) = (self.handle(), self.find(Collection::Supports, name)?);
         let mut units = [0u8; NAME_SIZE];
@@ -1478,103 +1458,6 @@ impl StudyView {
         Ok(m)
     }
 
-    /// The vector and reference shape of a support whose positions are fields.
-    /// [`StudyView::row_geometry`] gives the shape of a row.
-    pub fn position_field_support(&self, name: &str) -> Result<PositionFieldSupport> {
-        let (s, index) = (self.handle(), self.find(Collection::Supports, name)?);
-        let about = self.support_at(index)?;
-        let dimensions = extent(about.dimensions)?;
-        let mut vector = [0u8; NAME_SIZE];
-        let mut has_reference = 0;
-        // The core refuses any other kind before buffers are sized for it.
-        call(|e| unsafe {
-            x::gamut_exchange_position_field_support(
-                s,
-                index,
-                dimensions,
-                vector.as_mut_ptr().cast(),
-                NAME_SIZE,
-                ptr::null_mut(),
-                0,
-                &mut has_reference,
-                ptr::null_mut(),
-                0,
-                e,
-            )
-        })?;
-        let mut site_ids = buffer(&[about.n_sites])?;
-        let referenced = usize::from(has_reference != 0);
-        let mut points = buffer(&[about.n_sites, about.dimensions, referenced])?;
-        call(|e| unsafe {
-            x::gamut_exchange_position_field_support(
-                s,
-                index,
-                dimensions,
-                ptr::null_mut(),
-                0,
-                out(&mut site_ids),
-                count(site_ids.len()),
-                ptr::null_mut(),
-                out(&mut points),
-                count(points.len()),
-                e,
-            )
-        })?;
-        Ok(PositionFieldSupport {
-            units: about.units,
-            dimensions: about.dimensions,
-            vector: string(&vector),
-            site_ids,
-            reference: (has_reference != 0).then_some(points),
-        })
-    }
-
-    /// The sites, points and cells that a row has on any support. Where the
-    /// positions are fields, a row with a missing one is refused.
-    pub fn row_geometry(&self, name: &str, row: i64) -> Result<Geometry> {
-        let index = self.find(Collection::Supports, name)?;
-        let about = self.support_at(index)?;
-        match about.kind {
-            SupportKind::Fixed => self.geometry(name, 0),
-            SupportKind::Moving | SupportKind::Changing => {
-                self.geometry(name, self.row_instances(name, &[row])?[0])
-            }
-            SupportKind::PositionFields => {
-                let mut site_ids = buffer(&[about.n_sites])?;
-                let mut points = buffer::<f64>(&[about.n_sites, about.dimensions])?;
-                let dimensions = extent(about.dimensions)?;
-                // The site IDs alone: a damaged reference shape is none of the row's.
-                call(|e| unsafe {
-                    x::gamut_exchange_position_field_support(
-                        self.handle(),
-                        index,
-                        dimensions,
-                        ptr::null_mut(),
-                        0,
-                        out(&mut site_ids),
-                        count(site_ids.len()),
-                        ptr::null_mut(),
-                        ptr::null_mut(),
-                        0,
-                        e,
-                    )
-                })?;
-                call(|e| unsafe {
-                    x::gamut_exchange_row_positions(
-                        self.handle(),
-                        index,
-                        row,
-                        dimensions,
-                        points.as_mut_ptr(),
-                        count(points.len()),
-                        e,
-                    )
-                })?;
-                Ok(Geometry { instance: None, site_ids, points, cells: self.cells(name)? })
-            }
-        }
-    }
-
     /// A changing support's catalog.
     pub fn catalog(&self, name: &str) -> Result<Catalog> {
         let (s, index) = (self.handle(), self.find(Collection::Supports, name)?);
@@ -1664,62 +1547,6 @@ impl StudyView {
             )
         })?;
         Ok(instances)
-    }
-
-    /// One instance of a moving or changing support, read alone. A fixed
-    /// support is one instance, whatever `instance` is.
-    /// [`StudyView::row_instances`] gives the instance of a row.
-    pub fn geometry(&self, name: &str, instance: i64) -> Result<Geometry> {
-        let (s, index) = (self.handle(), self.find(Collection::Supports, name)?);
-        let about = self.support_at(index)?;
-        let (mut sites, mut n, mut refs) = (0, 0, 0);
-        call(|e| unsafe {
-            x::gamut_exchange_instance_info(s, index, instance, &mut sites, &mut n, &mut refs, e)
-        })?;
-        let mut has_cells = c_int::from(n > 0);
-        if about.kind == SupportKind::Changing {
-            call(|e| unsafe {
-                x::gamut_exchange_changing_cell_info(
-                    s,
-                    index,
-                    &mut has_cells,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    e,
-                )
-            })?;
-        }
-        let dimensions = extent(about.dimensions)?;
-        let mut cells = Cells::sized(size(n)?, size(refs)?)?;
-        let mut geometry = Geometry {
-            instance: (about.kind != SupportKind::Fixed).then_some(instance),
-            site_ids: buffer(&[size(sites)?])?,
-            points: buffer(&[size(sites)?, about.dimensions])?,
-            cells: None,
-        };
-        call(|e| unsafe {
-            x::gamut_exchange_instance(
-                s,
-                index,
-                instance,
-                dimensions,
-                out(&mut geometry.site_ids),
-                sites,
-                out(&mut geometry.points),
-                count(geometry.points.len()),
-                out(&mut cells.ids),
-                out(&mut cells.types),
-                n,
-                out(&mut cells.offsets),
-                count(cells.offsets.len()),
-                out(&mut cells.node_ids),
-                refs,
-                e,
-            )
-        })?;
-        geometry.cells = (has_cells != 0).then_some(cells);
-        Ok(geometry)
     }
 
     /// The cells of a changing support; none when it declares none.
@@ -1816,17 +1643,6 @@ impl StudyView {
         }
     }
 
-    /// Whether the file says that the quantity is a result. `false` where it
-    /// does not say, and for an input or a constant.
-    pub fn is_result(&self, name: &str) -> Result<bool> {
-        let index = self.find(Collection::Quantities, name)?;
-        let mut result = 0;
-        call(|e| unsafe {
-            x::gamut_exchange_quantity_is_result(self.handle(), index, &mut result, e)
-        })?;
-        Ok(result != 0)
-    }
-
     /// The input declaration of a quantity, when it has one.
     pub fn input(&self, name: &str) -> Result<Option<Input>> {
         let index = self.find(Collection::Quantities, name)?;
@@ -1866,7 +1682,7 @@ impl StudyView {
     pub fn relation(&self, name: &str) -> Result<Option<Relation>> {
         let index = self.find(Collection::Quantities, name)?;
         let (mut of, mut statistic) = ([0u8; NAME_SIZE], [0u8; NAME_SIZE]);
-        let (mut method, mut with_respect_to) = ([0u8; DISPLAY_SIZE], [0u8; NAME_SIZE]);
+        let (mut method, mut with_respect_to) = ([0u8; LONG_NAME_SIZE], [0u8; NAME_SIZE]);
         let (mut present, mut has_q, mut q) = (0, 0, 0.0);
         call(|e| unsafe {
             x::gamut_exchange_quantity_relation(
@@ -1878,7 +1694,7 @@ impl StudyView {
                 statistic.as_mut_ptr().cast(),
                 NAME_SIZE,
                 method.as_mut_ptr().cast(),
-                DISPLAY_SIZE,
+                LONG_NAME_SIZE,
                 &mut has_q,
                 &mut q,
                 with_respect_to.as_mut_ptr().cast(),
@@ -2157,7 +1973,7 @@ impl StudyView {
                 results.handle(),
                 revision,
                 path.as_ptr(),
-                c_int::from(how.belong),
+                c_int::from(how.assume_same_study),
                 how.missing.map_or(0, |reason| reason as c_int),
                 rows.as_ptr(),
                 categories.as_ptr(),
@@ -2443,10 +2259,10 @@ impl Study {
 
     /// A name for people, such as "L/D", for a support, axis, quantity, label
     /// or correspondence; `None` removes it.
-    pub fn set_display_name(&mut self, name: &str, display: Option<&str>) -> Result<()> {
+    pub fn set_long_name(&mut self, name: &str, display: Option<&str>) -> Result<()> {
         let (name, display) = (c(name)?, display.map(c).transpose()?);
         call(|e| unsafe {
-            x::gamut_exchange_set_display_name(self.s, name.as_ptr(), or_null(&display), e)
+            x::gamut_exchange_set_long_name(self.s, name.as_ptr(), or_null(&display), e)
         })
     }
 
@@ -2458,165 +2274,6 @@ impl Study {
         let (name, description) = (c(name)?, description.map(c).transpose()?);
         call(|e| unsafe {
             x::gamut_exchange_set_description(self.s, name.as_ptr(), or_null(&description), e)
-        })
-    }
-
-    /// A moving support whose positions are supplied an instance at a time:
-    /// `support` as for [`Study::add_moving_support`], its `points` empty, and
-    /// `points(k)` the points [sites, dimensions] of its instance k.
-    pub fn add_moving_support_in_parts(
-        &mut self,
-        name: &str,
-        support: &MovingSupport,
-        mut points: impl FnMut(usize) -> Vec<f64>,
-    ) -> Result<()> {
-        let m = support;
-        if m.shape.len() != 3 || !m.points.is_empty() {
-            return Err(Error::new(
-                "",
-                format!("{name}: a support supplied in parts has a shape of [instances, sites, dimensions] and no points of its own"),
-            ));
-        }
-        let (c_name, units, dimensions) = (c(name)?, c(&m.units)?, extent(m.shape[2])?);
-        let group = m.group.as_deref().map(c).transpose()?;
-        call(|e| unsafe {
-            x::gamut_exchange_begin_moving_support(
-                self.s,
-                c_name.as_ptr(),
-                units.as_ptr(),
-                dimensions,
-                m.instance_ids.as_ptr(),
-                count(m.instance_ids.len()),
-                m.site_ids.as_ptr(),
-                count(m.site_ids.len()),
-                m.selectors.as_ptr(),
-                count(m.selectors.len()),
-                or_null(&group),
-                e,
-            )
-        })?;
-        self.by_instance(&m.instance_ids, |k| Geometry {
-            points: points(k),
-            ..Geometry::default()
-        })
-    }
-
-    /// A changing support supplied an instance at a time: `catalog` as for
-    /// [`Study::add_changing_support`], its sites and points empty, and
-    /// `instance(k)` the sites, points and cells of its instance k, the cell
-    /// offsets from 0. `cells` gives the first cell of each instance and one
-    /// past the last, as [`ChangingCells`]' instance_offsets, and the node IDs
-    /// of all cells together; none for a support without cells.
-    pub fn add_changing_support_in_parts(
-        &mut self,
-        name: &str,
-        catalog: &Catalog,
-        selectors: &[i64],
-        cells: Option<(&[i64], usize)>,
-        instance: impl FnMut(usize) -> Geometry,
-    ) -> Result<()> {
-        let k = catalog;
-        let (c_name, units, dimensions) = (c(name)?, c(&k.units)?, extent(k.dimensions)?);
-        let group = k.group.as_deref().map(c).transpose()?;
-        let (bounds, refs) = cells.unwrap_or((&[], 0));
-        call(|e| unsafe {
-            x::gamut_exchange_begin_changing_support(
-                self.s,
-                c_name.as_ptr(),
-                units.as_ptr(),
-                dimensions,
-                k.instance_ids.as_ptr(),
-                count(k.instance_ids.len()),
-                k.geometry.as_ptr(),
-                count(k.geometry.len()),
-                if cells.is_some() {
-                    bounds.as_ptr()
-                } else {
-                    ptr::null()
-                },
-                count(bounds.len()),
-                count(refs),
-                selectors.as_ptr(),
-                count(selectors.len()),
-                or_null(&group),
-                e,
-            )
-        })?;
-        self.by_instance(&k.instance_ids, instance)
-    }
-
-    // Supplies each instance of the support just begun; a failure drops it.
-    fn by_instance(&mut self, ids: &[i64], mut part: impl FnMut(usize) -> Geometry) -> Result<()> {
-        let s = self.s;
-        let mut supply = || {
-            for (k, &id) in ids.iter().enumerate() {
-                let g = part(k);
-                let none = Cells {
-                    ids: vec![],
-                    types: vec![],
-                    offsets: vec![],
-                    node_ids: vec![],
-                };
-                let cells = g.cells.as_ref().unwrap_or(&none);
-                if cells.ids.len() != cells.types.len() {
-                    return Err(Error::new(
-                        "",
-                        format!("instance {id} has another number of cell IDs than of types"),
-                    ));
-                }
-                call(|e| unsafe {
-                    x::gamut_exchange_write_instance(
-                        s,
-                        id,
-                        g.site_ids.as_ptr(),
-                        count(g.site_ids.len()),
-                        g.points.as_ptr(),
-                        count(g.points.len()),
-                        cells.ids.as_ptr(),
-                        cells.types.as_ptr(),
-                        count(cells.ids.len()),
-                        cells.offsets.as_ptr(),
-                        count(cells.offsets.len()),
-                        cells.node_ids.as_ptr(),
-                        count(cells.node_ids.len()),
-                        e,
-                    )
-                })?;
-            }
-            call(|e| unsafe { x::gamut_exchange_finish_support(s, e) })
-        };
-        let done = supply();
-        if done.is_err() {
-            unsafe { x::gamut_exchange_discard_support(s, ptr::null_mut()) };
-        }
-        done
-    }
-
-    /// A support whose positions differ from row to row and are fields: for a
-    /// shape that a model computes or takes, or one measured with an
-    /// uncertainty. Then add one field per direction in the support's units and
-    /// name each with [`Study::set_component`].
-    pub fn add_position_field_support(
-        &mut self,
-        name: &str,
-        support: &PositionFieldSupport,
-    ) -> Result<()> {
-        let p = support;
-        let (name, units, vector) = (c(name)?, c(&p.units)?, c(&p.vector)?);
-        let dimensions = extent(p.dimensions)?;
-        call(|e| unsafe {
-            x::gamut_exchange_add_position_field_support(
-                self.s,
-                name.as_ptr(),
-                units.as_ptr(),
-                dimensions,
-                p.site_ids.as_ptr(),
-                count(p.site_ids.len()),
-                p.reference.as_ref().map_or(ptr::null(), |r| r.as_ptr()),
-                p.reference.as_ref().map_or(0, |r| count(r.len())),
-                vector.as_ptr(),
-                e,
-            )
         })
     }
 
@@ -2803,15 +2460,6 @@ impl Study {
                 upper,
                 e,
             )
-        })
-    }
-
-    /// States that a quantity is a result, in place of an input
-    /// declaration; `false` states nothing.
-    pub fn declare_result(&mut self, name: &str, result: bool) -> Result<()> {
-        let name = c(name)?;
-        call(|e| unsafe {
-            x::gamut_exchange_declare_result(self.s, name.as_ptr(), c_int::from(result), e)
         })
     }
 
@@ -3120,63 +2768,6 @@ impl<'a> NewQuantity<'a> {
                 e,
             )
         })
-    }
-
-    /// Adds the quantity a part at a time, for one larger than memory: each
-    /// part's values follow the last one's in C order, with a reason per value
-    /// or none when all are present. A failure drops the whole quantity.
-    pub fn add_in_parts<T: Value>(
-        self,
-        parts: impl IntoIterator<Item = (Vec<T>, Vec<Reason>)>,
-    ) -> Result<()> {
-        let d = self.declared()?;
-        let (s, axes, mut n) = (self.study.s, pointers(&d.axes), 0);
-        call(|e| unsafe {
-            x::gamut_exchange_begin_typed_quantity(
-                s,
-                d.name.as_ptr(),
-                d.units.as_ptr(),
-                d.support(),
-                axes.as_ptr(),
-                count(axes.len()),
-                T::DTYPE,
-                self.association(),
-                &mut n,
-                e,
-            )
-        })?;
-        let supply = || {
-            let mut first = 0;
-            for (values, reasons) in parts {
-                if values.is_empty() {
-                    continue;
-                }
-                let r = if reasons.is_empty() {
-                    ptr::null()
-                } else {
-                    reasons.as_ptr().cast::<u8>()
-                };
-                call(|e| unsafe {
-                    x::gamut_exchange_write_typed_values(
-                        s,
-                        first,
-                        T::DTYPE,
-                        values.as_ptr().cast(),
-                        count(values.len()),
-                        r,
-                        count(reasons.len()),
-                        e,
-                    )
-                })?;
-                first += count(values.len());
-            }
-            call(|e| unsafe { x::gamut_exchange_finish_quantity(s, e) })
-        };
-        let done = supply();
-        if done.is_err() {
-            unsafe { x::gamut_exchange_discard_quantity(s, ptr::null_mut()) };
-        }
-        done
     }
 
     fn association(&self) -> c_int {
@@ -3515,7 +3106,7 @@ impl Request {
         unsafe { StudyView::from_ptr(self.view().inputs) }
     }
 
-    /// What to look at, a sentence each: what [`Options::model_values`]
+    /// What to look at, a sentence each: what [`Options::use_model_constants`]
     /// accepted, then inputs outside the contract's bounds and descriptions
     /// and reference shapes that differ. These are also shown on standard error
     /// as the request is made. Last, how many of the requested rows have each
@@ -3679,7 +3270,7 @@ pub struct NumbersView {
 
 impl NumbersView {
     // The view of a dictionary the core keeps valid for 'a.
-    unsafe fn from_ptr<'a>(t: *const sys::gamut_tree) -> &'a NumbersView {
+    pub(crate) unsafe fn from_ptr<'a>(t: *const sys::gamut_tree) -> &'a NumbersView {
         &*t.cast::<NumbersView>()
     }
 
@@ -3937,7 +3528,7 @@ pub fn format() -> String {
 
 // call, returning what the core says after publication: "" or a notice that
 // begins "published; ".
-fn published(f: impl FnOnce(*mut sys::gamut_error) -> c_int) -> Result<String> {
+pub(crate) fn published(f: impl FnOnce(*mut sys::gamut_error) -> c_int) -> Result<String> {
     let mut e = blank();
     if f(&mut e) == 0 {
         Ok(text(&e.message))
@@ -3951,13 +3542,13 @@ fn unknown(what: &str, code: c_int) -> Error {
 }
 
 // A count or extent from the core.
-fn size(n: i64) -> Result<usize> {
+pub(crate) fn size(n: i64) -> Result<usize> {
     usize::try_from(n).map_err(|_| Error::new("", format!("the core gave the count {n}")))
 }
 
 // Zeros of an array of these extents. The counts come from a file, so memory
 // that is not there is an error and never ends the program.
-fn buffer<T: Clone + Default>(extents: &[usize]) -> Result<Vec<T>> {
+pub(crate) fn buffer<T: Clone + Default>(extents: &[usize]) -> Result<Vec<T>> {
     let n = extents.iter().try_fold(1usize, |n, &e| n.checked_mul(e));
     let mut v = Vec::new();
     match n {

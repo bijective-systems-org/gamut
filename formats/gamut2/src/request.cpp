@@ -610,11 +610,11 @@ Request::Request(const ContractView& model, const Study& query,
                layout.metadata.version_id, qm.version_id};
   std::vector<std::string> told;
   remarks_ = differences(layout, query, inputs_, told);
-  need(how.model_values || remarks_.empty(), "P2",
+  need(how.use_model_constants || remarks_.empty(), "P2",
        (remarks_.empty() ? std::string() : remarks_.front()) +
            (remarks_.size() > 1 ? ", the first of " + count(remarks_.size()) + " differences" : "") +
            ". The answers would be for the model's. Give the query the model's, or ask for "
-           "model_values",
+           "use_model_constants",
        "");
   outside(inputs_, told);
   unknown(layout, inputs_, query, told);

@@ -1,0 +1,306 @@
+/* One set of calls for a study of either format, gamut/1 or gamut/2: what it
+ * holds, the values of a quantity, the mesh of a row, and writing one run by
+ * run or a column at a time.  gamut.h and gamut/exchange.h, in the same
+ * library, have what is particular to each format, and their conventions for
+ * errors, strings, buffers and threads hold here.
+ *
+ * Words.  A quantity is an input, a result, a constant or neither; it has one
+ * value per row, or one per node or cell of a mesh in each row.  A mesh is
+ * points, with or without cells.  "node" says that values are at the points of
+ * a mesh; "point" is accepted and means the same.
+ *
+ * Positions and IDs.  Rows, points and cells are positions, counted from 0, or
+ * from 1 once gamut_study_count_from or gamut_writer_count_from says so.
+ * What is called an id is the producer's own number, never a position.
+ *
+ * Success may carry a remark: when err is supplied, err->message is then not
+ * empty although the call returned 0. */
+#ifndef GAMUT_STUDY_H
+#define GAMUT_STUDY_H
+
+#include "gamut/exchange.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* --- Reading ------------------------------------------------------------- */
+typedef struct gamut_study gamut_study;
+
+/* Opens the study at path, of either format.  options are those of
+ * gamut_exchange_open_with, or NULL; a gamut/1 file takes none, and one that is
+ * set is refused.  A model of gamut/2 is not a study and is refused.  Close it
+ * with gamut_study_close. */
+GAMUT_API int gamut_study_open(const char* path, const gamut_exchange_options* options,
+                               gamut_study** out, gamut_error* err);
+/* The same calls for a study that is open already: exactly one of the two is
+ * given.  It stays the caller's, and is closed after this one.  path is what
+ * messages call it. */
+GAMUT_API int gamut_study_of(const gamut_file* one, const gamut_exchange* two, const char* path,
+                             gamut_study** out, gamut_error* err);
+/* NULL is ignored. */
+GAMUT_API void gamut_study_close(gamut_study* s);
+/* first is 0, the default, or 1: where rows, points and cells are counted
+ * from in what is given and returned, and in messages. */
+GAMUT_API int gamut_study_count_from(gamut_study* s, int first, gamut_error* err);
+/* "gamut/1" or "gamut/2", a static string. */
+GAMUT_API const char* gamut_study_format(const gamut_study* s);
+/* What the study was opened as, for the calls of the other two headers: one of
+ * them is NULL.  Neither is closed by the caller of gamut_study_open. */
+GAMUT_API const gamut_file* gamut_study_file(const gamut_study* s);
+GAMUT_API const gamut_exchange* gamut_study_exchange(const gamut_study* s);
+
+/* *n rows, and their IDs when ids is not NULL (capacity elements). */
+GAMUT_API int gamut_study_row_ids(const gamut_study* s, int64_t* ids, int64_t capacity, int64_t* n,
+                                  gamut_error* err);
+/* The positions of the n rows whose IDs ids holds. */
+GAMUT_API int gamut_study_find_rows(const gamut_study* s, const int64_t* ids, int64_t n,
+                                    int64_t* rows, gamut_error* err);
+/* The names of one kind: "inputs", "results", "other" (quantities whose
+ * producer said neither), "labels", "constants", "meshes", "mesh_labels",
+ * "axes", "vectors" (fields that are the components of one) or
+ * "correspondences".  A gamut/1 study has one mesh at most, called "mesh", and
+ * also the groups of gamut_names. */
+GAMUT_API int gamut_study_names(const gamut_study* s, const char* kind, gamut_strings** out,
+                                gamut_error* err);
+/* What one name is, as a dictionary (gamut_tree_keys), or with name NULL or ""
+ * the file itself.  What does not apply is null, and every key of its kind is
+ * there.
+ *
+ * A quantity, label or vector: name; units; at, "row", "node", "cell" or null
+ * for a constant; mesh; role, of an input, a label, or "result"; dtype; bounds,
+ * two numbers; axes, the names of the axes it has beside rows and mesh; length,
+ * the values per row of a gamut/1 array; categories; relation, a dictionary of
+ * of, statistic, q, method, with_respect_to and axis; vector and component of a
+ * component; components of a vector; run_group; long_name; description.
+ * A mesh: name; units; dimensions; varies, null where it is the same in every
+ * row, "points" or "mesh"; positions, the vector whose components are its points;
+ * has_reference; n_shapes; group; n_points and n_cells, null where they differ
+ * from row to row; long_name; description.
+ * An axis: name; units; kind, "coordinates", "labels" or "index"; length;
+ * long_name; description. */
+GAMUT_API int gamut_study_describe(const gamut_study* s, const char* name, gamut_tree** out,
+                                   gamut_error* err);
+/* The free public notes of the file, as a dictionary. */
+GAMUT_API int gamut_study_notes(const gamut_study* s, gamut_tree** out, gamut_error* err);
+/* What the study holds in a few lines of text, one string each. */
+GAMUT_API int gamut_study_summary(const gamut_study* s, gamut_strings** out, gamut_error* err);
+
+/* Of gamut_study_shape: values that are text, which gamut_study_texts reads. */
+enum { GAMUT_TEXT = 0 };
+/* The shape and type of the values of one name, for the rows chosen and, of a
+ * field, the nodes or cells chosen.
+ *
+ * rows NULL is every row; otherwise n_rows positions, in any order.  sites NULL
+ * is every node or cell; otherwise n_sites positions, and where is "node" or
+ * "cell", which must be where the field is.
+ *
+ * The dimensions are the rows; the nodes or cells; the axes; and for a vector its
+ * components.  A constant has none.  An axis has its positions, and a mesh label
+ * the nodes or cells of its mesh; neither takes rows, unless the mesh is another
+ * one in each row.  A field on such a mesh is read one row at a time.
+ *
+ * *rank is always set, and a capacity below it is refused; 11 is enough.
+ * *dtype is GAMUT_FLOAT64, _FLOAT32 or _INT64 as stored, or GAMUT_TEXT for
+ * a label with categories or an axis of labels. */
+GAMUT_API int gamut_study_shape(const gamut_study* s, const char* name, const int64_t* rows,
+                                int64_t n_rows, const char* where, const int64_t* sites,
+                                int64_t n_sites, int* dtype, int* rank, int64_t* shape,
+                                int capacity, gamut_error* err);
+/* The values, in C order and in the type that gamut_study_shape gives, and why
+ * a value is missing: a GAMUT_EXCHANGE_* reason code for each, 0 where it is
+ * there.  A missing value is NaN.  gamut/1 keeps no reason, so a missing one
+ * there is GAMUT_EXCHANGE_UNSPECIFIED.  values or reasons can be NULL. */
+GAMUT_API int gamut_study_values(const gamut_study* s, const char* name, const int64_t* rows,
+                                 int64_t n_rows, const char* where, const int64_t* sites,
+                                 int64_t n_sites, int dtype, void* values, uint8_t* reasons,
+                                 int64_t capacity, gamut_error* err);
+/* The values that are text, in the same order. */
+GAMUT_API int gamut_study_texts(const gamut_study* s, const char* name, const int64_t* rows,
+                                int64_t n_rows, const char* where, const int64_t* sites,
+                                int64_t n_sites, gamut_strings** out, gamut_error* err);
+
+/* Which shape of a mesh: the one that every row has, that of the row at a
+ * position, the stored one with an ID (gamut/2), or the reference shape of a
+ * mesh whose points are a result, which is no row's. */
+enum { GAMUT_MESH_OF_ALL = 0, GAMUT_MESH_OF_ROW = 1, GAMUT_MESH_OF_SHAPE = 2,
+       GAMUT_MESH_REFERENCE = 3 };
+/* The sizes of one mesh.  mesh NULL or "" is the one mesh of the study.  which
+ * is a GAMUT_MESH_* and at the row position or the shape ID.  *n_corners is the
+ * length of the connectivity.  *has_shape_id is 1 for a shape that has an ID. */
+GAMUT_API int gamut_study_mesh_size(const gamut_study* s, const char* mesh, int which, int64_t at,
+                                    int64_t* n_points, int* dimensions, int64_t* n_cells,
+                                    int64_t* n_corners, int* has_shape_id, int64_t* shape_id,
+                                    gamut_error* err);
+/* The mesh itself, into arrays of those sizes: points, n_points x dimensions in
+ * C order; the IDs of the points; for each cell its VTK type and ID; n_cells + 1
+ * offsets, where each cell starts in the connectivity and last its length; and
+ * the points of the cells one after the other, as positions among the points.
+ * Without cells, offsets has one entry.  Any array can be NULL.  The sizes are
+ * given again and must be those of this mesh. */
+GAMUT_API int gamut_study_mesh(const gamut_study* s, const char* mesh, int which, int64_t at,
+                               int64_t n_points, int dimensions, int64_t n_cells,
+                               int64_t n_corners, double* points, int64_t* point_ids,
+                               uint8_t* cell_types, int64_t* cell_offsets,
+                               int64_t* cell_connectivity, int64_t* cell_ids, gamut_error* err);
+/* The names of what is on a mesh at its nodes or cells: fields, vectors in place
+ * of their components, and mesh labels, each read by gamut_study_values or
+ * _texts. */
+GAMUT_API int gamut_study_mesh_data(const gamut_study* s, const char* mesh, const char* where,
+                                    gamut_strings** out, gamut_error* err);
+
+/* --- Writing --------------------------------------------------------------
+ * A new study is declared, then given its runs one at a time or its columns one
+ * at a time, then finished.  What is given is stored exactly or refused: a word
+ * that a declaration does not know, a value for a name that is not declared, a
+ * mesh that moved where it was declared fixed. */
+typedef struct gamut_writer gamut_writer;
+
+/* format is "gamut/1" or "gamut/2".  path must be free.  Nothing is written
+ * before the first call after the declarations. */
+GAMUT_API int gamut_writer_new(const char* path, const char* format, gamut_writer** out,
+                               gamut_error* err);
+/* The calls below that add a column, for a study of gamut/exchange.h that is
+ * being built: the layout of a model, or results that arrive after their study.
+ * Its rows are set already.  s stays the caller's, who finishes it, and is
+ * released after this writer. */
+GAMUT_API int gamut_writer_of(gamut_exchange* s, gamut_writer** out, gamut_error* err);
+/* As gamut_study_count_from. */
+GAMUT_API int gamut_writer_count_from(gamut_writer* w, int first, gamut_error* err);
+/* A text about the file: "writer", the name of your program, which gamut/1
+ * needs and gamut/2 calls "source"; "source", "title", "license", "references",
+ * "portion_marking"; "generalisation_group", a label of the role group; or how
+ * to store it: "compression", "0" to "9", and for gamut/2 "for_reader", "3.0" or
+ * "3.1". */
+GAMUT_API int gamut_writer_set(gamut_writer* w, const char* key, const char* value,
+                               gamut_error* err);
+/* Free public notes: text, whole numbers and numbers by key. */
+GAMUT_API int gamut_writer_note(gamut_writer* w, const gamut_tree* notes, gamut_error* err);
+/* Declares one name before the first run.  An unknown word in entries, or
+ * one that does not apply, is refused, and the message lists those that do.
+ *
+ * kind "input" or "result": units; mesh, needed where the study has several; at,
+ *   "node" or "cell" of a field ("node" unless given, where mesh is); dtype
+ *   "float32", "float64" or "int64"; long_name; description; axes, names of
+ *   declared axes; vector, the directions "x", "y", "z" of a field with one
+ *   column for each.  Of an input: role, "design" unless given, "condition" or
+ *   "time"; lower and upper; run_group, the group label of a time; length, the
+ *   values per row of an array in gamut/1.  Of a result: of, with statistic
+ *   "std" or "quantile", q and method, or with_respect_to an input; axis, of a
+ *   derivative by "coordinates" in gamut/1.
+ * kind "label": role, "categorical" unless given; categories; long_name;
+ *   description.
+ * kind "mesh": units; varies, "points" or "mesh", or left out where every row
+ *   has the same; long_name; description.  gamut/1 has one, called "mesh".
+ * kind "mesh_label": mesh; at; categories, without which a value is a whole
+ *   number; long_name; description.  Its values come with the mesh.
+ * kind "constant": value; units; dtype; long_name; description.
+ * kind "axis" (gamut/2): coordinates and units, or labels, or length; long_name;
+ *   description. */
+GAMUT_API int gamut_writer_declare(gamut_writer* w, const char* kind, const char* name,
+                                   const gamut_tree* entries, gamut_error* err);
+/* Ends the declarations and checks them together.  The first run or column does
+ * so too. */
+GAMUT_API int gamut_writer_start(gamut_writer* w, gamut_error* err);
+
+/* One run: gamut_writer_run begins it and drops one that was begun and not
+ * added; then each value, reason, text and mesh; then gamut_writer_add checks
+ * it whole and adds it, or refuses it and keeps nothing of it.
+ *
+ * values has the shape of one row: rank 0 for one number, the axes, and for a
+ * field the nodes or cells first; a vector has its components last. */
+GAMUT_API int gamut_writer_run(gamut_writer* w, gamut_error* err);
+GAMUT_API int gamut_writer_value(gamut_writer* w, const char* name, int dtype, int rank,
+                                 const int64_t* shape, const void* values, gamut_error* err);
+/* The category of a label, or why the run has no value of a result: "not
+ * observed", "failed", "withheld" or "unspecified". */
+GAMUT_API int gamut_writer_text(gamut_writer* w, const char* name, const char* text,
+                                gamut_error* err);
+/* A mesh of the run; mesh NULL or "" is the one declared.  points is GAMUT_FLOAT64
+ * or GAMUT_FLOAT32.  point_ids and cell_ids NULL count them.  A mesh that is the
+ * same in every row is needed once.  shape_id, with has_shape_id nonzero, names a
+ * shape that several runs share; it is stored once (gamut/2). */
+GAMUT_API int gamut_writer_mesh(gamut_writer* w, const char* mesh, int64_t n_points, int dimensions,
+                                int dtype, const void* points, const int64_t* point_ids,
+                                int64_t n_cells, const uint8_t* cell_types,
+                                const int64_t* cell_offsets, int64_t n_corners,
+                                const int64_t* cell_connectivity, const int64_t* cell_ids,
+                                int has_shape_id, int64_t shape_id, gamut_error* err);
+/* An array on that mesh, at "node" or "cell".  One that is declared is the
+ * run's value; others are left out, and the first time each is remarked on. */
+GAMUT_API int gamut_writer_mesh_data(gamut_writer* w, const char* mesh, const char* where,
+                                     const char* name, int dtype, int rank, const int64_t* shape,
+                                     const void* values, gamut_error* err);
+GAMUT_API int gamut_writer_mesh_texts(gamut_writer* w, const char* mesh, const char* where,
+                                      const char* name, const char* const* texts, int64_t n,
+                                      gamut_error* err);
+/* row_id, with has_row_id nonzero, numbers the row (gamut/2); give it for every
+ * run or for none.  *id is the ID the run got.  gamut/1 has the run in its file
+ * after this; gamut/2 keeps the runs in memory until gamut_writer_finish. */
+GAMUT_API int gamut_writer_add(gamut_writer* w, int has_row_id, int64_t row_id, int64_t* id,
+                               gamut_error* err);
+
+/* A column at a time (gamut/2), for data that is at hand by column or larger than
+ * memory: gives the rows first, after which inputs, results and meshes are not
+ * declared but added.  ids NULL counts n rows from 0. */
+GAMUT_API int gamut_writer_rows(gamut_writer* w, const int64_t* ids, int64_t n, gamut_error* err);
+/* A mesh, in shapes given one after the other.  entries as for a mesh to
+ * declare, and two more.  positions names the vector whose components will be its
+ * points, given as a result or an input: the one shape is then a reference to
+ * compare with, no row's own, or with reference false gives only the cells.  group
+ * names a label of the rows of the role "group", each of whose categories has a
+ * shape, in their order; shape_ids and shape_of_row are then NULL, and n_shapes
+ * can be -1 for as many as there are.
+ *
+ * Without varies there is one shape.  Otherwise there are n_shapes, with the IDs
+ * shape_ids, or NULL to count them; shape_of_row gives the position of the shape
+ * of each row, or NULL where row k has shape k.  Where varies is "mesh",
+ * n_points and n_cells count those of each shape and n_corners all entries of
+ * the connectivity; otherwise they are NULL and 0. */
+GAMUT_API int gamut_writer_begin_mesh(gamut_writer* w, const char* name, const gamut_tree* entries,
+                                      int dimensions, int64_t n_shapes, const int64_t* shape_ids,
+                                      const int64_t* shape_of_row, int64_t n_rows,
+                                      const int64_t* n_points, const int64_t* n_cells,
+                                      int64_t n_corners, gamut_error* err);
+GAMUT_API int gamut_writer_shape(gamut_writer* w, int64_t n_points, int dimensions, int dtype,
+                                 const void* points, const int64_t* point_ids, int64_t n_cells,
+                                 const uint8_t* cell_types, const int64_t* cell_offsets,
+                                 int64_t n_corners, const int64_t* cell_connectivity,
+                                 const int64_t* cell_ids, gamut_error* err);
+/* A quantity, in parts: entries as for an input or result to declare, and role,
+ * which is "result" for a result; without it the study does not say which it is.
+ * dtype is the type of the values given, and what is stored unless entries say.
+ *
+ * Each part is some whole rows, [k, nodes or cells, axes...], or one row without
+ * its first dimension.  Where the mesh is another in each row, a part is one row.
+ * A vector is given in one part. */
+GAMUT_API int gamut_writer_begin_quantity(gamut_writer* w, const char* name,
+                                          const gamut_tree* entries, int dtype, gamut_error* err);
+GAMUT_API int gamut_writer_part(gamut_writer* w, int dtype, int rank, const int64_t* shape,
+                                const void* values, const uint8_t* reasons, gamut_error* err);
+/* The categories of a label for all rows, or of a mesh label for all its nodes
+ * or cells: entries as to declare it.  codes in place of texts are the values of
+ * a mesh label without categories. */
+GAMUT_API int gamut_writer_label(gamut_writer* w, const char* name, const gamut_tree* entries,
+                                 const char* const* texts, const int64_t* codes, int64_t n,
+                                 gamut_error* err);
+/* Ends the mesh or quantity that was begun, checked whole; or drops it, after
+ * which the study is as it was before. */
+GAMUT_API int gamut_writer_end(gamut_writer* w, gamut_error* err);
+GAMUT_API int gamut_writer_drop(gamut_writer* w, gamut_error* err);
+
+/* Writes what is not on the disk yet and finishes the file.  A refusal keeps
+ * the runs, so it can be called again. */
+GAMUT_API int gamut_writer_finish(gamut_writer* w, gamut_error* err);
+/* Ends a study without finishing it.  keep_runs nonzero keeps the runs that a
+ * gamut/1 file has already; otherwise nothing stays at its path. */
+GAMUT_API int gamut_writer_stop(gamut_writer* w, int keep_runs, gamut_error* err);
+/* Frees w, after gamut_writer_stop(w, 0) if it is not finished.  NULL is
+ * ignored. */
+GAMUT_API void gamut_writer_free(gamut_writer* w);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GAMUT_STUDY_H */

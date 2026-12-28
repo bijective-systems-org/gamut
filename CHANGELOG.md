@@ -60,7 +60,7 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 - A study saved without a `file_id` gets a random one and revision 1, so it can
   be revised and used as a query. A study that 3.0 saved without one can be
   revised too.
-- A file says when it was made (`created`) and by which Gamut (`writer`). A model
+- A file says when it was made (`created`) and by which Gamut (`written_with`). A model
   can name the studies it was trained on (`trained_on_version_ids`).
   A revision names the files whose runs or results went into it
   (`added_version_ids`), and a study can name the files it was made from, such as
@@ -86,7 +86,7 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 
 - A request is refused when the query states another value of a constant than
   the model, such as another reference area. Gamut 3.0 used the model's without a
-  word. `model_values=True` asks for the model's.
+  word. `use_model_constants=True` asks for the model's.
 - Inputs outside the model's bounds are reported on standard error when the
   request is made, and by `Request.remarks`. `strict=True` refuses them.
 - A prediction records the version ids of its model and query. It can say in
@@ -109,7 +109,7 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 ### Names
 
 - Categories can be any text, such as `k-omega SST`, and more than 256.
-- A quantity, support, axis or label can have a display name such as `L/D`.
+- A quantity, support, axis or label can have a long name such as `L/D`.
 - The method of an uncertainty can have 1024 bytes.
 
 ### Models

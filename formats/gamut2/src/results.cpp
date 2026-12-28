@@ -362,7 +362,7 @@ void Adding::keep_shown(Shown& mine, const Shown& theirs, const std::string& pat
          path + " has another " + what + " in the results than in the base", path);
     if (has.empty()) has = given;
   };
-  keep(mine.name, theirs.name, "display name");
+  keep(mine.name, theirs.name, "long name");
   if (mine.description.empty() && !theirs.description.empty()) {
     out_.told.push_back(path + " is described in the results only; the description now covers "
                                "what the base holds too");

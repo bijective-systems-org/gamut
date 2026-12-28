@@ -182,7 +182,7 @@ drive and on how well the values compress.
 
 Gamut 3.0 refuses a file that uses any of this and names the version it
 needs. To write one that it opens, pass `for_reader="3.0"` to `create`. Such a
-file has no version ids, display names or descriptions, lists its objects by name and does not say which
+file has no version ids, long names or descriptions, lists its objects by name and does not say which
 quantities are results or whether a category was set or found, so keep your own copy to add results to later. The
 call reports what it left out. The file is uncompressed and has the
 [limits of version 3.0](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits),

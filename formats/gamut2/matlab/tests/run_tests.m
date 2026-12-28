@@ -1023,8 +1023,8 @@ s.setRows(int64([5; 9]));
 statuses = {'converged'; ['stopped, limit (k-' char(969) ' SST)']};
 s.addRowLabel('status', 'status', statuses, int32([0; 1]));
 s.addTypedQuantity('lift_to_drag', '1', [10; 12]);
-s.setDisplayName('lift_to_drag', 'L/D');
-ok(strcmp(s.displayName('lift_to_drag'), 'L/D') && isempty(s.displayName('status')), 'a display name');
+s.setLongName('lift_to_drag', 'L/D');
+ok(strcmp(s.longName('lift_to_drag'), 'L/D') && isempty(s.longName('status')), 'a long name');
 s.setDescription('lift_to_drag', 'trimmed, positive nose up');
 ok(strcmp(s.description('lift_to_drag'), 'trimmed, positive nose up') && isempty(s.description('status')), 'a description');
 s.beginChangingSupport('mesh', 'm', 2, int64([20; 30]), int64([3; 2]), int64([1; 0]), ...
@@ -1250,7 +1250,7 @@ q.addConstant('area', 'm2', 3);
 q.addTypedQuantity('mach', '1', 0.5);
 c = gamutexchange.openContract(areaPath);
 refused(@() c.prepareRequest(q, int64(1), 'answer', 1), 'gamutexchange:P2', 'another reference area is refused');
-shown = evalc("r = c.prepareRequest(q, int64(1), 'answer', 1, 'model_values', true);");
+shown = evalc("r = c.prepareRequest(q, int64(1), 'answer', 1, 'use_model_constants', true);");
 ok(numel(r.remarks()) == 1 && contains(r.remarks(), '3 m2') && contains(shown, '3 m2'), ...
     'the model''s reference area, asked for and shown');
 r.release();

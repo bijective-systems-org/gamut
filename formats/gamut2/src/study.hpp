@@ -93,10 +93,10 @@ const std::size_t kMaxAxes = 64;
 const std::size_t kMaxAxisLength = std::size_t(1) << 24;
 const std::size_t kMaxLabels = 256;
 const std::size_t kMaxLabelBytes = 64;
-// An entry of a category table (SPEC.md 2.5.7), and a display name or the
+// An entry of a category table (SPEC.md 2.5.7), and a long name or the
 // text of a marker (2.1.1, 1.2).
 const std::size_t kMaxEntryBytes = 4096;
-const std::size_t kMaxDisplayBytes = 1024;
+const std::size_t kMaxLongNameBytes = 1024;
 // What an object is, in words (SPEC.md 2.1.2).
 const std::size_t kMaxDescriptionBytes = 4096;
 // The version ids of its ancestors that a revision names (SPEC.md 2.4.1).
@@ -696,6 +696,10 @@ struct Study {
   const MeshLabel* find_mesh_label(const std::string& name) const;
 };
 
+// A category of a label, or an entry of a label axis: 1 to kMaxEntryBytes bytes of
+// UTF-8 without control characters (X3).
+void check_category(const std::string& text, const std::string& path);
+
 // The paths refusals carry: "support/<name>" and so on.
 std::string support_path(const std::string& name);
 std::string axis_path(const std::string& name);
@@ -1071,7 +1075,7 @@ std::string shown(std::int64_t v);
 // against the study it joins, so a builder refuses a piece as it is added;
 // validate decides a whole study, before every write and after every read.
 void check_name(const std::string& name, const std::string& path);
-// A display name, when there is one: 1 to kMaxDisplayBytes bytes of UTF-8
+// A long name, when there is one: 1 to kMaxLongNameBytes bytes of UTF-8
 // without control characters (X3); a description, 1 to kMaxDescriptionBytes
 // bytes of UTF-8 without NUL (X3).
 void check_shown(const Shown& shown, const std::string& path);
@@ -1326,6 +1330,9 @@ void check_relation(const Study& study, const Quantity& q);
 // check_relation for every quantity, once all are in the study, whatever
 // their order.
 void check_relations(const Study& study);
+// The same without reading the values: a relation decided before stays valid
+// while only declarations change.
+void check_relations_declared(const Study& study);
 // Sets the relation of the quantity `quantity` of `study` to `relation`, or
 // clears it when `relation` is empty, decided whole against the study
 // (check_relations): it neither chains onto a relation nor makes one

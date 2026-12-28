@@ -115,11 +115,11 @@ CASES = {
     "results with a file_id": ("X10", lambda f: text(f, "computed_from_version_id", "1" * 8 + "-1111" * 3 + "-" + "1" * 12)),
     "a prediction's version in a study": ("X2", lambda f: text(f, "gamut_model_version_id", "1" * 8 + "-1111" * 3 + "-" + "1" * 12)),
     # 2.1.1
-    "a display name on the rows": ("X2", lambda f: text(rows_dimension(f), "gamut_name", "Run")),
-    "a display name on a reason plane": ("X2", lambda f: text(f["gamut_reason_spectrum"], "gamut_name", "why")),
-    "a display name with a line break": ("X3", lambda f: text(f["mach"], "gamut_name", "a\nb")),
-    "a display name that is not UTF-8": ("X4", lambda f: text(f["mach"], "gamut_name", b"\xff\xfe")),
-    "a display name too long": ("X3", lambda f: text(f["mach"], "gamut_name", "x" * 1025)),
+    "a long name on the rows": ("X2", lambda f: text(rows_dimension(f), "long_name", "Run")),
+    "a long name on a reason plane": ("X2", lambda f: text(f["gamut_reason_spectrum"], "long_name", "why")),
+    "a long name with a line break": ("X3", lambda f: text(f["mach"], "long_name", "a\nb")),
+    "a long name that is not UTF-8": ("X4", lambda f: text(f["mach"], "long_name", b"\xff\xfe")),
+    "a long name too long": ("X3", lambda f: text(f["mach"], "long_name", "x" * 1025)),
     # 3.2
     "REFERENCE_LIST": ("X2", lambda f: f["row"].attrs.create("REFERENCE_LIST", 1)),
     "contiguous": ("X5", lambda f: stored_again(f, "speed", edit=contiguous)),
@@ -132,7 +132,7 @@ CASES = {
     "fill value NaN": ("X5", lambda f: stored_again(f, "speed", edit=fill(np.nan))),
     "never filled": ("X5", lambda f: stored_again(f, "speed", edit=never)),
     "_FillValue": ("X2", lambda f: f["speed"].attrs.create("_FillValue", np.float32(9.969209968386869e36))),
-    "another attribute": ("X2", lambda f: text(f["speed"], "long_name", "speed")),
+    "another attribute": ("X2", lambda f: text(f["speed"], "standard_name", "speed")),
     "a value never written": ("X8", lambda f: f["speed"].__setitem__((0, 0), 9.969209968386869e36)),
     "a reason never written": ("X12", lambda f: f["gamut_reason_spectrum"].__setitem__((0, 0, 0, 0), 255)),
     # 2.5.7

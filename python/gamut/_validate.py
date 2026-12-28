@@ -56,7 +56,8 @@ class Report:
 
 
 def validate(path: str) -> Report:
-    """Checks the file at `path` against every rule it can decide."""
+    """Checks the file at `path`, of either format, against every rule it can
+    decide. The check of a gamut/2 file stops at the first error."""
     handle = ctypes.c_void_p()
     call("gamut_validate", file_path(path), ctypes.byref(handle))
     try:

@@ -74,6 +74,7 @@ from vtkmodules.vtkIOXML import vtkXMLUnstructuredGridWriter
 
 import gamut
 from gamut._notice import shown as _text
+from gamut._study import open_one
 from gamut.cli import _csv_lines, _float, _mode, _repeated, _replace, _say
 
 VTK_SUFFIXES = (".vtu", ".vtp", ".vtk")
@@ -831,7 +832,7 @@ def export_study(path: str, folder: str) -> dict[str, Any]:
     reads the folder back. The report's notes say what changed or was left out."""
     path, folder = _home(path), _home(folder)
     os.makedirs(folder, exist_ok=True)
-    with gamut.open(path) as study:
+    with open_one(path) as study:
         if study.type == "table":
             raise Problems([f"{path} has no mesh; there is nothing to write as VTK"])
         params = study.names("parameters")

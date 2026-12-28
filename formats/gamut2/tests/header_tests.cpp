@@ -21,9 +21,9 @@
 #include <vector>
 
 #include <gamut/exchange.hpp>
+#include <gamut/study.hpp>
 
 #include "scratch_dir.hpp"
-#include "for_reader.hpp"
 
 namespace {
 
@@ -1003,40 +1003,52 @@ void test_version_3_1() {
   s.set_rows({5, 9});
   s.add_row_label<int32_t>("status", "status", {"converged", "stopped, limit (k-omega SST)"}, {0, 1});
   s.add_typed_quantity<double>("lift_to_drag", "1", {2}, {10.0, 12.0});
-  s.set_display_name("lift_to_drag", "L/D");
-  CHECK(s.display_name("lift_to_drag") == std::optional<std::string>("L/D"));
-  CHECK(!s.display_name("status"));
+  s.set_long_name("lift_to_drag", "L/D");
+  CHECK(s.long_name("lift_to_drag") == std::optional<std::string>("L/D"));
+  CHECK(!s.long_name("status"));
   s.set_description("lift_to_drag", "trimmed\npositive nose up");
-  CHECK(refused([&] { s.set_display_name("lift_to_drag", "a\nb"); }) == "X3");
+  CHECK(refused([&] { s.set_long_name("lift_to_drag", "a\nb"); }) == "X3");
   // Two meshes of their own: a triangle, and two points without cells.
-  const auto mesh = [](size_t k) {
-    gx::Geometry g;
+  const auto mesh = [](int64_t k) {
+    gamut::Mesh g;
+    g.dimensions = 2;
     if (k == 0) {
-      g.site_ids = {7, 8, 9};
+      g.point_ids = {7, 8, 9};
       g.points = {0, 0, 1, 0, 0, 1};
-      g.cells = gx::Cells{{4}, {5}, {0, 3}, {7, 8, 9}};
+      g.celltypes = {5};
+      g.cell_offsets = {0, 3};
+      g.cell_connectivity = {0, 1, 2};
+      g.cell_ids = {4};
     } else {
-      g.site_ids = {7, 1};
+      g.point_ids = {7, 1};
       g.points = {5, 5, 6, 6};
     }
     return g;
   };
-  CHECK(refused([&] {
-          s.add_changing_support_in_parts("mesh", "m", 2, {20, 30}, {3, 3}, mesh, {1, 0}, {1, 0}, 3);
-        }) == "X13");
-  CHECK(s.count(GAMUT_EXCHANGE_SUPPORTS) == 0);
-  s.add_changing_support_in_parts("mesh", "m", 2, {20, 30}, {3, 2}, mesh, {1, 0}, {1, 0}, 3);
-  s.add_moving_support_in_parts("wing", "m", 1, {0, 1}, {3, 4},
-                                [](size_t k) { return std::vector<double>{0.5, 1.5 + static_cast<double>(k)}; },
-                                {0, 1});
-  int given = 0;
-  s.add_quantity_in_parts<float>("p", "Pa", [&](std::vector<float>& values, std::vector<uint8_t>& reasons) {
-    if (given == 5) return false;
-    values.push_back(given == 3 ? std::numeric_limits<float>::quiet_NaN() : static_cast<float>(given));
-    reasons.push_back(given == 3 ? GAMUT_EXCHANGE_FAILED : 0);
-    ++given;
-    return true;
-  }, {}, "mesh", GAMUT_EXCHANGE_SITE_VALUES);
+  {
+    gamut::NewStudy columns(s.handle());
+    const gamut::Entries varies{{"units", "m"}, {"varies", "mesh"}};
+    CHECK(refused([&] { columns.add_mesh("mesh", 2, mesh, varies, {{20, 30}, {1, 0}}, {{3, 3}, {1, 0}, 3}); }) == "error");
+    CHECK(s.count(GAMUT_EXCHANGE_SUPPORTS) == 0);
+    columns.add_mesh("mesh", 2, mesh, varies, {{20, 30}, {1, 0}}, {{3, 2}, {1, 0}, 3});
+    gamut::Mesh wing;
+    wing.dimensions = 1;
+    wing.point_ids = {3, 4};
+    wing.points = {0.5, 1.5};
+    gamut::Mesh moved = wing;
+    moved.points = {0.5, 2.5};
+    columns.add_mesh("wing", {wing, moved}, {{"units", "m"}, {"varies", "points"}});
+    int row = 0;
+    columns.add_quantity<float>("p", {{"units", "Pa"}, {"mesh", "mesh"}},
+                                [&](gamut::Array<float>& part, std::vector<uint8_t>& reasons) {
+                                  if (row == 2) return false;
+                                  if (row == 0) part = {{2}, {0.0f, 1.0f}};
+                                  if (row == 1) part = {{3}, {2.0f, std::numeric_limits<float>::quiet_NaN(), 4.0f}};
+                                  if (row == 1) reasons = {0, GAMUT_EXCHANGE_FAILED, 0};
+                                  ++row;
+                                  return true;
+                                });
+  }
   s.create(path);
 
   gx::Options all;
@@ -1045,12 +1057,15 @@ void test_version_3_1() {
   gx::Study read = gx::open(path);
   CHECK(!read.checked() && read.text("format_version") == std::optional<std::string>("3.1"));
   CHECK(read.row_instances("mesh", {9, 5}) == (std::vector<int64_t>{20, 30}));
-  const gx::Geometry g = read.geometry("mesh", 20);
-  CHECK(g.instance == std::optional<int64_t>(20) && g.site_ids == (std::vector<int64_t>{7, 8, 9}));
-  CHECK(g.cells && g.cells->offsets == (std::vector<int64_t>{0, 3}) && g.cells->ids.at(0) == 4);
-  CHECK(read.geometry("wing", 1).points == (std::vector<double>{0.5, 2.5}));
-  CHECK(!read.geometry("wing", 1).cells);
-  CHECK(refused([&] { read.geometry("mesh", 21); }) == "X13");
+  {
+    const gamut::OpenStudy view(read.handle());
+    const gamut::Mesh g = view.mesh("mesh", gamut::shape_id(20));
+    CHECK(g.shape_id == std::optional<int64_t>(20) && g.point_ids == (std::vector<int64_t>{7, 8, 9}));
+    CHECK(g.cell_offsets == (std::vector<int64_t>{0, 3}) && g.cell_ids == std::vector<int64_t>{4});
+    CHECK(view.mesh("wing", gamut::row(1)).points == (std::vector<double>{0.5, 2.5}));
+    CHECK(view.mesh("wing", gamut::shape_id(1)).n_cells() == 0);
+    CHECK(refused([&] { view.mesh("mesh", gamut::shape_id(21)); }) != "");
+  }
   const gx::ChangingBlock<float> p = read.changing_block<float>("p", "mesh", {5, 9});
   CHECK(p.n_missing == 1 && p.values.at(4) == 4.0f && p.reasons.at(3) == GAMUT_EXCHANGE_FAILED);
   CHECK(read.row_label("status").categories.at(1) == "stopped, limit (k-omega SST)");
@@ -1106,7 +1121,7 @@ void test_version_3_1() {
   const gx::Contract model = gx::open_contract(dir.file("model.gamut"));
   CHECK(refused([&] { model.prepare_request(query, {1}, "answer", 1); }) == "P2");
   gx::Options own;
-  own.model_values = true;
+  own.use_model_constants = true;
   CHECK(model.prepare_request(query, {1}, "answer", 1, own).remarks().size() == 1);
   own.strict = true;   // of what the caller accepted there is nothing left to refuse
   CHECK(model.prepare_request(query, {1}, "answer", 1, own).remarks().size() == 1);
@@ -1119,8 +1134,15 @@ void test_position_fields() {
   gx::Study layout;
   layout.add_typed_quantity<double>("load", "N", {0}, {});
   layout.declare_input("load", "condition", 0.0, 1.0);
-  layout.add_position_field_support("wing", "m", 2, {7, 8, 9}, "position", flat);
-  layout.set_cells("wing", {4}, {5}, {0, 3}, {7, 8, 9});
+  gamut::Mesh wing;
+  wing.dimensions = 2;
+  wing.points = flat;
+  wing.point_ids = {7, 8, 9};
+  wing.celltypes = {5};
+  wing.cell_offsets = {0, 3};
+  wing.cell_connectivity = {0, 1, 2};
+  wing.cell_ids = {4};
+  gamut::NewStudy(layout.handle()).add_mesh("wing", wing, {{"units", "m"}, {"positions", "position"}});
   std::map<std::string, std::string> results;
   for (const char* axis : {"x", "y"}) {
     const std::string name = std::string(axis) + "_wing";
@@ -1158,26 +1180,34 @@ void test_position_fields() {
 
   const gx::Study read = gx::open(dir.file("out.gamut"));
   CHECK(read.support_info("wing").kind == GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT);
-  const gx::PositionFieldSupport p = read.position_field_support("wing");
-  CHECK(p.units == "m" && p.dimensions == 2 && p.vector == "position" && p.reference == flat);
-  const gx::Geometry g = read.row_geometry("wing", 2);
-  CHECK(!g.instance && g.site_ids == (std::vector<int64_t>{7, 8, 9}) && g.dimensions == 2);
-  CHECK(g.points == (std::vector<double>{0, 0, 1, 0.5, 0, 1}) && g.cells && g.cells->ids.at(0) == 4);
+  {
+    const gamut::OpenStudy view(read.handle());
+    CHECK(view.describe("wing").units == "m" && view.describe("wing").positions == "position");
+    CHECK(view.mesh("wing", gamut::reference()).points == flat);
+    const gamut::Mesh g = view.mesh("wing", gamut::row_id(2));
+    CHECK(!g.shape_id && g.point_ids == (std::vector<int64_t>{7, 8, 9}) && g.dimensions == 2);
+    CHECK(g.points == (std::vector<double>{0, 0, 1, 0.5, 0, 1}) && g.cell_ids == std::vector<int64_t>{4});
+    CHECK(refused([&] { view.mesh("wing"); }) == "error");
+    CHECK(refused([&] { view.mesh("wing", gamut::shape_id(0)); }) == "error");
+  }
   CHECK(refused([&] { read.support("wing"); }) == "error");
-  CHECK(refused([&] { read.geometry("wing"); }) == "error");
-  CHECK(refused([&] { read.geometry("wing", 0); }) == "error");
   CHECK(refused([&] { read.row_instances("wing", {2}); }) == "error");
   CHECK(refused([&] { read.catalog("wing"); }) == "error");
   CHECK(read.relation("y_std")->of == "y_wing");
 
   gx::Study plain;
   plain.set_rows({1});
-  plain.add_position_field_support("wing", "m", 3, {7}, "position");
-  CHECK(!plain.position_field_support("wing").reference);
-  CHECK(refused([&] { plain.row_geometry("wing", 1); }) == "X3");
+  gamut::Mesh probe;
+  probe.points = {0, 0, 0};
+  gamut::NewStudy(plain.handle()).add_mesh("wing", probe, {{"units", "m"}, {"positions", "position"}, {"reference", false}});
+  {
+    const gamut::OpenStudy view(plain.handle());
+    CHECK(!view.describe("wing").has_reference);
+    CHECK(refused([&] { view.mesh("wing", gamut::row(0)); }) != "");
+  }
   CHECK(refused([&] { plain.create(dir.file("no.gamut")); }) == "X3");
   plain.add_support("floor", "m", 1, {1}, {2.5});
-  CHECK(plain.row_geometry("floor", 1).points == (std::vector<double>{2.5}));
+  CHECK(gamut::OpenStudy(plain.handle()).mesh("floor", gamut::row(0)).points == (std::vector<double>{2.5}));
 }
 
 }  // namespace

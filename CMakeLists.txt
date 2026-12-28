@@ -79,6 +79,8 @@ set(GAMUT_CORE_SOURCES
   src/notice.cpp
   src/select.cpp
   src/capi.cpp
+  src/study_read.cpp
+  src/study_write.cpp
 )
 
 # The objects once, linked into the shared library the bindings load and
@@ -154,6 +156,11 @@ if(GAMUT_BUILD_TESTS)
   target_compile_definitions(header_tests PRIVATE GAMUT_TEST_MAJOR=${PROJECT_VERSION_MAJOR})
   target_link_libraries(header_tests PRIVATE gamut Threads::Threads)
   add_test(NAME header_tests COMMAND header_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  # The calls that both formats share, in C++ and C.
+  add_executable(study_tests tests/study_tests.cpp)
+  target_compile_options(study_tests PRIVATE ${GAMUT_WARNINGS} ${GAMUT_SANITIZER_FLAGS})
+  target_link_libraries(study_tests PRIVATE gamut Threads::Threads)
+  add_test(NAME study_tests COMMAND study_tests)
 endif()
 
 include(formats/gamut2/exchange.cmake)
@@ -177,7 +184,7 @@ else()
           LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
           ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-  install(FILES include/gamut/gamut.h include/gamut/gamut.hpp
+  install(FILES include/gamut/gamut.h include/gamut/gamut.hpp include/gamut/study.h include/gamut/study.hpp
                 formats/gamut2/include/gamut/exchange.h
                 formats/gamut2/include/gamut/exchange.hpp
           DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gamut)

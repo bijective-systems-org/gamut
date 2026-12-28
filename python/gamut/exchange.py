@@ -32,10 +32,9 @@ from ._exchange import (AXES, CONTRACT, CORRESPONDENCES, FAILED, MESH_LABELS, NO
                         PRESENT, QUANTITIES, REASON_NAMES, ROW_LABELS, STUDY, SUPPORTS,
                         UNSPECIFIED, V1_DATA, V1_MODEL, WITHHELD, Added, Answer, Attribution, Cells,
                         ChangingBlock, ChangingCells, Contract, Correspondence, ExchangeError,
-                        Expected, Geometry, Library, MeshLabel, MovingSupport, Operation,
-                        PositionFieldSupport, Request, Study,
+                        Expected, Library, MeshLabel, MovingSupport, Operation,
+                        Request, Study,
                         safe)
-from ._runs import Runs
 
 
 def _bind(dll, path: str) -> Library:
@@ -64,40 +63,6 @@ def new_study(path: str | os.PathLike[str] | None = None, *, compression: int | 
     return _library.new_study(path, compression=compression, shuffle=shuffle)
 
 
-def new_runs(*, inputs: Mapping[str, Any], results: Mapping[str, Any],
-             supports: Mapping[str, Any] | None = None, first_row: int = 0) -> Runs:
-    """A short way to a study of a few runs: declare what each run has, add
-    the runs one at a time, then write them.
-
-        runs = exchange.new_runs(inputs={"angle": "degree"}, results={"cl": "1"})
-        runs.add_run({"angle": 2.0, "cl": 0.22})
-        runs.create("sweep.gamut")
-
-    - `inputs`: what sets a run apart, by its units, or as a mapping with
-      "units", "role" ("design" unless given, "condition" or "time") and both or
-      neither of "lower" and "upper".
-    - `results`: one number per run, by its units. For one number per point of a
-      mesh, a mapping with "units", "support" and "at", "site" (the default) or
-      "cell".
-    - `supports`: point sets and meshes that are the same in every run, each a
-      mapping with "units", "points" (sites x dimensions) and optional "cells",
-      three arrays as `gamut.Study.set_mesh` takes them: a VTK type per cell;
-      where each cell starts in the third array, and last that array's length;
-      and the sites that each cell joins, counted from 0. For two triangles,
-      `([5, 5], [0, 3, 6], [0, 1, 2, 1, 3, 2])`.
-
-    Sites and cells get the IDs 0, 1, 2 and so on, and rows the IDs from
-    `first_row` on. To append the runs to a study with Study.create_revision,
-    start after its last row. Values are stored as float64, or float32 where
-    every run gave that. An input or a result with "dtype", "float32" or
-    "float64", is stored as that, and numbers given in another type are rounded
-    to it. Give it when the runs go into a study of float32 fields: a run whose
-    field failed has no type of its own. The runs are kept in memory until
-    `create`. Runs.study gives the study behind them, for what is not
-    covered here."""
-    return Runs(_library, inputs, results, supports or {}, first_row)
-
-
 def open_study(path: str | os.PathLike[str], *, check: str = "as_read",
                memory: int | None = None) -> Study:
     """A gamut/2 study or prediction file as a study the builders refuse.
@@ -114,13 +79,6 @@ def open_study(path: str | os.PathLike[str], *, check: str = "as_read",
 def open_contract(path: str | os.PathLike[str], *, memory: int | None = None) -> Contract:
     """A gamut/2 model contract file, checked. Opening it runs nothing."""
     return _library.open_contract(path, memory=memory)
-
-
-def set_for_reader(version: str) -> None:
-    """The version of gamut/2 that this process writes from now on where a
-    call does not say: "3.1", or "3.0" for receivers that have Gamut 3.0.
-    Each writing call also takes for_reader for its own file."""
-    _library.set_for_reader(version)
 
 
 def repack(source: str | os.PathLike[str], path: str | os.PathLike[str], *,
@@ -150,7 +108,6 @@ __all__ = ["AXES", "CONTRACT", "CORRESPONDENCES", "FAILED", "FORMAT", "MESH_LABE
            "NOT_OBSERVED", "PRESENT", "QUANTITIES", "REASON_NAMES", "ROW_LABELS", "STUDY",
            "SUPPORTS", "UNSPECIFIED", "V1_DATA", "V1_MODEL", "WITHHELD", "Added", "Answer", "Attribution",
            "Cells", "ChangingBlock", "ChangingCells", "Contract", "Correspondence",
-           "ExchangeError", "Expected", "Geometry", "MeshLabel", "MovingSupport", "Operation",
-           "PositionFieldSupport", "Request",
-           "Runs", "Study", "identify", "new_runs", "new_study", "open_contract", "open_study", "repack", "safe",
-           "set_for_reader"]
+           "ExchangeError", "Expected", "MeshLabel", "MovingSupport", "Operation",
+           "Request",
+           "Study", "identify", "new_study", "open_contract", "open_study", "repack", "safe"]

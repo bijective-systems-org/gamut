@@ -8,15 +8,21 @@
 #include <cstdlib>
 #include <string>
 
-#include "gamut/exchange.h"
+#include "study.hpp"
 
 namespace gamut_test {
+
+// The version that new studies are held to, which only tests change.
+inline void write_for(const std::string& version) {
+  using gamut_core::exchange::Version;
+  gamut_core::exchange::set_writing_version(version == "3.0" ? Version::V3_0 : Version::V3_1);
+}
 
 inline bool for_3_0() {
   static const bool old = [] {
     const char* version = std::getenv("GAMUT_TEST_FOR_READER");
     if (version == nullptr) return false;
-    if (gamut_exchange_set_for_reader(version, nullptr) != 0) std::abort();
+    write_for(version);
     return std::string(version) == "3.0";
   }();
   return old;
@@ -30,9 +36,9 @@ static const bool g_for_3_0 = for_3_0();
 class Writing {
  public:
   explicit Writing(const char* version) {
-    if (gamut_exchange_set_for_reader(version, nullptr) != 0) std::abort();
+    write_for(version);
   }
-  ~Writing() { gamut_exchange_set_for_reader(g_for_3_0 ? "3.0" : "3.1", nullptr); }
+  ~Writing() { write_for(g_for_3_0 ? "3.0" : "3.1"); }
   Writing(const Writing&) = delete;
   Writing& operator=(const Writing&) = delete;
 };

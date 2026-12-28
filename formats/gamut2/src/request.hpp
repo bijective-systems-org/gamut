@@ -130,10 +130,10 @@ class Request {
   // as select_inputs decides it, its results' size included (X11). No
   // result's values are sized here.
   // What the query and the model both state, and state differently, is
-  // refused (P2) unless the caller asks for `model_values`. With `strict`,
+  // refused (P2) unless the caller asks for `use_model_constants`. With `strict`,
   // everything else that remarks() would report is refused too.
   struct Differing {
-    bool model_values = false;
+    bool use_model_constants = false;
     bool strict = false;
   };
   Request(const ContractView& model, const Study& query, const std::vector<std::int64_t>& rows,

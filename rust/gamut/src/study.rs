@@ -1,0 +1,1374 @@
+//! One set of calls for a study of either format, gamut/1 or gamut/2: what it
+//! holds, the values of a quantity, the mesh of a row, and writing one run by
+//! run or a column at a time.
+//!
+//! ```no_run
+//! use gamut::study::{self, row};
+//!
+//! let study = study::open("sweep.gamut")?;
+//! println!("{study}");                                       // what it holds
+//! let pressure = study.values::<f64>("pressure", ..)?;       // every row
+//! let wing = study.mesh("wing", row(1))?;                    // of the second row
+//!
+//! let mut sweep = study::create("again.gamut", "gamut/2")?;
+//! sweep.input("angle", &[("units", "degree".into()), ("role", "condition".into())])?;
+//! sweep.result("pressure", &[("units", "Pa".into()), ("at", "cell".into())])?;
+//! sweep.mesh("wing", &[("units", "m".into()), ("varies", "points".into())])?;
+//! sweep.add_run(&[("angle", 2.0.into())], &[("", &wing)])?;
+//! sweep.close()?;
+//! # Ok::<(), gamut::Error>(())
+//! ```
+//!
+//! The calls and the words of a declaration are those of the Python package.
+//! Rows, points and cells are positions from 0; what is called an id is the
+//! producer's own number. The crate's root and [`crate::exchange`] have what is
+//! particular to each format.
+
+use std::collections::BTreeMap;
+use std::ffi::{CStr, CString};
+use std::fmt;
+use std::marker::PhantomData;
+use std::ops::RangeFull;
+use std::os::raw::c_int;
+use std::ptr;
+
+use gamut_sys as sys;
+use sys::exchange as x;
+use sys::study as y;
+
+use crate::exchange::{buffer, published, size, NumbersView, StudyView, Value};
+
+pub use crate::exchange::Reason;
+use crate::{c, c_all, call, count, int, pointers, Array, Error, Result, Strings};
+
+fn refuse<T>(message: impl Into<String>) -> Result<T> {
+    Err(Error::new("", message))
+}
+
+// --- which part ------------------------------------------------------------------
+
+/// Which part of a study a call is about: rows, and nodes or cells of a field;
+/// or which mesh. Made by the functions of this module and put together, as
+/// `row(1).cells(&[0, 4, 9])`, or `..` for everything.
+///
+/// Several rows, nodes or cells keep their dimension in what is returned, and a
+/// single one has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct At {
+    rows: Option<Chosen>,
+    row_ids: Option<Chosen>,
+    sites: Option<(&'static CStr, Chosen)>,
+    shape_id: Option<i64>,
+    reference: bool,
+    without_data: bool,
+    twice: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Chosen {
+    at: Vec<i64>,
+    single: bool,
+}
+
+const NODE: &CStr = unsafe { CStr::from_bytes_with_nul_unchecked(b"node\0") };
+const CELL: &CStr = unsafe { CStr::from_bytes_with_nul_unchecked(b"cell\0") };
+
+fn positions(p: &[usize]) -> Vec<i64> {
+    // One above i64 names no row, and is refused as such.
+    p.iter().map(|&k| i64::try_from(k).unwrap_or(i64::MAX)).collect()
+}
+
+impl At {
+    pub fn rows(self, positions_: &[usize]) -> At {
+        self.with_rows(positions(positions_), false)
+    }
+    pub fn row(self, position: usize) -> At {
+        self.with_rows(positions(&[position]), true)
+    }
+    pub fn row_ids(self, ids: &[i64]) -> At {
+        self.with_ids(ids.to_vec(), false)
+    }
+    pub fn row_id(self, id: i64) -> At {
+        self.with_ids(vec![id], true)
+    }
+    pub fn nodes(self, positions_: &[usize]) -> At {
+        self.with_sites(NODE, positions(positions_), false)
+    }
+    pub fn node(self, position: usize) -> At {
+        self.with_sites(NODE, positions(&[position]), true)
+    }
+    pub fn cells(self, positions_: &[usize]) -> At {
+        self.with_sites(CELL, positions(positions_), false)
+    }
+    pub fn cell(self, position: usize) -> At {
+        self.with_sites(CELL, positions(&[position]), true)
+    }
+    /// Of a mesh: its points and cells alone, without the values on it.
+    pub fn without_data(mut self) -> At {
+        self.without_data = true;
+        self
+    }
+
+    fn with_rows(mut self, at: Vec<i64>, single: bool) -> At {
+        self.twice = self.twice.or(self.rows.is_some().then_some("rows"));
+        self.rows = Some(Chosen { at, single });
+        self
+    }
+    fn with_ids(mut self, at: Vec<i64>, single: bool) -> At {
+        self.twice = self.twice.or(self.row_ids.is_some().then_some("row IDs"));
+        self.row_ids = Some(Chosen { at, single });
+        self
+    }
+    fn with_sites(mut self, place: &'static CStr, at: Vec<i64>, single: bool) -> At {
+        self.twice = self.twice.or(self.sites.is_some().then_some("nodes or cells"));
+        self.sites = Some((place, Chosen { at, single }));
+        self
+    }
+    // What the builders could not refuse.
+    fn checked(&self) -> Result<()> {
+        if let Some(what) = self.twice {
+            return refuse(format!("{what} are given twice"));
+        }
+        if self.rows.is_some() && self.row_ids.is_some() {
+            return refuse("give rows, which are positions, or row_ids, not both");
+        }
+        Ok(())
+    }
+}
+
+impl From<RangeFull> for At {
+    fn from(_: RangeFull) -> At {
+        At::default()
+    }
+}
+
+/// Rows by position.
+pub fn rows(positions: &[usize]) -> At {
+    At::default().rows(positions)
+}
+/// One row by position.
+pub fn row(position: usize) -> At {
+    At::default().row(position)
+}
+/// Rows by the numbers their producer gave them.
+pub fn row_ids(ids: &[i64]) -> At {
+    At::default().row_ids(ids)
+}
+/// One row by its producer's number.
+pub fn row_id(id: i64) -> At {
+    At::default().row_id(id)
+}
+/// Some nodes of a field.
+pub fn nodes(positions: &[usize]) -> At {
+    At::default().nodes(positions)
+}
+/// One node of a field.
+pub fn node(position: usize) -> At {
+    At::default().node(position)
+}
+/// Some cells of a field.
+pub fn cells(positions: &[usize]) -> At {
+    At::default().cells(positions)
+}
+/// One cell of a field.
+pub fn cell(position: usize) -> At {
+    At::default().cell(position)
+}
+/// Of a mesh: the stored shape with this ID (gamut/2).
+pub fn shape_id(id: i64) -> At {
+    At { shape_id: Some(id), ..At::default() }
+}
+/// Of a mesh whose points are a result: the shape it is compared with.
+pub fn reference() -> At {
+    At { reference: true, ..At::default() }
+}
+
+// --- values ------------------------------------------------------------------------
+
+/// Values in the type they are stored in.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Values {
+    Float64(Vec<f64>),
+    Float32(Vec<f32>),
+    Int64(Vec<i64>),
+    Text(Vec<String>),
+}
+
+impl Values {
+    pub fn len(&self) -> usize {
+        match self {
+            Values::Float64(v) => v.len(),
+            Values::Float32(v) => v.len(),
+            Values::Int64(v) => v.len(),
+            Values::Text(v) => v.len(),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    // Numbers as C takes them; None for text.
+    fn numbers(&self) -> Option<(c_int, *const std::os::raw::c_void)> {
+        match self {
+            Values::Float64(v) => Some((sys::GAMUT_FLOAT64, v.as_ptr().cast())),
+            Values::Float32(v) => Some((sys::GAMUT_FLOAT32, v.as_ptr().cast())),
+            Values::Int64(v) => Some((sys::GAMUT_INT64, v.as_ptr().cast())),
+            Values::Text(_) => None,
+        }
+    }
+    fn stored(&self) -> &'static str {
+        match self {
+            Values::Float64(_) => "float64",
+            Values::Float32(_) => "float32",
+            Values::Int64(_) => "int64",
+            Values::Text(_) => "text",
+        }
+    }
+}
+
+mod read {
+    pub trait Sealed {}
+    impl Sealed for f64 {}
+    impl Sealed for f32 {}
+    impl Sealed for i64 {}
+    impl Sealed for String {}
+}
+
+/// A type that stored values are read as, where it holds every one of them
+/// exactly: any number as f64, unless it is a whole number above 2^53, and else
+/// the type they are stored in.
+pub trait Read: read::Sealed + Sized {
+    #[doc(hidden)]
+    fn read(v: Values) -> Result<Vec<Self>>;
+}
+
+fn other<T>(v: &Values, asked: &str) -> Result<Vec<T>> {
+    refuse(format!("the values are stored as {} and are not read as {asked}", v.stored()))
+}
+
+impl Read for f64 {
+    fn read(v: Values) -> Result<Vec<f64>> {
+        match v {
+            Values::Float64(v) => Ok(v),
+            Values::Float32(v) => Ok(v.into_iter().map(f64::from).collect()),
+            Values::Int64(v) => match v.iter().find(|x| x.unsigned_abs() > 1 << 53) {
+                Some(x) => refuse(format!("{x} is not an f64 exactly; read the values as i64")),
+                None => Ok(v.into_iter().map(|x| x as f64).collect()),
+            },
+            v => other(&v, "f64"),
+        }
+    }
+}
+impl Read for f32 {
+    fn read(v: Values) -> Result<Vec<f32>> {
+        match v {
+            Values::Float32(v) => Ok(v),
+            v => other(&v, "f32"),
+        }
+    }
+}
+impl Read for i64 {
+    fn read(v: Values) -> Result<Vec<i64>> {
+        match v {
+            Values::Int64(v) => Ok(v),
+            v => other(&v, "i64"),
+        }
+    }
+}
+impl Read for String {
+    fn read(v: Values) -> Result<Vec<String>> {
+        match v {
+            Values::Text(v) => Ok(v),
+            v => other(&v, "String"),
+        }
+    }
+}
+
+/// Values and their shape, in C order. A number, a text and a `Vec` turn into
+/// one, as does an [`Array`]; a `bool` is the category "true" or "false".
+#[derive(Debug, Clone, PartialEq)]
+pub struct Data {
+    /// Empty for one value.
+    pub shape: Vec<usize>,
+    pub values: Values,
+}
+
+impl Data {
+    /// The values as `T`, where it holds each of them exactly.
+    pub fn read<T: Read>(self) -> Result<Array<T>> {
+        Ok(Array { shape: self.shape, values: T::read(self.values)? })
+    }
+    // C reads as many values as the shape says.
+    fn checked(&self, name: &str) -> Result<Vec<i64>> {
+        let n = self.shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
+        if n != Some(self.values.len()) {
+            return refuse(format!("{name}: the shape {:?} does not hold its {} values", self.shape, self.values.len()));
+        }
+        Ok(self.shape.iter().map(|&d| count(d)).collect())
+    }
+}
+
+macro_rules! data_from {
+    ($t:ty, $kind:ident) => {
+        impl From<$t> for Data {
+            fn from(v: $t) -> Data {
+                Data { shape: Vec::new(), values: Values::$kind(vec![v]) }
+            }
+        }
+        impl From<Vec<$t>> for Data {
+            fn from(v: Vec<$t>) -> Data {
+                Data { shape: vec![v.len()], values: Values::$kind(v) }
+            }
+        }
+        impl From<Array<$t>> for Data {
+            fn from(a: Array<$t>) -> Data {
+                Data { shape: a.shape, values: Values::$kind(a.values) }
+            }
+        }
+    };
+}
+data_from!(f64, Float64);
+data_from!(f32, Float32);
+data_from!(i64, Int64);
+data_from!(String, Text);
+
+impl From<&str> for Data {
+    fn from(v: &str) -> Data {
+        v.to_owned().into()
+    }
+}
+impl From<Vec<&str>> for Data {
+    fn from(v: Vec<&str>) -> Data {
+        v.into_iter().map(str::to_owned).collect::<Vec<_>>().into()
+    }
+}
+impl From<bool> for Data {
+    fn from(v: bool) -> Data {
+        if v { "true" } else { "false" }.into()
+    }
+}
+
+// --- the mesh ------------------------------------------------------------------------
+
+/// Points, the cells that join them, and values on either.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mesh {
+    /// points x dimensions, in C order.
+    pub points: Vec<f64>,
+    pub dimensions: usize,
+    /// A VTK type per cell.
+    pub celltypes: Vec<u8>,
+    /// Where each cell starts in the connectivity, and last where the last ends.
+    pub cell_offsets: Vec<i64>,
+    /// The points of the cells, as positions.
+    pub cell_connectivity: Vec<i64>,
+    /// Arrays with a value per point first.
+    pub point_data: BTreeMap<String, Data>,
+    /// Arrays with a value per cell first.
+    pub cell_data: BTreeMap<String, Data>,
+    /// The producer's numbers for the points; empty to count them.
+    pub point_ids: Vec<i64>,
+    /// The producer's numbers for the cells; empty to count them.
+    pub cell_ids: Vec<i64>,
+    /// Of a mesh from a study: its name there.
+    pub name: String,
+    /// Of a mesh from a study: the units of its points.
+    pub units: String,
+    /// Of a mesh from a study: the stored shape it is.
+    pub shape_id: Option<i64>,
+}
+
+impl Default for Mesh {
+    /// No points, of three coordinates.
+    fn default() -> Mesh {
+        Mesh {
+            points: Vec::new(),
+            dimensions: 3,
+            celltypes: Vec::new(),
+            cell_offsets: Vec::new(),
+            cell_connectivity: Vec::new(),
+            point_data: BTreeMap::new(),
+            cell_data: BTreeMap::new(),
+            point_ids: Vec::new(),
+            cell_ids: Vec::new(),
+            name: String::new(),
+            units: String::new(),
+            shape_id: None,
+        }
+    }
+}
+
+impl Mesh {
+    pub fn n_points(&self) -> usize {
+        self.points.len().checked_div(self.dimensions).unwrap_or(0)
+    }
+    pub fn n_cells(&self) -> usize {
+        self.celltypes.len()
+    }
+    // C reads as many as the counts say. Returns the offsets, those of no cells
+    // where there are none.
+    fn checked(&self, name: &str) -> Result<&[i64]> {
+        let name = if name.is_empty() { "the mesh" } else { name };
+        if self.dimensions == 0 || self.points.len() % self.dimensions != 0 {
+            return refuse(format!("{name}: points are points x dimensions values"));
+        }
+        if !self.point_ids.is_empty() && self.point_ids.len() != self.n_points() {
+            return refuse(format!("{name}: give an ID for every point, or none"));
+        }
+        if !self.cell_ids.is_empty() && self.cell_ids.len() != self.n_cells() {
+            return refuse(format!("{name}: give an ID for every cell, or none"));
+        }
+        if self.celltypes.is_empty() && self.cell_offsets.is_empty() {
+            return Ok(&[0]);
+        }
+        if self.cell_offsets.len() != self.n_cells() + 1 {
+            return refuse(format!("{name}: cell_offsets has one more entry than there are cells"));
+        }
+        Ok(&self.cell_offsets)
+    }
+}
+
+// NULL for what is not given.
+fn or_null<T>(v: &[T]) -> *const T {
+    if v.is_empty() {
+        ptr::null()
+    } else {
+        v.as_ptr()
+    }
+}
+
+// --- what a name is ----------------------------------------------------------------------
+
+/// What one name is, from [`OpenStudy::describe`]. What does not apply is `None` or
+/// empty.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Info {
+    pub name: String,
+    pub units: Option<String>,
+    /// "row", "node" or "cell"; none for a constant.
+    pub at: Option<String>,
+    pub mesh: Option<String>,
+    /// Of an input or a label, or "result".
+    pub role: Option<String>,
+    pub dtype: Option<String>,
+    pub bounds: Option<(f64, f64)>,
+    pub axes: Vec<String>,
+    pub categories: Vec<String>,
+    /// Of an axis, or the values per row of a gamut/1 array.
+    pub length: Option<i64>,
+    pub relation: Option<Relation>,
+    /// The vector it is a part of, and its direction.
+    pub vector: Option<String>,
+    pub component: Option<String>,
+    /// Of a vector.
+    pub components: Vec<String>,
+    pub run_group: Option<String>,
+    pub long_name: Option<String>,
+    pub description: Option<String>,
+    /// Of a mesh: `None` where every row has the same, or "points" or "mesh".
+    pub varies: Option<String>,
+    /// Of a mesh: the vector whose components are its points.
+    pub positions: Option<String>,
+    pub group: Option<String>,
+    pub dimensions: Option<i64>,
+    pub n_shapes: Option<i64>,
+    /// Of a mesh; `None` where they differ from row to row.
+    pub n_points: Option<i64>,
+    pub n_cells: Option<i64>,
+    pub has_reference: bool,
+    /// Of an axis: "coordinates", "labels" or "index".
+    pub kind: Option<String>,
+    /// Of a correspondence.
+    pub from_mesh: Option<String>,
+    pub to_mesh: Option<String>,
+}
+
+/// What a quantity says of another.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Relation {
+    pub of: String,
+    pub statistic: Option<String>,
+    pub q: Option<f64>,
+    pub method: Option<String>,
+    pub with_respect_to: Option<String>,
+    pub axis: Option<String>,
+}
+
+// A dictionary of the core, freed when it is dropped.
+struct Tree(*mut sys::gamut_tree);
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        unsafe { sys::gamut_tree_free(self.0) }
+    }
+}
+
+impl Tree {
+    fn new(entries: &[(&str, Entry)]) -> Result<Tree> {
+        let mut t = Tree(ptr::null_mut());
+        call(|e| unsafe { sys::gamut_tree_new(&mut t.0, e) })?;
+        for (key, entry) in entries {
+            let k = c(key)?;
+            let k = k.as_ptr();
+            match entry {
+                Entry::Text(s) => {
+                    let s = c(s)?;
+                    call(|e| unsafe { sys::gamut_tree_set_string(t.0, k, s.as_ptr(), e) })?;
+                }
+                Entry::Float(v) => call(|e| unsafe { sys::gamut_tree_set_float(t.0, k, *v, e) })?,
+                Entry::Int(v) => call(|e| unsafe { sys::gamut_tree_set_int(t.0, k, *v, e) })?,
+                Entry::Bool(v) => call(|e| unsafe { sys::gamut_tree_set_bool(t.0, k, c_int::from(*v), e) })?,
+                Entry::Texts(v) => {
+                    let v = c_all(v)?;
+                    let p = pointers(&v);
+                    call(|e| unsafe { sys::gamut_tree_set_strings(t.0, k, p.as_ptr(), count(p.len()), e) })?;
+                }
+                Entry::Floats(v) => {
+                    let n = count(v.len());
+                    call(|e| unsafe {
+                        sys::gamut_tree_set_array(t.0, k, sys::GAMUT_FLOAT64, v.as_ptr().cast(), n, 1, &n, e)
+                    })?;
+                }
+            }
+        }
+        Ok(t)
+    }
+    fn view(&self) -> &NumbersView {
+        unsafe { NumbersView::from_ptr(self.0) }
+    }
+    fn kind(&self, key: &str) -> Result<c_int> {
+        let key = c(key)?;
+        let mut kind = sys::GAMUT_TREE_ABSENT;
+        call(|e| unsafe { sys::gamut_tree_kind(self.0, key.as_ptr(), &mut kind, e) })?;
+        Ok(kind)
+    }
+    fn word(&self, key: &str) -> Result<Option<String>> {
+        if self.kind(key)? != sys::GAMUT_TREE_STRING {
+            return Ok(None);
+        }
+        self.view().get_string(key).map(Some)
+    }
+    fn words(&self, key: &str) -> Result<Vec<String>> {
+        match self.kind(key)? {
+            sys::GAMUT_TREE_STRINGS => self.view().get_strings(key),
+            _ => Ok(Vec::new()),
+        }
+    }
+    fn whole(&self, key: &str) -> Result<Option<i64>> {
+        match self.kind(key)? {
+            sys::GAMUT_TREE_INT => self.view().get_int(key).map(Some),
+            _ => Ok(None),
+        }
+    }
+}
+
+// --- reading ----------------------------------------------------------------------------
+
+/// A study open to read, of either format, from [`open`]. Several threads may use
+/// one study.
+#[derive(Debug)]
+pub struct OpenStudy<'a> {
+    s: *mut y::gamut_study,
+    // The study of another module that this one reads.
+    of: PhantomData<&'a ()>,
+}
+
+// study.h: the calls that read take turns.
+unsafe impl Send for OpenStudy<'static> {}
+unsafe impl Sync for OpenStudy<'static> {}
+
+impl Drop for OpenStudy<'_> {
+    fn drop(&mut self) {
+        unsafe { y::gamut_study_close(self.s) }
+    }
+}
+
+/// Opens the study at `path`, of either format. A model is not one:
+/// [`crate::open`] and [`crate::exchange::open_contract`] read those.
+pub fn open(path: &str) -> Result<OpenStudy<'static>> {
+    let path = c(path)?;
+    let mut s = OpenStudy { s: ptr::null_mut(), of: PhantomData };
+    call(|e| unsafe { y::gamut_study_open(path.as_ptr(), ptr::null(), &mut s.s, e) })?;
+    Ok(s)
+}
+
+impl<'a> OpenStudy<'a> {
+    /// These calls for a study of [`crate::exchange`], such as the inputs of a
+    /// request, which stays open.
+    pub fn of(study: &'a StudyView) -> Result<OpenStudy<'a>> {
+        OpenStudy::made(ptr::null(), study.handle())
+    }
+    /// These calls for an open gamut/1 file.
+    pub fn of_file(study: &'a crate::Study) -> Result<OpenStudy<'a>> {
+        OpenStudy::made(study.handle(), ptr::null())
+    }
+    fn made(one: *const sys::gamut_file, two: *const x::gamut_exchange) -> Result<OpenStudy<'a>> {
+        let mut s = OpenStudy { s: ptr::null_mut(), of: PhantomData };
+        let path = c("the study")?;
+        call(|e| unsafe { y::gamut_study_of(one, two, path.as_ptr(), &mut s.s, e) })?;
+        Ok(s)
+    }
+
+    /// The study, for the calls of study.h.
+    pub fn handle(&self) -> *const y::gamut_study {
+        self.s
+    }
+
+    /// "gamut/1" or "gamut/2".
+    pub fn format(&self) -> String {
+        unsafe { CStr::from_ptr(y::gamut_study_format(self.s)) }.to_string_lossy().into_owned()
+    }
+
+    /// The number of rows: runs, or saved steps of transient runs.
+    pub fn n_rows(&self) -> Result<usize> {
+        let mut n = 0;
+        call(|e| unsafe { y::gamut_study_row_ids(self.s, ptr::null_mut(), 0, &mut n, e) })?;
+        size(n)
+    }
+
+    /// The producer's number for each row.
+    pub fn row_ids(&self) -> Result<Vec<i64>> {
+        let mut ids = buffer::<i64>(&[self.n_rows()?])?;
+        let mut n = 0;
+        call(|e| unsafe { y::gamut_study_row_ids(self.s, ids.as_mut_ptr(), count(ids.len()), &mut n, e) })?;
+        Ok(ids)
+    }
+
+    /// The positions of the rows with these IDs.
+    pub fn find_rows(&self, ids: &[i64]) -> Result<Vec<usize>> {
+        self.found(ids)?.into_iter().map(size).collect()
+    }
+    fn found(&self, ids: &[i64]) -> Result<Vec<i64>> {
+        let mut at = buffer::<i64>(&[ids.len()])?;
+        call(|e| unsafe { y::gamut_study_find_rows(self.s, ids.as_ptr(), count(ids.len()), at.as_mut_ptr(), e) })?;
+        Ok(at)
+    }
+
+    /// The names of one kind: "inputs", "results", "other" (quantities whose
+    /// producer said neither), "labels", "constants", "meshes", "mesh_labels",
+    /// "axes", "vectors" (fields that are the components of one) or
+    /// "correspondences".
+    pub fn names(&self, kind: &str) -> Result<Vec<String>> {
+        let kind = c(kind)?;
+        self.strings(|s, out, e| unsafe { y::gamut_study_names(s, kind.as_ptr(), out, e) })
+    }
+
+    /// What one name is.
+    pub fn describe(&self, name: &str) -> Result<Info> {
+        if name.is_empty() {
+            return refuse("describe needs a name; about is for the file");
+        }
+        let t = self.tree(name)?;
+        let bounds = match t.kind("bounds")? {
+            sys::GAMUT_TREE_NUMBERS => {
+                let both = t.view().get_array::<f64>("bounds")?.values;
+                Some((both[0], both[1]))
+            }
+            _ => None,
+        };
+        let relation = match t.kind("relation")? {
+            sys::GAMUT_TREE_DICT => Some(Relation {
+                of: t.word("relation/of")?.unwrap_or_default(),
+                statistic: t.word("relation/statistic")?,
+                q: match t.kind("relation/q")? {
+                    sys::GAMUT_TREE_FLOAT => Some(t.view().get_float("relation/q")?),
+                    _ => None,
+                },
+                method: t.word("relation/method")?,
+                with_respect_to: t.word("relation/with_respect_to")?,
+                axis: t.word("relation/axis")?,
+            }),
+            _ => None,
+        };
+        Ok(Info {
+            name: t.word("name")?.unwrap_or_default(),
+            units: t.word("units")?,
+            at: t.word("at")?,
+            mesh: t.word("mesh")?,
+            role: t.word("role")?,
+            dtype: t.word("dtype")?,
+            bounds,
+            axes: t.words("axes")?,
+            categories: t.words("categories")?,
+            length: t.whole("length")?,
+            relation,
+            vector: t.word("vector")?,
+            component: t.word("component")?,
+            components: t.words("components")?,
+            run_group: t.word("run_group")?,
+            long_name: t.word("long_name")?,
+            description: t.word("description")?,
+            varies: t.word("varies")?,
+            positions: t.word("positions")?,
+            group: t.word("group")?,
+            dimensions: t.whole("dimensions")?,
+            n_shapes: t.whole("n_shapes")?,
+            n_points: t.whole("n_points")?,
+            n_cells: t.whole("n_cells")?,
+            has_reference: t.kind("has_reference")? == sys::GAMUT_TREE_BOOL && t.view().get_bool("has_reference")?,
+            kind: t.word("kind")?,
+            from_mesh: t.word("from_mesh")?,
+            to_mesh: t.word("to_mesh")?,
+        })
+    }
+
+    /// What the file says about itself, its title and license among them.
+    pub fn about(&self) -> Result<BTreeMap<String, String>> {
+        let t = self.tree("")?;
+        let mut out = BTreeMap::new();
+        for key in t.view().keys("")? {
+            if let Some(text) = t.word(&key)?.or(t.whole(&key)?.map(|v| v.to_string())) {
+                out.insert(key, text);
+            }
+        }
+        Ok(out)
+    }
+
+    /// What the study holds in a few lines, which printing it gives too.
+    pub fn summary(&self) -> Result<String> {
+        Ok(self.strings(|s, out, e| unsafe { y::gamut_study_summary(s, out, e) })?.join("\n"))
+    }
+
+    /// The values of a quantity, label, axis or mesh label.
+    ///
+    /// One per row, or per row and node or cell of its mesh; then its own axes; and
+    /// last, for a vector, one per direction. A label gives its categories, as
+    /// `String`. A missing value is NaN, and [`OpenStudy::reasons`] says why.
+    /// Where each row has a mesh of its own, read one row at a time.
+    pub fn values<T: Read>(&self, name: &str, at: impl Into<At>) -> Result<Array<T>> {
+        self.data(name, at)?.read()
+    }
+
+    /// The same in the type they are stored in.
+    pub fn data(&self, name: &str, at: impl Into<At>) -> Result<Data> {
+        let a = Asked::new(self, name, at.into())?;
+        let (dtype, whole) = a.shape()?;
+        let values = match dtype {
+            y::GAMUT_TEXT => Values::Text(self.strings(|s, out, e| unsafe {
+                y::gamut_study_texts(s, a.name.as_ptr(), a.rows(), a.n_rows(), a.place(), a.sites(), a.n_sites(), out, e)
+            })?),
+            sys::GAMUT_FLOAT32 => Values::Float32(a.read(dtype, &whole)?),
+            sys::GAMUT_INT64 => Values::Int64(a.read(dtype, &whole)?),
+            _ => Values::Float64(a.read(dtype, &whole)?),
+        };
+        Ok(Data { shape: a.dropped(whole)?, values })
+    }
+
+    /// Why values are missing, one reason for each: [`Reason::Present`] where it is
+    /// there. gamut/1 keeps no reason, so there it is [`Reason::Unspecified`].
+    pub fn reasons(&self, name: &str, at: impl Into<At>) -> Result<Array<Reason>> {
+        let a = Asked::new(self, name, at.into())?;
+        let (_, whole) = a.shape()?;
+        let mut codes = buffer::<u8>(&whole)?;
+        call(|e| unsafe {
+            y::gamut_study_values(self.s, a.name.as_ptr(), a.rows(), a.n_rows(), a.place(), a.sites(), a.n_sites(), 0,
+                                  ptr::null_mut(), codes.as_mut_ptr(), count(codes.len()), e)
+        })?;
+        Ok(Array { shape: a.dropped(whole)?, values: codes.into_iter().map(Reason::of).collect::<Result<_>>()? })
+    }
+
+    /// The mesh of a row, as `mesh("wing", row(1))`, with the values on it. One
+    /// that is the same in every row needs no row (`..`), and then has no values.
+    /// The name can be "" where the study has one mesh.
+    pub fn mesh(&self, name: &str, at: impl Into<At>) -> Result<Mesh> {
+        let at = at.into();
+        at.checked()?;
+        if at.sites.is_some() {
+            return refuse("a mesh is read whole; leave its nodes and cells out");
+        }
+        let row = match (&at.rows, &at.row_ids) {
+            (None, None) => None,
+            (Some(r), _) | (_, Some(r)) if !r.single => return refuse("a mesh is that of one row; give row or row_id"),
+            (Some(r), _) => Some(r.at[0]),
+            (_, Some(r)) => Some(self.found(&r.at)?[0]),
+        };
+        let (which, of) = match (row, at.shape_id, at.reference) {
+            (None, None, false) => (y::GAMUT_MESH_OF_ALL, 0),
+            (Some(k), None, false) => (y::GAMUT_MESH_OF_ROW, k),
+            (None, Some(id), false) => (y::GAMUT_MESH_OF_SHAPE, id),
+            (None, None, true) => (y::GAMUT_MESH_REFERENCE, 0),
+            _ => return refuse("say which mesh by one of row, row_id, shape_id and reference"),
+        };
+        let given = c(name)?;
+        let (mut n, mut cells, mut corners, mut shape) = (0, 0, 0, 0);
+        let (mut dimensions, mut has_shape) = (0, 0);
+        call(|e| unsafe {
+            y::gamut_study_mesh_size(self.s, given.as_ptr(), which, of, &mut n, &mut dimensions, &mut cells, &mut corners,
+                                     &mut has_shape, &mut shape, e)
+        })?;
+        let (points, width) = (size(n)?, size(i64::from(dimensions))?);
+        let mut m = Mesh {
+            points: buffer(&[points, width])?,
+            dimensions: width,
+            celltypes: buffer(&[size(cells)?])?,
+            cell_offsets: buffer(&[size(cells)? + 1])?,
+            cell_connectivity: buffer(&[size(corners)?])?,
+            point_ids: buffer(&[points])?,
+            cell_ids: buffer(&[size(cells)?])?,
+            shape_id: (has_shape != 0).then_some(shape),
+            ..Mesh::default()
+        };
+        call(|e| unsafe {
+            y::gamut_study_mesh(self.s, given.as_ptr(), which, of, n, dimensions, cells, corners, m.points.as_mut_ptr(),
+                                m.point_ids.as_mut_ptr(), m.celltypes.as_mut_ptr(), m.cell_offsets.as_mut_ptr(),
+                                m.cell_connectivity.as_mut_ptr(), m.cell_ids.as_mut_ptr(), e)
+        })?;
+        m.name = if name.is_empty() { self.names("meshes")?.remove(0) } else { name.to_owned() };
+        m.units = self.describe(&m.name)?.units.unwrap_or_default();
+        let Some(position) = row.filter(|_| !at.without_data) else { return Ok(m) };
+        let called = c(&m.name)?;
+        for (place, data) in [(NODE, &mut m.point_data), (CELL, &mut m.cell_data)] {
+            let on = self.strings(|s, out, e| unsafe {
+                y::gamut_study_mesh_data(s, called.as_ptr(), place.as_ptr(), out, e)
+            })?;
+            for field in on {
+                let values = self.data(&field, At::default().with_rows(vec![position], true))?;
+                data.insert(field, values);
+            }
+        }
+        Ok(m)
+    }
+
+    fn strings(
+        &self,
+        f: impl FnOnce(*const y::gamut_study, *mut *mut sys::gamut_strings, *mut sys::gamut_error) -> c_int,
+    ) -> Result<Vec<String>> {
+        let mut s = Strings::new();
+        call(|e| f(self.s, &mut s.0, e))?;
+        Ok(s.take())
+    }
+    fn tree(&self, name: &str) -> Result<Tree> {
+        let name = c(name)?;
+        let mut t = Tree(ptr::null_mut());
+        call(|e| unsafe { y::gamut_study_describe(self.s, name.as_ptr(), &mut t.0, e) })?;
+        Ok(t)
+    }
+}
+
+impl fmt::Display for OpenStudy<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.summary() {
+            Ok(text) => f.write_str(&text),
+            Err(e) => write!(f, "a study that cannot be read: {e}"),
+        }
+    }
+}
+
+// A part of one name, as the C calls take it.
+struct Asked<'s> {
+    study: &'s OpenStudy<'s>,
+    name: CString,
+    rows: Option<Chosen>,
+    sites: Option<(&'static CStr, Chosen)>,
+}
+
+impl<'s> Asked<'s> {
+    fn new(study: &'s OpenStudy<'_>, name: &str, at: At) -> Result<Asked<'s>> {
+        at.checked()?;
+        if at.shape_id.is_some() || at.reference {
+            return refuse("a shape is asked for with mesh, not with its values");
+        }
+        let rows = match at.row_ids {
+            Some(ids) => Some(Chosen { at: study.found(&ids.at)?, single: ids.single }),
+            None => at.rows,
+        };
+        Ok(Asked { study, name: c(name)?, rows, sites: at.sites })
+    }
+    // NULL is every row or site; an empty Vec's pointer is not NULL.
+    fn rows(&self) -> *const i64 {
+        self.rows.as_ref().map_or(ptr::null(), |r| r.at.as_ptr())
+    }
+    fn n_rows(&self) -> i64 {
+        self.rows.as_ref().map_or(0, |r| count(r.at.len()))
+    }
+    fn place(&self) -> *const std::os::raw::c_char {
+        self.sites.as_ref().map_or(ptr::null(), |(place, _)| place.as_ptr())
+    }
+    fn sites(&self) -> *const i64 {
+        self.sites.as_ref().map_or(ptr::null(), |(_, s)| s.at.as_ptr())
+    }
+    fn n_sites(&self) -> i64 {
+        self.sites.as_ref().map_or(0, |(_, s)| count(s.at.len()))
+    }
+    fn shape(&self) -> Result<(c_int, Vec<usize>)> {
+        let (mut dtype, mut rank, mut shape) = (0, 0, [0i64; 16]);
+        call(|e| unsafe {
+            y::gamut_study_shape(self.study.s, self.name.as_ptr(), self.rows(), self.n_rows(), self.place(), self.sites(),
+                                 self.n_sites(), &mut dtype, &mut rank, shape.as_mut_ptr(), 16, e)
+        })?;
+        Ok((dtype, shape[..size(i64::from(rank))?].iter().map(|&d| size(d)).collect::<Result<_>>()?))
+    }
+    fn read<T: Value>(&self, dtype: c_int, shape: &[usize]) -> Result<Vec<T>> {
+        let mut out = buffer::<T>(shape)?;
+        call(|e| unsafe {
+            y::gamut_study_values(self.study.s, self.name.as_ptr(), self.rows(), self.n_rows(), self.place(), self.sites(),
+                                  self.n_sites(), dtype, out.as_mut_ptr().cast(), ptr::null_mut(), count(out.len()), e)
+        })?;
+        Ok(out)
+    }
+    // Without the dimensions of a single row, node or cell.
+    fn dropped(&self, mut shape: Vec<usize>) -> Result<Vec<usize>> {
+        let one_row = self.rows.as_ref().is_some_and(|r| r.single);
+        let one_site = self.sites.as_ref().is_some_and(|(_, s)| s.single);
+        if one_row || one_site {
+            // The values of a mesh label have no rows.
+            let has_rows = !self.study.names("mesh_labels")?.iter().any(|l| l.as_bytes() == self.name.as_bytes());
+            if one_site {
+                shape.remove(usize::from(has_rows));
+            }
+            if one_row && has_rows {
+                shape.remove(0);
+            }
+        }
+        Ok(shape)
+    }
+}
+
+// --- writing ------------------------------------------------------------------------------
+
+/// The value of a word in a declaration.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Entry {
+    Text(String),
+    Float(f64),
+    Int(i64),
+    Bool(bool),
+    Texts(Vec<String>),
+    Floats(Vec<f64>),
+}
+
+impl From<&str> for Entry {
+    fn from(v: &str) -> Entry {
+        Entry::Text(v.into())
+    }
+}
+impl From<String> for Entry {
+    fn from(v: String) -> Entry {
+        Entry::Text(v)
+    }
+}
+impl From<f64> for Entry {
+    fn from(v: f64) -> Entry {
+        Entry::Float(v)
+    }
+}
+impl From<i64> for Entry {
+    fn from(v: i64) -> Entry {
+        Entry::Int(v)
+    }
+}
+impl From<bool> for Entry {
+    fn from(v: bool) -> Entry {
+        Entry::Bool(v)
+    }
+}
+impl<const N: usize> From<[&str; N]> for Entry {
+    fn from(v: [&str; N]) -> Entry {
+        Entry::Texts(v.iter().map(|&s| s.to_owned()).collect())
+    }
+}
+impl From<Vec<String>> for Entry {
+    fn from(v: Vec<String>) -> Entry {
+        Entry::Texts(v)
+    }
+}
+impl From<Vec<f64>> for Entry {
+    fn from(v: Vec<f64>) -> Entry {
+        Entry::Floats(v)
+    }
+}
+
+/// The words of a declaration and their values, as `&[("units", "Pa".into())]`.
+/// study.h has those of each kind, which are the ones of the Python package.
+pub type Entries<'a> = &'a [(&'a str, Entry)];
+
+/// How a run and its shapes are numbered (gamut/2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunIds<'a> {
+    pub row_id: Option<i64>,
+    /// The shape each mesh of the run has, by its name as given; runs that share a
+    /// shape store it once.
+    pub shape_ids: &'a [(&'a str, i64)],
+}
+
+/// The shapes of a mesh that varies, for [`NewStudy::add_meshes`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shapes {
+    /// Empty to count them.
+    pub shape_ids: Vec<i64>,
+    /// The position of each row's shape; empty where row k has shape k.
+    pub shape_of_row: Vec<i64>,
+}
+
+/// How many points and cells each shape has, and how many entries all their
+/// connectivity: needed first where the shapes of varies "mesh" are given one by
+/// one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub n_points: Vec<i64>,
+    pub n_cells: Vec<i64>,
+    pub n_corners: i64,
+}
+
+/// A new study, from [`create`]: declared, then given its runs one at a time, or
+/// its rows and then its columns. What is given is stored exactly or refused.
+/// Dropped before [`NewStudy::close`], gamut/1 keeps the runs that were added, and
+/// gamut/2 writes no file.
+#[derive(Debug)]
+pub struct NewStudy<'a> {
+    w: *mut y::gamut_writer,
+    remarks: Vec<String>,
+    of: PhantomData<&'a mut ()>,
+}
+
+// study.h: a writer is used by one thread at a time.
+unsafe impl Send for NewStudy<'static> {}
+
+impl Drop for NewStudy<'_> {
+    fn drop(&mut self) {
+        if !self.w.is_null() {
+            unsafe {
+                y::gamut_writer_stop(self.w, 1, ptr::null_mut());
+                y::gamut_writer_free(self.w);
+            }
+        }
+    }
+}
+
+/// A new study at a path that is free, in "gamut/1" or "gamut/2". gamut/1 needs
+/// `set("writer", ...)`, the name of your program, and has each run on the disk
+/// at once; gamut/2 writes its file when the study is closed.
+pub fn create(path: &str, format: &str) -> Result<NewStudy<'static>> {
+    let (path, format) = (c(path)?, c(format)?);
+    let mut w = NewStudy { w: ptr::null_mut(), remarks: Vec::new(), of: PhantomData };
+    call(|e| unsafe { y::gamut_writer_new(path.as_ptr(), format.as_ptr(), &mut w.w, e) })?;
+    Ok(w)
+}
+
+impl<'a> NewStudy<'a> {
+    /// Adds columns to a study that is being built with [`crate::exchange`], whose
+    /// rows are set: the layout of a model, or results that arrive later. That
+    /// study is finished by its own calls once this is dropped.
+    pub fn of(building: &'a mut crate::exchange::Study) -> Result<NewStudy<'a>> {
+        let mut w = NewStudy { w: ptr::null_mut(), remarks: Vec::new(), of: PhantomData };
+        call(|e| unsafe { y::gamut_writer_of(building.handle_mut(), &mut w.w, e) })?;
+        Ok(w)
+    }
+
+    /// The writer, for the calls of study.h.
+    pub fn handle(&mut self) -> *mut y::gamut_writer {
+        self.w
+    }
+    fn open(&self) -> Result<*mut y::gamut_writer> {
+        if self.w.is_null() {
+            return refuse("the study is closed");
+        }
+        Ok(self.w)
+    }
+
+    // --- declarations --------------------------------------------------------
+
+    /// A text about the file, or how to store it: "writer", "title",
+    /// "compression" and the others of `gamut_writer_set`.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<()> {
+        let (w, key, value) = (self.open()?, c(key)?, c(value)?);
+        call(|e| unsafe { y::gamut_writer_set(w, key.as_ptr(), value.as_ptr(), e) })
+    }
+    /// A free public note: a text, a whole number or a number.
+    pub fn note(&mut self, key: &str, value: impl Into<Entry>) -> Result<()> {
+        let (w, t) = (self.open()?, Tree::new(&[(key, value.into())])?);
+        call(|e| unsafe { y::gamut_writer_note(w, t.0, e) })
+    }
+    pub fn input(&mut self, name: &str, entries: Entries) -> Result<()> {
+        self.declare("input", name, entries)
+    }
+    pub fn result(&mut self, name: &str, entries: Entries) -> Result<()> {
+        self.declare("result", name, entries)
+    }
+    pub fn mesh(&mut self, name: &str, entries: Entries) -> Result<()> {
+        self.declare("mesh", name, entries)
+    }
+    pub fn label(&mut self, name: &str, entries: Entries) -> Result<()> {
+        self.declare("label", name, entries)
+    }
+    pub fn mesh_label(&mut self, name: &str, entries: Entries) -> Result<()> {
+        self.declare("mesh_label", name, entries)
+    }
+    /// An axis of quantities (gamut/2).
+    pub fn axis(&mut self, name: &str, entries: Entries) -> Result<()> {
+        self.declare("axis", name, entries)
+    }
+    /// One number for the whole study.
+    pub fn constant(&mut self, name: &str, value: impl Into<Entry>, units: &str) -> Result<()> {
+        self.declare("constant", name, &[("value", value.into()), ("units", units.into())])
+    }
+    fn declare(&mut self, kind: &str, name: &str, entries: Entries) -> Result<()> {
+        let (w, kind, name, t) = (self.open()?, c(kind)?, c(name)?, Tree::new(entries)?);
+        call(|e| unsafe { y::gamut_writer_declare(w, kind.as_ptr(), name.as_ptr(), t.0, e) })
+    }
+
+    // --- runs ----------------------------------------------------------------
+
+    /// One run, and the ID of its row.
+    ///
+    /// `values` has every input, result and label by name: a number, an array, the
+    /// category of a label, or for a result that the run does not have its reason,
+    /// such as "failed". `meshes` has those of the run by name, or by "" where the
+    /// study has one. A declared result that is an array on a mesh is taken from
+    /// there; others are left out, and [`NewStudy::remarks`] names them. A mesh that is the
+    /// same in every run is needed once. A run that is refused leaves nothing behind.
+    pub fn add_run(&mut self, values: &[(&str, Data)], meshes: &[(&str, &Mesh)]) -> Result<i64> {
+        self.add_run_as(values, meshes, &RunIds::default())
+    }
+
+    /// The same, with the numbers of the run and its shapes.
+    pub fn add_run_as(&mut self, values: &[(&str, Data)], meshes: &[(&str, &Mesh)], ids: &RunIds) -> Result<i64> {
+        let w = self.open()?;
+        call(|e| unsafe { y::gamut_writer_run(w, e) })?;
+        for (name, value) in values {
+            let shape = value.checked(name)?;
+            let (n, rank) = (c(name)?, int(shape.len(), "the rank")?);
+            match (&value.values, value.values.numbers()) {
+                (Values::Text(v), _) => {
+                    let [text] = &v[..] else {
+                        return refuse(format!("{name}: a run has one category of a label"));
+                    };
+                    let text = c(text)?;
+                    call(|e| unsafe { y::gamut_writer_text(w, n.as_ptr(), text.as_ptr(), e) })?;
+                }
+                (_, Some((dtype, v))) => call(|e| unsafe {
+                    y::gamut_writer_value(w, n.as_ptr(), dtype, rank, shape.as_ptr(), v, e)
+                })?,
+                _ => {}
+            }
+        }
+        if let Some((name, _)) = ids.shape_ids.iter().find(|(name, _)| !meshes.iter().any(|(m, _)| m == name)) {
+            return refuse(format!("shape_ids names {name:?}, which is not among the meshes of the run"));
+        }
+        for (name, m) in meshes {
+            let offsets = m.checked(name)?;
+            let n = c(name)?;
+            let shape = ids.shape_ids.iter().find(|(of, _)| of == name).map(|(_, id)| *id);
+            let width = int(m.dimensions, "the coordinates per point")?;
+            call(|e| unsafe {
+                y::gamut_writer_mesh(w, n.as_ptr(), count(m.n_points()), width, sys::GAMUT_FLOAT64, m.points.as_ptr().cast(),
+                                     or_null(&m.point_ids), count(m.n_cells()), or_null(&m.celltypes), offsets.as_ptr(),
+                                     count(m.cell_connectivity.len()), or_null(&m.cell_connectivity), or_null(&m.cell_ids),
+                                     c_int::from(shape.is_some()), shape.unwrap_or(0), e)
+            })?;
+            for (place, data) in [(NODE, &m.point_data), (CELL, &m.cell_data)] {
+                for (field, d) in data {
+                    let shape = d.checked(field)?;
+                    let (f, rank) = (c(field)?, int(shape.len(), "the rank")?);
+                    match (&d.values, d.values.numbers()) {
+                        (Values::Text(v), _) => {
+                            let v = c_all(v)?;
+                            let p = pointers(&v);
+                            call(|e| unsafe {
+                                y::gamut_writer_mesh_texts(w, n.as_ptr(), place.as_ptr(), f.as_ptr(), p.as_ptr(),
+                                                           count(p.len()), e)
+                            })?;
+                        }
+                        (_, Some((dtype, v))) => call(|e| unsafe {
+                            y::gamut_writer_mesh_data(w, n.as_ptr(), place.as_ptr(), f.as_ptr(), dtype, rank,
+                                                      shape.as_ptr(), v, e)
+                        })?,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut id = 0;
+        let remark = published(|e| unsafe {
+            y::gamut_writer_add(w, c_int::from(ids.row_id.is_some()), ids.row_id.unwrap_or(0), &mut id, e)
+        })?;
+        self.remember(remark);
+        Ok(id)
+    }
+
+    /// What the calls so far remarked on.
+    pub fn remarks(&self) -> &[String] {
+        &self.remarks
+    }
+    fn remember(&mut self, remark: String) {
+        if !remark.is_empty() {
+            self.remarks.push(remark);
+        }
+    }
+
+    // --- a column at a time (gamut/2) ------------------------------------------
+
+    /// The rows, by how many. Inputs, results and meshes are then not declared,
+    /// but added with their values.
+    pub fn rows(&mut self, n: usize) -> Result<()> {
+        let w = self.open()?;
+        call(|e| unsafe { y::gamut_writer_rows(w, ptr::null(), count(n), e) })
+    }
+    /// The rows, by their IDs.
+    pub fn row_ids(&mut self, ids: &[i64]) -> Result<()> {
+        let w = self.open()?;
+        call(|e| unsafe { y::gamut_writer_rows(w, ids.as_ptr(), count(ids.len()), e) })
+    }
+
+    /// The one mesh of every row.
+    pub fn add_mesh(&mut self, name: &str, mesh: &Mesh, entries: Entries) -> Result<()> {
+        self.shapes(name, 1, |_, give| give(mesh), entries, &Shapes::default(), &Counts::default())
+    }
+    /// A mesh that varies from row to row, by its shapes.
+    pub fn add_meshes(&mut self, name: &str, shapes: &[Mesh], entries: Entries, which: &Shapes) -> Result<()> {
+        let counts = Counts {
+            n_points: shapes.iter().map(|m| count(m.n_points())).collect(),
+            n_cells: shapes.iter().map(|m| count(m.n_cells())).collect(),
+            n_corners: shapes.iter().map(|m| count(m.cell_connectivity.len())).sum(),
+        };
+        self.shapes(name, shapes.len(), |k, give| give(&shapes[k]), entries, which, &counts)
+    }
+    /// The same with `n` shapes, each made by `next(k)` when it is written.
+    pub fn add_meshes_from(
+        &mut self,
+        name: &str,
+        n: usize,
+        mut next: impl FnMut(usize) -> Mesh,
+        entries: Entries,
+        which: &Shapes,
+        counts: &Counts,
+    ) -> Result<()> {
+        self.shapes(name, n, |k, give| give(&next(k)), entries, which, counts)
+    }
+
+    fn shapes(
+        &mut self,
+        name: &str,
+        n: usize,
+        mut each: impl FnMut(usize, &mut dyn FnMut(&Mesh) -> Result<()>) -> Result<()>,
+        entries: Entries,
+        which: &Shapes,
+        counts: &Counts,
+    ) -> Result<()> {
+        let (w, called, t) = (self.open()?, c(name)?, Tree::new(entries)?);
+        let fits = |v: &[i64]| v.is_empty() || v.len() == n;
+        if !fits(&which.shape_ids) || !fits(&counts.n_points) || counts.n_cells.len() != counts.n_points.len() {
+            return refuse(format!("{name}: give a shape ID and the counts for each of the {n} shapes"));
+        }
+        let begin = |dimensions: usize| -> Result<()> {
+            let width = int(dimensions, "the coordinates per point")?;
+            call(|e| unsafe {
+                y::gamut_writer_begin_mesh(w, called.as_ptr(), t.0, width, count(n), or_null(&which.shape_ids),
+                                           or_null(&which.shape_of_row), count(which.shape_of_row.len()),
+                                           or_null(&counts.n_points), or_null(&counts.n_cells), counts.n_corners, e)
+            })
+        };
+        let mut begun = false;
+        if n == 0 {
+            begin(3)?;
+            begun = true;
+        }
+        let mut given = Ok(());
+        for k in 0..n {
+            given = each(k, &mut |m: &Mesh| {
+                let offsets = m.checked(name)?;
+                if !begun {
+                    begin(m.dimensions)?;                 // the first says how many coordinates
+                    begun = true;
+                }
+                let width = int(m.dimensions, "the coordinates per point")?;
+                call(|e| unsafe {
+                    y::gamut_writer_shape(w, count(m.n_points()), width, sys::GAMUT_FLOAT64, m.points.as_ptr().cast(),
+                                          or_null(&m.point_ids), count(m.n_cells()), or_null(&m.celltypes),
+                                          offsets.as_ptr(), count(m.cell_connectivity.len()),
+                                          or_null(&m.cell_connectivity), or_null(&m.cell_ids), e)
+                })
+            });
+            if given.is_err() {
+                break;
+            }
+        }
+        if !begun {
+            return given;
+        }
+        self.end_or_drop(given)
+    }
+
+    /// A quantity for all rows: a value per row, or per row and node or cell; then
+    /// its axes; and for a vector one per direction. `entries` are as for a result,
+    /// with "role" "result" or that of an input. `reasons` holds one for each
+    /// value, [`Reason::Present`] where it is there, or is empty.
+    pub fn add_quantity<T: Value>(
+        &mut self,
+        name: &str,
+        entries: Entries,
+        values: &Array<T>,
+        reasons: &[Reason],
+    ) -> Result<()> {
+        self.begin::<T>(name, entries)?;
+        let given = self.part(name, values, reasons);
+        self.end_or_drop(given)
+    }
+    /// One larger than memory, by its parts and the reasons of each: some whole rows
+    /// or one row at a time.
+    pub fn add_quantity_from<T: Value>(
+        &mut self,
+        name: &str,
+        entries: Entries,
+        parts: impl IntoIterator<Item = (Array<T>, Vec<Reason>)>,
+    ) -> Result<()> {
+        self.begin::<T>(name, entries)?;
+        let given = parts.into_iter().try_for_each(|(values, reasons)| self.part(name, &values, &reasons));
+        self.end_or_drop(given)
+    }
+    fn begin<T: Value>(&mut self, name: &str, entries: Entries) -> Result<()> {
+        let (w, name, t) = (self.open()?, c(name)?, Tree::new(entries)?);
+        call(|e| unsafe { y::gamut_writer_begin_quantity(w, name.as_ptr(), t.0, T::DTYPE, e) })
+    }
+    fn part<T: Value>(&mut self, name: &str, a: &Array<T>, reasons: &[Reason]) -> Result<()> {
+        let n = a.shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
+        if n != Some(a.values.len()) {
+            return refuse(format!("{name}: the shape {:?} does not hold its {} values", a.shape, a.values.len()));
+        }
+        if !reasons.is_empty() && reasons.len() != a.values.len() {
+            return refuse(format!("{name}: give a reason for each value, or none"));
+        }
+        let shape: Vec<i64> = a.shape.iter().map(|&d| count(d)).collect();
+        let rank = int(shape.len(), "the rank")?;
+        let codes: Vec<u8> = reasons.iter().map(|&r| r as u8).collect();
+        call(|e| unsafe {
+            y::gamut_writer_part(self.w, T::DTYPE, rank, shape.as_ptr(), a.values.as_ptr().cast(), or_null(&codes), e)
+        })
+    }
+    // Ends what was begun, or drops it where it is refused.
+    fn end_or_drop(&mut self, given: Result<()>) -> Result<()> {
+        let done = given.and_then(|()| call(|e| unsafe { y::gamut_writer_end(self.w, e) }));
+        if done.is_err() {
+            unsafe { y::gamut_writer_drop(self.w, ptr::null_mut()) };
+        }
+        done
+    }
+
+    /// A category for each row; or with "mesh" and "at" in `entries`, for each node or
+    /// cell.
+    pub fn add_label(&mut self, name: &str, categories: &[&str], entries: Entries) -> Result<()> {
+        let texts = c_all(categories)?;
+        let p = pointers(&texts);
+        let (w, name, t) = (self.open()?, c(name)?, Tree::new(entries)?);
+        call(|e| unsafe { y::gamut_writer_label(w, name.as_ptr(), t.0, p.as_ptr(), ptr::null(), count(p.len()), e) })
+    }
+    /// A whole number for each node or cell of a mesh.
+    pub fn add_label_numbers(&mut self, name: &str, numbers: &[i64], entries: Entries) -> Result<()> {
+        let (w, name, t) = (self.open()?, c(name)?, Tree::new(entries)?);
+        call(|e| unsafe {
+            y::gamut_writer_label(w, name.as_ptr(), t.0, ptr::null(), numbers.as_ptr(), count(numbers.len()), e)
+        })
+    }
+
+    /// Finishes the file. A refusal keeps what was added, so that it can be called
+    /// again; once it succeeded it does nothing.
+    pub fn close(&mut self) -> Result<()> {
+        if self.w.is_null() {
+            return Ok(());
+        }
+        let remark = published(|e| unsafe { y::gamut_writer_finish(self.w, e) })?;
+        self.remember(remark);
+        unsafe { y::gamut_writer_free(self.w) };
+        self.w = ptr::null_mut();
+        Ok(())
+    }
+}

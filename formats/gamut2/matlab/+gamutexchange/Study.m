@@ -77,11 +77,11 @@ classdef Study < handle
             gamutexchange_mex('set_text', s.Handle, key, value);
         end
 
-        function setDisplayName(s, name, display)
+        function setLongName(s, name, longName)
             %SETDISPLAYNAME A name for people, such as 'L/D', for the
             %   support, axis, quantity, label or correspondence name;
             %   display [] removes it.
-            gamutexchange_mex('set_display_name', s.Handle, name, display);
+            gamutexchange_mex('set_long_name', s.Handle, name, longName);
         end
 
         function setDescription(s, name, description)
@@ -418,7 +418,7 @@ classdef Study < handle
             %   rows: quantities this study lacks, and values it is missing.
             %   Nothing it holds changes. results names the study it was
             %   computed from in the text computed_from_version_id; without
-            %   it, 'belong', true is your word for it. 'missing' is the
+            %   it, 'assumeSameStudy', true is your word for it. 'missing' is the
             %   reason code, 1 to 4, why a new quantity misses the rows that
             %   results lacks. 'status' gives rows of results another
             %   category of the status label, an n x 2 cell array of int64
@@ -432,8 +432,8 @@ classdef Study < handle
             %   category of each row of results now (n x 2, [] without a
             %   status label), and notice. A row that was filled in can
             %   still say that it failed.
-            [own, options] = gamutexchange.internal.split(varargin, {'belong', 'missing', 'status'});
-            if ~isfield(own, 'belong'), own.belong = false; end
+            [own, options] = gamutexchange.internal.split(varargin, {'assumeSameStudy', 'missing', 'status'});
+            if ~isfield(own, 'assumeSameStudy'), own.assumeSameStudy = false; end
             if ~isfield(own, 'missing') || isempty(own.missing), own.missing = 0; end
             if ~isfield(own, 'status') || isempty(own.status), own.status = cell(0, 2); end
             changed = zeros(0, 1, 'int64');
@@ -445,7 +445,7 @@ classdef Study < handle
                 changed(k, 1) = id;
             end
             added = gamutexchange.internal.publish('add_results', s.Handle, results.Handle, revision, path, ...
-                own.belong, own.missing, changed, own.status(:, 2), options);
+                own.assumeSameStudy, own.missing, changed, own.status(:, 2), options);
             now = [];
             for name = s.names('row_labels')'
                 l = s.rowLabel(name{1});
@@ -495,9 +495,9 @@ classdef Study < handle
             [value, present] = gamutexchange_mex('text', s.Handle, key);
         end
 
-        function d = displayName(s, name)
+        function d = longName(s, name)
             %DISPLAYNAME The name for people of an object, or [] for none.
-            d = gamutexchange_mex('display_name', s.Handle, name);
+            d = gamutexchange_mex('long_name', s.Handle, name);
         end
 
         function d = description(s, name)

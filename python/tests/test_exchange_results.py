@@ -171,12 +171,12 @@ def test_results_of_an_earlier_version_and_of_none(tmp_path, base):
     add_temp(newer)
     with pytest.raises(ExchangeError, match="R5"):
         base.add_results(newer, 9, tmp_path / "9.gamut")
-    assert base.add_results(newer, 9, tmp_path / "8.gamut", belong=True).values > 0
+    assert base.add_results(newer, 9, tmp_path / "8.gamut", assume_same_study=True).values > 0
     unnamed = results(None, [5])
     add_temp(unnamed)
     with pytest.raises(ExchangeError, match="R5.*state that they belong"):
         base.add_results(unnamed, 9, tmp_path / "9.gamut")
-    base.add_results(unnamed, 9, tmp_path / "9.gamut", belong=True)
+    base.add_results(unnamed, 9, tmp_path / "9.gamut", assume_same_study=True)
 
 
 
@@ -193,7 +193,7 @@ def test_refuses_what_does_not_agree(tmp_path, base, belong, rule, words, rows, 
     r = results(base, rows, **given)
     add_temp(r)
     with pytest.raises(ExchangeError, match=words) as refused:
-        base.add_results(r, 2, tmp_path / "2.gamut", belong=belong)
+        base.add_results(r, 2, tmp_path / "2.gamut", assume_same_study=belong)
     assert refused.value.rule == rule
     assert not (tmp_path / "2.gamut").exists()
 
@@ -236,7 +236,7 @@ def test_unknown_row_and_other_identity(tmp_path, base):
     add_temp(r)
     r.set_text("file_id", "design")
     r.set_revision(1)
-    base.add_results(r, 2, tmp_path / "2.gamut", belong=True)
+    base.add_results(r, 2, tmp_path / "2.gamut", assume_same_study=True)
     two = exchange.open_study(tmp_path / "2.gamut")
     assert (two.text("file_id"), two.revision()) == (base.text("file_id"), (2, 1))
 

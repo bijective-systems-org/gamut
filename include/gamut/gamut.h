@@ -497,9 +497,11 @@ GAMUT_API int gamut_extract(const char* src_path, const char* dst_path, const ga
 GAMUT_API int gamut_write_copy(const char* src_path, const char* dst_path, gamut_error* err);
 
 typedef struct gamut_report gamut_report;   /* the findings of a validation */
-/* Validates a file against spec section 16.  A file that breaks rules is
- * not a failure of this call: its findings are in the report.  The call
- * fails only for a bad argument. */
+/* Validates a file of either format, gamut/1 against its spec section 16.  A
+ * file that breaks rules is not a failure of this call: its findings are in the
+ * report.  The call fails only for a bad argument.  The check of a gamut/2 file
+ * reads every value and stops at the first error, so its report has at most one
+ * finding. */
 GAMUT_API int gamut_validate(const char* path, gamut_report** out, gamut_error* err);
 GAMUT_API int64_t gamut_report_count(const gamut_report* r);
 /* Pointers stay valid until gamut_report_free. */

@@ -103,9 +103,9 @@ def refusal(call, *args):
 def undated(out):
     """The lines of info without the time and the version of Gamut."""
     lines = out.splitlines()
-    made = [k for k, line in enumerate(lines) if line.startswith("  made  ")]
-    assert made == [2]
-    return lines[:2] + lines[3:]
+    made, = [k for k, line in enumerate(lines) if line.startswith("  made  ")]
+    assert re.fullmatch(r"  made +20\S+Z with Gamut \S+", lines[made])
+    return lines[:made] + lines[made + 1:]
 
 
 def test_info_describes_a_study(tmp_path, capsys):
@@ -113,22 +113,24 @@ def test_info_describes_a_study(tmp_path, capsys):
     code, out, err = run(capsys, "info", path)
     assert (code, err) == (0, "")
     assert undated(out) == [
-        "tunnel.nc: gamut/2 study of version 3.1, 2 rows",
-        f"  identity        tunnel revision {LARGE}, parent revision 1",
-        f"  marking         {MARKING}",
-        "  support         wing [m] fixed, 2 dimensions, 3 sites, 1 cell",
-        "  support         probes [m] fixed, 2 dimensions, 2 sites",
-        "  axis            frequency [Hz] coordinates, 2 positions",
-        "  quantity        angle [degree] float64: 2 rows; input condition from 0.0 to 10.0",
-        f"  quantity        count [1] int64: constant {LARGE}",
-        "  quantity        pressure [Pa] float64: 2 rows, cells wing 1",
-        "  quantity        pressure_std [Pa] float64: 2 rows, cells wing 1; "
-        "relation of pressure, statistic std",
-        "  quantity        spectrum [Pa] float32: 2 rows, axis frequency 2",
-        "  row label       case (group; generalisation group): 3 categories",
-        "  mesh label      zone on cells of wing: 1 category",
-        "  correspondence  seam from probes to wing: 1 pair",
-        "  checked         what the file declares; gamut validate checks every value",
+        f"Study '{path}' (gamut/2, version 3.1)",
+        f"  rows             2, IDs 7, {LARGE}",
+        "  inputs           angle         degree  one per row, condition from 0 to 10",
+        "  other            pressure      Pa      in the cells of wing, input or result not stated",
+        "                   pressure_std  Pa      in the cells of wing, input or result not stated, "
+        "standard deviation of pressure",
+        "                   spectrum      Pa      one per row, over frequency, float32, input or result not stated",
+        "  labels           case                  one per row, group",
+        f"  constants        count         1       {LARGE}",
+        "  axes             frequency     Hz      2 positions",
+        "  meshes           wing          m       the same in every row, 3 points, 1 cell",
+        "                   probes        m       the same in every row, 2 points",
+        "  mesh labels      zone                  in the cells of wing",
+        "  correspondences  seam                  points of probes to points of wing",
+        "  held out         by case, its generalisation group",
+        f"  identity         tunnel revision {LARGE}, parent revision 1",
+        f"  marking          {MARKING}",
+        "  checked          what the file declares; gamut validate checks every value",
     ]
 
     code, out, err = run(capsys, "info", path, "--json")
@@ -159,17 +161,13 @@ def test_info_describes_a_study(tmp_path, capsys):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX filenames can contain non-UTF-8 bytes")
-def test_exchange_info_displays_the_original_path_bytes(tmp_path, capsys):
+def test_info_of_a_path_that_is_not_text(tmp_path, capsys):
     path = write_study(tmp_path / "cell.nc")
-    doc = json.loads(run(capsys, "info", path, "--json")[1])
-    # Some filesystems refuse this name, so exercise display after the checked open.
-    doc["file"] = os.fsdecode(b"cell-\xff.nc")
-    prefix = r"cell-\xFF.nc: gamut/2 study of version 3.1"
-    assert cli._exchange_human(doc).startswith(prefix)
-    if sys.platform.startswith("linux"):
-        renamed = path.rename(tmp_path / doc["file"])
+    name = os.fsdecode(b"cell-\xff.nc")
+    if sys.platform.startswith("linux"):          # other systems refuse this name
+        renamed = path.rename(tmp_path / name)
         code, out, err = run(capsys, "info", renamed)
-        assert (code, err) == (0, "") and out.startswith(prefix)
+        assert (code, err) == (0, "") and "cell-\ufffd.nc' (gamut/2, version 3.1)" in out
         assert json.loads(run(capsys, "info", renamed, "--json")[1])["file"] == str(renamed)
         assert run(capsys, "validate", renamed)[0] == 0
 
@@ -185,12 +183,12 @@ def test_info_counts_a_changing_support_and_states_what_is_absent(tmp_path, caps
         s.create(path)
     code, out, _ = run(capsys, "info", path)
     assert code == 0
-    assert re.search(r"  identity        [0-9a-f-]{36} revision 1\n  made            20\S+Z with Gamut \S+\n  marking         none declared\n", out)
-    assert "pipe [m] changing, 1 dimension, 5 stored sites, 2 instances, group grid" in out
-    assert "p [kPa] float64: samples pipe 8" in out
+    assert re.search(r"  identity  [0-9a-f-]{36} revision 1\n  made      20\S+Z with Gamut \S+\n  marking   none declared\n", out)
+    assert "  meshes    pipe  m    a mesh per row, 2 shapes\n" in out
+    assert "  p     kPa  at the nodes of pipe, input or result not stated\n" in out
     doc = json.loads(run(capsys, "info", path, "--json")[1])
     assert len(doc["file_id"]) == 36 and doc["revision"] == 1 and doc["metadata"] == {}
-    assert doc["created"].endswith("Z") and doc["writer"].startswith("Gamut ")
+    assert doc["created"].endswith("Z") and doc["written_with"].startswith("Gamut ")
     assert doc["supports"] == [{"name": "pipe", "kind": "changing", "units": "m", "dimensions": 1,
                                 "sites": 5, "cells": 0, "instances": 2, "group": "grid"}]
 
@@ -246,17 +244,17 @@ def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
     contract = write_contract(tmp_path / "model.nc")
     operation = {"name": "fit", "type": "example.lift/1", "inputs": ["angle"],
                  "results": {"lift": "force"}}
-    operation_line = ("  operation       fit of type example.lift/1 takes angle and supplies "
-                      "lift from output force")
+    operation_line = "  operation fit of type example.lift/1 takes angle and gives lift from output force"
+    held = ["  inputs    angle  degree  one per row, condition from 0 to 10", "  results   lift   N       one per row",
+            operation_line]
     code, out, err = run(capsys, "info", contract)
     assert (code, err) == (0, "")
     assert undated(out) == [
-        "model.nc: gamut/2 model contract of version 3.1",
-        "  identity        lift-model revision 3",
-        f"  marking         {MARKING}",
-        operation_line,
-        "  quantity        angle [degree] float64: per row; input condition from 0.0 to 10.0",
-        "  quantity        lift [N] float64: per row; result",
+        f"Model '{contract}' (gamut/2, version 3.1)",
+        "  rows      none; a model takes and gives values for the rows of a request",
+        *held,
+        "  identity  lift-model revision 3",
+        f"  marking   {MARKING}",
     ]
     code, out, _ = run(capsys, "info", contract, "--json")
     doc = json.loads(out)
@@ -267,13 +265,15 @@ def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
     prediction = write_prediction(tmp_path / "answers.nc", write_study(tmp_path / "s.nc"), contract)
     code, out, _ = run(capsys, "info", prediction)
     assert code == 0
-    assert undated(out)[:6] == [
-        "answers.nc: gamut/2 prediction of version 3.1, 1 row",
-        "  identity        lift-answers revision 1",
-        f"  marking         {MARKING}",
-        "  model           lift-model revision 3, as the prediction declares",
-        f"  query           tunnel revision {LARGE}, as the prediction declares",
-        operation_line,
+    assert undated(out) == [
+        f"Prediction '{prediction}' (gamut/2, version 3.1)",
+        f"  rows      1, ID {LARGE}",
+        *held,
+        "  model     lift-model revision 3, as the prediction declares",
+        f"  query     tunnel revision {LARGE}, as the prediction declares",
+        "  identity  lift-answers revision 1",
+        f"  marking   {MARKING}",
+        "  checked   what the file declares; gamut validate checks every value",
     ]
     doc = json.loads(run(capsys, "info", prediction, "--json")[1])
     assert doc["kind"] == "prediction" and "operations" not in doc
@@ -353,7 +353,7 @@ def test_gamut2_text_cannot_act_on_a_terminal(tmp_path, capsys):
     code, out, _ = run(capsys, "info", path)
     shown = exchange.safe(HOSTILE)
     assert code == 0
-    assert f"  identity        {shown} revision 3\n  marking         {shown}\n" in "\n".join(undated(out))
+    assert f"  identity  {shown} revision 3\n  marking   {shown}" in "\n".join(undated(out))
     assert f"fit of type {shown} takes" in out
     assert not any(c in out for c in "\x1b\u202e")
     doc = json.loads(run(capsys, "info", path, "--json")[1])
@@ -456,7 +456,7 @@ def test_gamut1_reports_and_notices_are_unchanged(tmp_path, capsys):
     assert code == 0 and doc["format"] == "gamut/1" and doc["kind"] == "data"
     assert err.count(BLOCK) == 1 and MARKING in err
     code, out, err = run(capsys, "info", path)
-    assert (code, err) == (0, "") and out.startswith("polar.gamut: table, 2 runs\n")
+    assert (code, err) == (0, "") and out.startswith(f"Study '{path}' (gamut/1)\n  rows      2, IDs 0, 1\n")
     assert out.count(BLOCK) == 1
     code, _, err = run(capsys, "--no-marking-notice", "info", path, "--json")
     assert (code, err) == (0, "")

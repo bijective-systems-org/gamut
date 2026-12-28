@@ -79,10 +79,10 @@ extern "C" {
 
 /* Enough bytes for any name or units string and its NUL. */
 #define GAMUT_EXCHANGE_NAME_SIZE 256
-/* Enough bytes for any display name or method, or for any category of a
+/* Enough bytes for any long name or method, or for any category of a
  * label or label axis, and its NUL.  A file of version 3.0 holds none longer
  * than a name. */
-#define GAMUT_EXCHANGE_DISPLAY_SIZE 1025
+#define GAMUT_EXCHANGE_LONG_NAME_SIZE 1025
 /* Of a description. */
 #define GAMUT_EXCHANGE_DESCRIPTION_SIZE 4097
 #define GAMUT_EXCHANGE_CATEGORY_SIZE 4097
@@ -138,14 +138,6 @@ enum {
 
 typedef struct gamut_exchange gamut_exchange;
 
-/* The version of the format that this process writes from now on, wherever a
- * call does not say otherwise: "3.1", the latest and the default, or "3.0",
- * for receivers that still have Gamut 3.0.  A file for 3.0 has no
- * compression or checksums and the size limits of SPEC.md section 5.  What
- * it cannot hold is refused, as it is built or when it is written.  Studies
- * already made keep the limits they were made with until they are written. */
-GAMUT_API int gamut_exchange_set_for_reader(const char* version, gamut_error* err);
-
 /* The format the calls of this header write, "gamut/2", the value of the
  * root attribute format.  A static string.  gamut_format gives gamut/1's. */
 GAMUT_API const char* gamut_exchange_format(void);
@@ -154,8 +146,10 @@ GAMUT_API const char* gamut_exchange_format(void);
  * keys, never members.  The calls ending in _with take them; NULL gives the
  * defaults.
  *
- * for_reader   "3.1" or "3.0": the version to write
- *              (gamut_exchange_set_for_reader), this file only
+ * for_reader   "3.1", the latest and the default, or "3.0", for a receiver that
+ *              still has Gamut 3.0: the version to write.  A file for 3.0 has no
+ *              compression or checksums and the size limits of SPEC.md section
+ *              5, and what it cannot hold is refused or left out with a remark
  * compression  "0" to "9": the gzip level of a new file, "4" by default and
  *              "0" for none
  * shuffle      "1", the default, orders the bytes of the values before they
@@ -167,7 +161,7 @@ GAMUT_API const char* gamut_exchange_format(void);
  * memory       the bytes that values read from a file may take together,
  *              half of the computer's memory by default.  A file of version
  *              3.0 has limits of its own instead
- * model_values "1": gamut_exchange_prepare_request_with takes the contract's
+ * use_model_constants "1": gamut_exchange_prepare_request_with takes the contract's
  *              constants, and the supports and axes of results, where the query
  *              states others; "0", the default, refuses such a query (P2)
  * strict       "1": it also refuses whatever else it would remark on, such as
@@ -224,8 +218,7 @@ GAMUT_API void gamut_exchange_release(gamut_exchange* s);
  * (SPEC.md section 5).  Version 3.1 has none of them (section 5.1): there a
  * label can have any number of categories, of 1 to 4096 bytes and of any
  * spelling, and a study any number of axes, labels, sites and values.  They
- * are checked when the file is written, or at each step once
- * gamut_exchange_set_for_reader has set version 3.0.  The builder
+ * are checked when the file is written.  The builder
  * checks counts before copying arrays and counts replacement rows in
  * place of the old rows.  A study read from a file is refused, with no
  * rule.  A prediction is refused (P7). */
@@ -248,16 +241,16 @@ GAMUT_API int gamut_exchange_set_text(gamut_exchange* s, const char* key, const 
  * for a quantity named lift_to_drag.  It need not be unique, and nothing
  * refers to it.  NULL removes it.  *length is its length in bytes without
  * the NUL, 0 when there is none. */
-GAMUT_API int gamut_exchange_set_display_name(gamut_exchange* s, const char* name,
-                                              const char* display, gamut_error* err);
-GAMUT_API int gamut_exchange_display_name(const gamut_exchange* s, const char* name, char* display,
-                                          size_t display_size, size_t* length, int* present,
+GAMUT_API int gamut_exchange_set_long_name(gamut_exchange* s, const char* name,
+                                              const char* long_name, gamut_error* err);
+GAMUT_API int gamut_exchange_long_name(const gamut_exchange* s, const char* name, char* long_name,
+                                          size_t long_name_size, size_t* length, int* present,
                                           gamut_error* err);
 /* What the same objects are, in words, 1 to 4096 bytes of UTF-8: a sign
  * convention, the reference of a pressure, a coordinate frame, what an
  * average or a standard deviation was taken over.  A request compares those
  * of the model and the query (gamut_exchange_request_remarks).  NULL removes
- * one.  Otherwise as for a display name. */
+ * one.  Otherwise as for a long name. */
 GAMUT_API int gamut_exchange_set_description(gamut_exchange* s, const char* name,
                                              const char* description, gamut_error* err);
 GAMUT_API int gamut_exchange_description(const gamut_exchange* s, const char* name,
@@ -586,7 +579,7 @@ GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, c
  * gamut_exchange_quantity_relation describes the relation of quantity
  * `index`: *present is 1 when it has one, when of, statistic, method and
  * with_respect_to (GAMUT_EXCHANGE_NAME_SIZE bytes hold any but the method,
- * GAMUT_EXCHANGE_DISPLAY_SIZE that; an undeclared part is "") and *has_q are filled, and q too when *has_q is 1; 0
+ * GAMUT_EXCHANGE_LONG_NAME_SIZE that; an undeclared part is "") and *has_q are filled, and q too when *has_q is 1; 0
  * otherwise, when every other output is left as it is.  Nothing is written
  * unless every requested string fits. */
 GAMUT_API int gamut_exchange_set_relation(gamut_exchange* s, const char* quantity, const char* of,
@@ -962,7 +955,7 @@ GAMUT_API int gamut_exchange_create_revision_with(const gamut_exchange* base,
  * That the two belong together is shown by computed_from_version_id
  * (gamut_exchange_set_text) in results, the version id of base or of a
  * version it grew from.  Without it, or where it names another version,
- * belong nonzero is the caller's word for it; with neither the call is
+ * assume_same_study nonzero is the caller's word for it; with neither the call is
  * refused (R5).
  *
  * missing_reason, a GAMUT_EXCHANGE_* reason code, says why a new quantity
@@ -981,7 +974,7 @@ GAMUT_API int gamut_exchange_create_revision_with(const gamut_exchange* base,
  * result is in its row. */
 GAMUT_API int gamut_exchange_add_results(const gamut_exchange* base,
                                          const gamut_exchange* results, int64_t revision,
-                                         const char* path, int belong, int missing_reason,
+                                         const char* path, int assume_same_study, int missing_reason,
                                          const int64_t* status_rows,
                                          const char* const* status_categories, int64_t n_status,
                                          const gamut_exchange_options* options, int64_t* added,
@@ -1524,7 +1517,7 @@ GAMUT_API int gamut_exchange_prepare_request_with(const gamut_exchange_contract*
                                                   const gamut_exchange_options* options,
                                                   gamut_exchange_request** out, gamut_error* err);
 /* Remark k of the request, from 0, or NULL after the last, a sentence each.
- * First what the option model_values accepted: a constant, or a support or axis
+ * First what the option use_model_constants accepted: a constant, or a support or axis
  * that only results use, that is another in the query.  Then what the option
  * strict refuses (P2): an input outside its bounds, a reference shape or a
  * description that is another in the query.  Last how many of the requested

@@ -56,9 +56,9 @@ const char kSupportAttr[] = "gamut_support";
 // kNameSeparator.
 const char kAxesAttr[] = "gamut_axes";
 const char kLabelsAttr[] = "gamut_labels";
-// Of a marked file: a display name, and the mark of a label or label axis
+// Of a marked file: a long name, and the mark of a label or label axis
 // whose categories stand in a table, with the table and its dimension.
-const char kDisplayAttr[] = "gamut_name";
+const char kLongNameAttr[] = "long_name";
 const char kDescriptionAttr[] = "gamut_description";
 // Its place in the producer's order of the objects of its kind.
 const char kOrderAttr[] = "gamut_order";
@@ -76,7 +76,7 @@ const char kComputedFromAttr[] = "computed_from_version_id";
 const char kTrainedOnAttr[] = "trained_on_version_ids";
 const char kDerivedFromAttr[] = "derived_from_version_ids";
 const char kCreatedAttr[] = "created";
-const char kWriterAttr[] = "writer";
+const char kWriterAttr[] = "written_with";
 const char kModelVersionAttr[] = "gamut_model_version_id";
 const char kQueryVersionAttr[] = "gamut_query_version_id";
 // A quantity's element type when it is not float64: "float32" or "int64",
@@ -442,7 +442,7 @@ void write_array(File& f, const std::string& name, DType dtype, const std::vecto
 
 // What an object tells people. A file for 3.0 has none of it.
 void write_shown(File& f, const std::string& path, const Shown& shown, Version version) {
-  if (!shown.name.empty()) f.write_attr(path, kDisplayAttr, text(shown.name));
+  if (!shown.name.empty()) f.write_attr(path, kLongNameAttr, text(shown.name));
   if (!shown.description.empty()) f.write_attr(path, kDescriptionAttr, text(shown.description));
   if (shown.place && version != Version::V3_0) {
     f.write_attr(path, kOrderAttr, AttrValue::integer(*shown.place));
@@ -900,7 +900,7 @@ Shown shown_of(const Attrs& attrs) {
     return given == attrs.end() ? std::string() : given->second.as_text();
   };
   const auto place = attrs.find(kOrderAttr);
-  return {part(kDisplayAttr), part(kDescriptionAttr),
+  return {part(kLongNameAttr), part(kDescriptionAttr),
           place == attrs.end() ? std::nullopt : std::optional<std::int64_t>(place->second.as_int())};
 }
 
@@ -1351,11 +1351,11 @@ Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
     }
     // What stands on everything the producer names (SPEC.md 2.1.1 to 2.1.3).
     const bool named = is_marked() && name != "/" && name != kRow && !internal::reserved_name(name);
-    if (named && (a.name == kDisplayAttr || a.name == kDescriptionAttr)) {
+    if (named && (a.name == kLongNameAttr || a.name == kDescriptionAttr)) {
       check_text(a, subject, subject, foreign_ != nullptr);
       need(!a.value.as_text().empty(), "X3",
            subject + " has an empty " +
-               (a.name == kDisplayAttr ? "display name" : "description"),
+               (a.name == kLongNameAttr ? "long name" : "description"),
            subject);
       out[a.name] = a.value;
       continue;
@@ -2732,8 +2732,8 @@ Attrs Reader::root_attributes(bool& is_model) {
   const Attrs root = checked("/", root_raw, rules, "the file");
   if (marked) {
     const std::string& why = root.at(marker).as_text();
-    need(!why.empty() && why.size() <= kMaxDisplayBytes, "X10",
-         marker + " says why in 1 to " + std::to_string(kMaxDisplayBytes) + " bytes", "the file");
+    need(!why.empty() && why.size() <= kMaxLongNameBytes, "X10",
+         marker + " says why in 1 to " + std::to_string(kMaxLongNameBytes) + " bytes", "the file");
     need(foreign_ || root.count(kVersionIdAttr) == 1, "X2",
          std::string("the file has no ") + kVersionIdAttr, "the file");
   }
@@ -3209,6 +3209,30 @@ ReaderKind identify(const std::string& path, const ReadOptions& options) {
   need(root.kind == "data" || root.kind == "model", "E1",
        "kind must be data or model, and is \"" + root.kind + "\"", "");
   return root.kind == "data" ? ReaderKind::LegacyData : ReaderKind::LegacyModel;
+}
+
+bool declares_exchange(const std::string& path) {
+  try {
+    const File f = Reader::open(path);
+    return declared_format(f) == kExchangeFormat;
+  } catch (const Error&) {
+    return false;
+  }
+}
+
+std::optional<Error> first_error(const std::string& path) {
+  try {
+    if (identify(path) == ReaderKind::Contract) {
+      read_contract(path);
+    } else {
+      const Study study = read_study(path);
+      if (study.stored) study.stored->check_all();
+      else validate(study);
+    }
+  } catch (const Error& e) {
+    return e;
+  }
+  return std::nullopt;
 }
 
 void write_fresh(const Study& study, const std::string& path, const WriteOptions& options) {

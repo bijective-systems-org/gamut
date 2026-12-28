@@ -56,7 +56,8 @@ import numpy as np
 
 from . import _lib, exchange
 from ._lib import GamutError
-from ._study import create, open as open_file
+from ._open import OpenStudy
+from ._study import _MEANT, _WORDS, create, open_one as open_file
 from ._files import append as gamut_append, extract as gamut_extract
 from ._exchange import safe_message
 from . import _notice
@@ -197,7 +198,7 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         "file": path, "format": exchange.FORMAT, "format_version": layout.text("format_version"),
         "kind": kind, "validated": layout is not opened or opened.checked, "file_id": file_id,
         "revision": revision, "parent_revision": parent, "version_id": layout.text("version_id"),
-        "created": layout.text("created"), "writer": layout.text("writer"),
+        "created": layout.text("created"), "written_with": layout.text("written_with"),
         "row_count": layout.row_count(),
         "file_bytes": os.path.getsize(path),
         "metadata": {k: v for k, v in metadata.items() if v is not None},
@@ -230,6 +231,7 @@ def _exchange_summary(path: str, opened: Any) -> dict:
     for i, name in enumerate(layout.names(exchange.AXES)):
         kind, units, length = layout._axis_info(i)
         doc["axes"].append({"name": name, "kind": kind, "units": units or None, "length": length})
+    facts = OpenStudy(layout)
     for name in layout.names(exchange.QUANTITIES):
         units, support, dims = layout.describe(name)
         entry = {"name": name, "units": units, "dtype": str(layout.dtype(name)), "support": support,
@@ -240,7 +242,7 @@ def _exchange_summary(path: str, opened: Any) -> dict:
             entry["role"], bounds = declared
             if bounds:
                 entry["lower"], entry["upper"] = bounds
-        elif layout.is_result(name):
+        elif facts.describe(name).role == "result":
             entry["role"] = "result"
         for key, value in (("run_group", layout.run_group(name)),
                            ("relation", layout.relation(name)),
@@ -262,109 +264,65 @@ def _exchange_summary(path: str, opened: Any) -> dict:
                                        "pairs": pairs})
     for entries in ("supports", "axes", "quantities", "row_labels", "mesh_labels", "correspondences"):
         for entry in doc[entries]:
-            if shown := layout.display_name(entry["name"]):
-                entry["display_name"] = shown
+            if shown := layout.long_name(entry["name"]):
+                entry["long_name"] = shown
             if words := layout.description(entry["name"]):
                 entry["description"] = words
     return doc
 
 
-def _exchange_quantity(q: dict, contract: bool) -> str:
-    """A quantity's shape and declarations, as `gamut info` prints them."""
-    safe = exchange.safe
-    if "value" in q:
-        return f"constant {q['value']}"
-    # A contract holds no rows: its quantities have one value or array per row asked for.
-    dims = [("per row" if contract else _counted(d["extent"], "row")) if d["role"] == "row" else
-            f"{d['role'].replace('_', ' ')} {safe(d['name'])} {d['extent']}" for d in q["dimensions"]]
-    parts = [", ".join(dims)]
-    if q.get("role") == "result":
-        parts.append("result")
-    elif "role" in q:
-        parts.append(f"input {safe(q['role'])}" +
-                     (f" from {q['lower']} to {q['upper']}" if "lower" in q else ""))
-    if "run_group" in q:
-        parts.append(f"run group {safe(q['run_group'])}")
-    if "relation" in q:
-        parts.append("relation " + ", ".join(f"{k} {safe(str(v))}" for k, v in q["relation"].items()))
-    if "component" in q:
-        parts.append(f"component {safe(q['component']['axis'])} of {safe(q['component']['vector'])}")
-    if "round_bits" in q:
-        parts.append(f"round_bits {q['round_bits']}")
-    return "; ".join(parts)
+def _described(study: Any, details: dict[str, str] = {}) -> list[str]:
+    """What a study holds, as printing it shows, each line with what `details`
+    adds about its name."""
+    lines = str(study).split("\n")
+    names = [n for kind in ("inputs", "results", "other", "labels", "constants", "axes", "meshes", "mesh_labels",
+                            "correspondences") for n in study.names(kind)]
+    return lines[:2] + [line + details.get(name, "") for name, line in zip(names, lines[2:])]
 
 
-def _exchange_human(doc: dict) -> str:
+def _lines(described: list[str], more: list[tuple[str, str]]) -> str:
+    """`described`, and further lines in its first column."""
+    width = re.match(r"  rows +", described[1]).end()
+    return "\n".join(described + [f"  {what:<{width - 2}}{text}" for what, text in more])
+
+
+def _exchange_human(doc: dict, opened: Any) -> str:
+    """`gamut info` of a gamut/2 study or model."""
     safe, contract = exchange.safe, doc["kind"] == "model contract"
-    lines = [f"{safe(os.fsencode(os.path.basename(doc['file'])))}: {doc['format']} {doc['kind']} of version "
-             f"{doc['format_version']}" +
-             ("" if contract else f", {_counted(doc['row_count'], 'row')}")]
-
-    def line(what: str, text: str) -> None:
-        lines.append(f"  {what:<14}  {text}")
-
-    def named(entry: dict) -> str:
-        shown = entry.get("display_name")
-        return safe(entry["name"]) + (f" ({safe(shown)})" if shown else "")
-
+    lines = _described(OpenStudy(opened.layout() if contract else opened, doc["file"]))
+    lines[0] = lines[0].replace("Study", {"model contract": "Model", "prediction": "Prediction"}.get(doc["kind"], "Study"),
+                                1).replace("(gamut/2)", f"(gamut/2, version {doc['format_version']})")
+    if contract:
+        lines[1] = re.match(r"  rows +", lines[1])[0] + "none; a model takes and gives values for the rows of a request"
+    more: list[tuple[str, str]] = []
     metadata, claim = doc["metadata"], doc.get("attribution")
+    for op in (claim or doc).get("operations", []):
+        results = ", ".join(f"{safe(r)} from output {safe(k)}" for r, k in op["results"].items())
+        more.append(("operation", f"{safe(op['name'])} of type {safe(op['type'])} takes "
+                                  f"{', '.join(map(safe, op['inputs']))} and gives {results}"))
+    if claim:
+        more += [(source, f"{safe(claim[source]['file_id'])} revision {claim[source]['revision']}, as the prediction "
+                          "declares") for source in ("model", "query")]
+    if (group := metadata.get("generalisation_group")) is not None:
+        more.append(("held out", f"by {safe(group)}, its generalisation group"))
     identity = "no file_id declared" if doc["file_id"] is None else safe(doc["file_id"])
     if doc["file_id"] is not None:
         identity += " revision " + str(doc["revision"]) if doc["revision"] is not None \
             else ", no revision declared"
     if doc["parent_revision"] is not None:
         identity += f", parent revision {doc['parent_revision']}"
-    line("identity", identity)
+    more.append(("identity", identity))
     if doc["created"] is not None:
-        line("made", safe(doc["created"]) + (f" with {safe(doc['writer'])}" if doc["writer"] else ""))
-    line("marking", safe(metadata["marking"]) if "marking" in metadata else "none declared")
-    if claim:
-        for source in ("model", "query"):
-            line(source, f"{safe(claim[source]['file_id'])} revision {claim[source]['revision']}, "
-                         "as the prediction declares")
-    for op in (claim or doc).get("operations", []):
-        results = ", ".join(f"{safe(r)} from output {safe(k)}" for r, k in op["results"].items())
-        line("operation", f"{safe(op['name'])} of type {safe(op['type'])} takes "
-                          f"{', '.join(map(safe, op['inputs']))} and supplies {results}")
-    for s in doc["supports"]:
-        # A changing support's sites and cells are counted over its instances.
-        stored = "stored " if s["kind"] == "changing" else ""
-        parts = [s["kind"].replace("_", " "), _counted(s["dimensions"], "dimension"), _counted(s["sites"], stored + "site")]
-        if s["cells"]:
-            parts.append(_counted(s["cells"], stored + "cell"))
-        if "instances" in s:
-            parts.append(_counted(s["instances"], "instance"))
-        if s.get("group") is not None:
-            parts.append(f"group {safe(s['group'])}")
-        if "position_vector" in s:
-            parts.append(f"positions from the vector {safe(s['position_vector'])}")
-            if s["reference"]:
-                parts.append("with a reference shape")
-        line("support", f"{named(s)} [{safe(s['units'])}] {', '.join(parts)}")
-    for a in doc["axes"]:
-        units = f" [{safe(a['units'])}]" if a["units"] else ""
-        line("axis", f"{named(a)}{units} {a['kind']}, {_counted(a['length'], 'position')}")
-    for q in doc["quantities"]:
-        line("quantity", f"{named(q)} [{safe(q['units'])}] {q['dtype']}: "
-                         f"{_exchange_quantity(q, contract)}")
-    for label in doc["row_labels"]:
-        held_out = label["name"] == metadata.get("generalisation_group")
-        role = safe(label["role"]) + ("; generalisation group" if held_out else "")
-        line("row label", f"{named(label)} ({role}): "
-                          f"{_counted(len(label['categories']), 'category', 'categories')}")
-    for m in doc["mesh_labels"]:
-        what = _counted(len(m["categories"]), "category", "categories") if m["categories"] else "signed IDs"
-        line("mesh label", f"{named(m)} on {m['dimension']} of {safe(m['support'])}: {what}")
-    for c in doc["correspondences"]:
-        line("correspondence", f"{named(c)} from {safe(c['from_support'])} to "
-                               f"{safe(c['to_support'])}: {_counted(c['pairs'], 'pair')}")
+        more.append(("made", safe(doc["created"]) + (f" with {safe(doc['written_with'])}" if doc["written_with"] else "")))
+    more.append(("marking", safe(metadata["marking"]) if "marking" in metadata else "none declared"))
     for entries in ("supports", "axes", "quantities", "row_labels", "mesh_labels", "correspondences"):
         for entry in doc[entries]:
-            if "description" in entry:
-                line("described", f"{safe(entry['name'])}: {safe(entry['description'])}")
+            for key in ("long_name", "description"):
+                if key in entry:
+                    more.append((key.replace("_", " "), f"{safe(entry['name'])}: {safe(entry[key])}"))
     if not doc["validated"]:
-        line("checked", "what the file declares; gamut validate checks every value")
-    return "\n".join(lines)
+        more.append(("checked", "what the file declares; gamut validate checks every value"))
+    return _lines(lines, more)
 
 
 def _exchange_validated(args: argparse.Namespace, refused: exchange.ExchangeError | None,
@@ -392,7 +350,7 @@ def _exchange_validated(args: argparse.Namespace, refused: exchange.ExchangeErro
 def _summary(path: str) -> dict:
     """Everything an agent needs to plan, from metadata and the run table."""
     with open_file(path) as f:
-        d = f.describe()
+        d = f._attributes()
         doc: dict[str, Any] = {
             "file": path, "format": d.get("format"), "kind": f.kind, "type": f.type,
             "addons": f.addons, "row_count": f.row_count,
@@ -404,7 +362,7 @@ def _summary(path: str) -> dict:
             "parameters": [], "arrays": [], "labels": [], "scalars": [], "constants": [],
         }
         for name in f.names("parameters"):
-            p = f.describe(name)
+            p = f._attributes(name)
             entry = {"name": name, "role": p.get("role"), "units": p.get("units"),
                      "dtype": p.get("dtype")}
             for k in ("lower", "upper", "run_group"):
@@ -414,7 +372,7 @@ def _summary(path: str) -> dict:
                 _add_range(entry, _blocks(f, f.get_parameter, name))
             doc["parameters"].append(entry)
         for name in f.names("arrays"):
-            a = f.describe(name)
+            a = f._attributes(name)
             entry = {"name": name, "role": a.get("role"), "units": a.get("units"),
                      "dtype": a.get("dtype"), "length": int(a.get("length", 0))}
             for k in ("lower", "upper"):
@@ -425,7 +383,7 @@ def _summary(path: str) -> dict:
                                           size=max(1, (1 << 20) // max(1, entry["length"]))))
             doc["arrays"].append(entry)
         for name in f.names("labels"):
-            l = f.describe(name)
+            l = f._attributes(name)
             entry = {"name": name, "role": l.get("role")}
             table = _lib.strings_out("gamut_table", f._handle(), _lib.b(l.get("category", name)))
             entry["categories"] = table
@@ -439,12 +397,12 @@ def _summary(path: str) -> dict:
                     entry["counts"] = {c: int(counts[i]) for i, c in enumerate(table)}
             doc["labels"].append(entry)
         for name in f.names("scalars"):
-            doc["scalars"].append({"name": name, **f.describe(name)})
+            doc["scalars"].append({"name": name, **f._attributes(name)})
         for name in f.names("constants"):
-            doc["constants"].append({"name": name, **f.describe(name)})
+            doc["constants"].append({"name": name, **f._attributes(name)})
         if f.type != "table":
             mesh: dict[str, Any] = {"kind": d.get("mesh"), "per": d.get("per")}
-            c = f.describe("coordinates")
+            c = f._attributes("coordinates")
             mesh.update({"coordinate_units": c.get("units"), "axes": int(c.get("axes", 0)),
                          "precision": c.get("dtype")})
             if f.type == "shared":
@@ -455,16 +413,16 @@ def _summary(path: str) -> dict:
                 types, _, _ = f.get_cells()
                 mesh["cells"] = int(types.size)
                 mesh["support_id"] = d.get("support_id")
-            mesh["node_fields"] = [{"name": n, **f.describe(n)} for n in f.names("node_fields")]
-            mesh["cell_fields"] = [{"name": n, **f.describe(n)} for n in f.names("cell_fields")]
+            mesh["node_fields"] = [{"name": n, **f._attributes(n)} for n in f.names("node_fields")]
+            mesh["cell_fields"] = [{"name": n, **f._attributes(n)} for n in f.names("cell_fields")]
             mesh["mesh_labels"] = []
             for n in f.names("node_labels") + f.names("cell_labels"):
-                entry = {"name": n, **f.describe(n)}
+                entry = {"name": n, **f._attributes(n)}
                 if entry.get("category"):
                     entry["categories"] = f.categories(n)
                 mesh["mesh_labels"].append(entry)
             doc["mesh"] = mesh
-        doc["models"] = [{"id": m, **f.describe(f"models/{m}")} for m in f.names("models")]
+        doc["models"] = [{"id": m, **f._attributes(f"models/{m}")} for m in f.names("models")]
         doc["notes"], doc["private_records"] = f.notes, f.private_names()
     return doc
 
@@ -490,19 +448,6 @@ def _add_range(entry: dict, blocks: Any) -> None:
         entry["range"] = [lo, hi]
 
 
-def _number(described: dict) -> str:
-    """A constant's value as a person writes it: 12.5, not 1.25e+01."""
-    text = described.get("value", "")
-    try:
-        return str(int(text)) if described.get("dtype") == "int64" else repr(float(text))
-    except ValueError:
-        return text
-
-
-def _single(described: dict) -> str:
-    return " float32" if described.get("dtype") == "float32" else ""
-
-
 def _digits(x: float) -> str:
     """A number with every digit a person gave it: 101325.6, and 0.3 where
     arithmetic left 0.30000000000000004."""
@@ -519,106 +464,61 @@ def _range(entry: dict) -> str:
     return " " + " to ".join(dict.fromkeys(texts)) if texts else ""
 
 
-def _human(doc: dict) -> str:
-    kinds = {"table": "table", "shared": "shared mesh", "changing": "changing mesh"}
-    kind = kinds.get(doc["type"], doc["type"])
-    head = f"{os.path.basename(doc['file'])}: "
-    if doc["kind"] == "model":
-        head += "model file" + (f" on a {kind}" if doc["type"] != "table" else "")
+def _label_words(entry: dict) -> str:
+    """How many rows have each category of a label, or some of many."""
+    counts = {c: n for c, n in (entry.get("counts") or {}).items() if n}
+    names = list(counts) if counts else entry["categories"]
+    if "unreadable" in entry:
+        names = ["(cannot be read; gamut validate says why)"]
+    if len(names) > 6:
+        # Many names (a family's members): how many, and a few of them.
+        spread = sorted(set(counts.values()))
+        each = "" if not spread else f", {_counted(spread[0], 'row')} each" \
+            if len(spread) == 1 else f", {spread[0]} to {spread[-1]} rows each"
+        what = f"{len(names)} names{each}: {', '.join(names[:3])}, ..."
+    elif counts:
+        what = ", ".join(f"{n} {c}" for c, n in counts.items())
     else:
-        head += f"{kind}, "
-        # Transient rows are saved steps; their runs are the run group's names.
-        group = next((p["run_group"] for p in doc["parameters"] if p.get("run_group")), None)
-        counts = next((l.get("counts") for l in doc["labels"] if l["name"] == group), None)
-        if counts:
-            runs = sum(1 for n in counts.values() if n)
-            head += f"{_counted(doc['row_count'], 'row')}, saved steps of {_counted(runs, 'run')}"
-        else:
-            head += _counted(doc["row_count"], "run")
-    lines = [head]
-    mesh = doc.get("mesh")
-    if mesh:
-        parts = []
-        if "nodes" in mesh:
-            parts.append(f"{mesh['nodes']} nodes")
-        if "cells" in mesh:
-            parts.append(f"{mesh['cells']} cells" if mesh["cells"] else "point cloud")
-        what = "a mesh" if mesh["kind"] == "changing" else "geometry"
-        parts.append({"fixed": "fixed", "run": f"{what} per run"}.get(
-            mesh["per"], f"{what} per {mesh['per'][6:]}" if mesh["per"] else ""))
-        lines.append("  mesh        " + ", ".join(p for p in parts if p))
-    if doc["parameters"]:
-        items = []
-        for p in doc["parameters"]:
-            items.append(f"{p['name']} [{p['units']}]{_range(p)}")
-        lines.append("  parameters  " + ", ".join(items))
-    if doc["arrays"]:
-        items = []
-        for a in doc["arrays"]:
-            items.append(f"{a['name']} [{a['units']}] ({_counted(a['length'], 'value')}){_range(a)}")
-        lines.append("  arrays      " + ", ".join(items))
-    held_out = doc["metadata"].get("generalisation_group")
-    for l in doc["labels"]:
-        counts = {c: n for c, n in (l.get("counts") or {}).items() if n}
-        names = list(counts) if counts else l["categories"]
-        if "unreadable" in l:
-            names = ["(cannot be read; gamut validate says why)"]
-        if len(names) > 6:
-            # Many names (a family's members): how many, and a few of them.
-            spread = sorted(set(counts.values()))
-            each = "" if not spread else f", {_counted(spread[0], 'run')} each" \
-                if len(spread) == 1 else f", {spread[0]} to {spread[-1]} runs each"
-            what = f"{len(names)} names{each}: {', '.join(names[:3])}, ..."
-        elif counts:
-            what = ", ".join(f"{n} {c}" for c, n in counts.items())
-        else:
-            what = ", ".join(names)
-        if counts and len(counts) < len(l["categories"]):    # in the file all the same
-            idle = [c for c in l["categories"] if c not in counts]
-            what += "; without runs: " + ", ".join(idle[:6]) + \
-                (f" and {len(idle) - 6} more" if len(idle) > 6 else "")
-        role = l["role"] + ("; generalisation group" if l["name"] == held_out else "")
-        lines.append(f"  labels      {l['name']} ({role}): {what}")
-    plain = [s for s in doc["scalars"] if not s.get("of")]
-    if plain:
-        lines.append("  results     " + ", ".join(f"{s['name']} [{s['units']}]{_single(s)}" for s in plain))
-    if mesh:
-        fields = [f"{f['name']} [{f['units']}]{_single(f)} at nodes" for f in mesh["node_fields"] if not f.get("of")]
-        fields += [f"{f['name']} [{f['units']}]{_single(f)} at cells" for f in mesh["cell_fields"] if not f.get("of")]
-        if fields:
-            lines.append("  fields      " + "; ".join(fields))
-        if mesh["mesh_labels"]:
-            lines.append("  zones       " + "; ".join(
-                m["name"] + (": " + ", ".join(m["categories"]) if m.get("categories") else "")
-                for m in mesh["mesh_labels"]))
-    rel = [s for s in doc["scalars"] + (mesh["node_fields"] + mesh["cell_fields"] if mesh else [])
-           if s.get("of")]
-    if rel:
-        words = []
-        for s in rel:
-            if s.get("statistic") == "std":
-                words.append(f"{s['name']} (std of {s['of']})")
-            elif s.get("statistic") == "quantile":
-                words.append(f"{s['name']} ({_digits(float(s['q']) * 100)}% quantile of {s['of']})")
-            else:
-                words.append(f"{s['name']} (d{s['of']}/d{s.get('with_respect_to')})")
-        lines.append("  also        " + ", ".join(words))
-    if doc["constants"]:
-        lines.append("  constants   " + ", ".join(f"{c['name']} = {_number(c)} {c['units']}"
-                                                  for c in doc["constants"]))
-    for m in doc["models"]:
-        about = f" ({m['repr']})" if m.get("repr") else ""
-        lines.append(f"  model       {m['id']}: {m.get('type')} reading {m.get('inputs')}{about}")
-    if doc["metadata"].get("trained_on"):
-        lines.append(f"  trained on  {doc['metadata']['trained_on']}")
+        what = ", ".join(names)
+    if counts and len(counts) < len(entry["categories"]):    # in the file all the same
+        idle = [c for c in entry["categories"] if c not in counts]
+        what += "; without rows: " + ", ".join(idle[:6]) + \
+            (f" and {len(idle) - 6} more" if len(idle) > 6 else "")
+    return f": {what}" if what else ""
+
+
+def _human(doc: dict, study: Any) -> str:
+    """`gamut info` of a gamut/1 file."""
+    details = {p["name"]: f"; values{_range(p)}" for p in doc["parameters"] + doc["arrays"] if _range(p) and doc["row_count"]}
+    details.update({l["name"]: _label_words(l) for l in doc["labels"]})
+    details.update({m["name"]: ": " + ", ".join(m["categories"]) for m in (doc.get("mesh") or {}).get("mesh_labels", [])
+                    if m.get("categories")})
+    for entry in doc["parameters"] + doc["arrays"] + doc["scalars"] + doc["constants"]:
+        entry["units"].strip()                    # a file that is damaged lacks them
+    lines = _described(study, details)
+    if doc["kind"] == "model":
+        lines[0] = lines[0].replace("Study", "Model", 1)
+        lines[1] = re.match(r"  rows +", lines[1])[0] + "none; evaluate computes the results for the inputs given"
+    # Transient rows are saved steps; their runs are the run group's names.
+    group = next((p["run_group"] for p in doc["parameters"] if p.get("run_group")), None)
+    counts = next((l.get("counts") for l in doc["labels"] if l["name"] == group), None)
+    if counts:
+        lines[1] += f"; saved steps of {_counted(sum(1 for n in counts.values() if n), 'run')}"
+    more = [("model", f"{m['id']}: {m.get('type')} reading {m.get('inputs')}" + (f" ({m['repr']})" if m.get("repr") else ""))
+            for m in doc["models"]]
+    metadata = doc["metadata"]
+    if metadata.get("generalisation_group"):
+        more.append(("held out", f"by {metadata['generalisation_group']}, its generalisation group"))
+    if metadata.get("trained_on"):
+        more.append(("trained on", metadata["trained_on"]))
     for what, held in (("notes", doc["notes"]), ("private", doc["private_records"])):
         if held:
-            lines.append(f"  {what:<10}  {', '.join(held)}")
+            more.append((what, ", ".join(held)))
     size = doc["file_bytes"]
     unit = "kB" if size < 1e6 else ("MB" if size < 1e9 else "GB")
     scale = 1e3 if unit == "kB" else (1e6 if unit == "MB" else 1e9)
-    lines.append(f"  file        {size / scale:.1f} {unit}")
-    return "\n".join(lines)
+    more.append(("file", f"{size / scale:.1f} {unit}"))
+    return _lines(lines, more)
 
 
 def _blocks(f: Any, read: Any, name: str, size: int = 1 << 20) -> Any:
@@ -651,7 +551,7 @@ def cmd_info(args: argparse.Namespace) -> int:
     [{name, support, dimension, categories}], "correspondences": [{name,
     from_support, to_support, pairs}], "operations"?: [{name, type, inputs,
     results, repr?}], "attribution"?: {model, query, operations}}. An object
-    with a display name has "display_name", one that is described "description". A null
+    with a long name has "long_name", one that is described "description". A null
     stands for something the file does not declare. `value` is a constant's.
     A model contract has "operations", a prediction "attribution". This is a
     summary. It omits notes and an operation's numbers, and gives counts or
@@ -666,14 +566,18 @@ def cmd_info(args: argparse.Namespace) -> int:
     if opener is not None:
         with opener(args.file) as opened:
             doc = _exchange_summary(args.file, opened)
-        _emit(args, doc, "" if args.json else _exchange_human(doc))
+            text = "" if args.json else _exchange_human(doc, opened)
+        _emit(args, doc, text)
         return 0
     try:
         doc = _summary(args.file)
-        text = "" if args.json else "\n".join([_human(doc)] + shown)
+        text = ""
+        if not args.json:
+            with open_file(args.file) as study:
+                text = "\n".join([_human(doc, study)] + shown)
     except GamutError:
         raise
-    except (KeyError, ValueError, TypeError, IndexError) as e:
+    except (KeyError, ValueError, TypeError, IndexError, AttributeError) as e:
         # A damaged file: an attribute info reads is absent or malformed. The file's fault.
         raise GamutError("", f"{args.file}: an attribute info reads is absent or malformed ({e!r}); "
                              "gamut validate says what the file breaks", args.file) from None
@@ -792,6 +696,14 @@ def _check_document(doc: dict, base: str, appending: bool) -> list[tuple[str, st
                 if isinstance(length, bool) or not isinstance(length, int) or length < 1:
                     problems.append((f"arrays.{name}.length", "is the number of values per run, "
                                                               "a whole number of at least 1"))
+    for group, kind in (("parameters", "parameter"), ("arrays", "array"), ("labels", "label"), ("scalars", "scalar"),
+                        ("fields", "field"), ("mesh_labels", "mesh label")):
+        for name, spec in (doc.get(group) or {}).items() if group not in wrong else ():
+            for word in spec if isinstance(spec, dict) else ():
+                if word not in _WORDS[kind]:
+                    meant = _MEANT.get((kind, word))
+                    problems.append((f"{group}.{name}.{word}", f"is no word of a {kind}; " + (
+                        f"its type is its \"{meant}\"" if meant else f"it has {', '.join(_WORDS[kind])}")))
     for name, spec in (doc.get("labels") or {}).items() if "labels" not in wrong else ():
         role = spec.get("role") if isinstance(spec, dict) else spec
         if isinstance(role, bool) or role in ("bool", "boolean"):
@@ -802,6 +714,8 @@ def _check_document(doc: dict, base: str, appending: bool) -> list[tuple[str, st
                 problems.append((f"constants.{name}", "is [number, units]"))
     mesh = doc.get("mesh") if "mesh" not in wrong else None
     if mesh:
+        words = ("kind", "per", "units", "axes", "precision", "file")
+        problems += [(f"mesh.{k}", f"is no word of the mesh; it has {', '.join(words)}") for k in mesh if k not in words]
         for k in ("kind", "per", "units", "file"):
             if mesh.get(k) is not None and not isinstance(mesh[k], str):
                 problems.append((f"mesh.{k}", f"is {_json_kind(mesh[k])}; it is text"))
@@ -908,7 +822,7 @@ def _document_kinds(doc: dict) -> _Kinds:
 
 
 def _file_kinds(f: Any) -> _Kinds:
-    kinds = {n: f.describe(n).get("dtype", "float64") for g in ("parameters", "scalars")
+    kinds = {n: f._attributes(n).get("dtype", "float64") for g in ("parameters", "scalars")
              for n in f.names(g)}
     for group, kind in (("labels", "label"), ("arrays", "array"), ("node_fields", "node"),
                         ("cell_fields", "cell")):
@@ -1067,7 +981,8 @@ def cmd_build(args: argparse.Namespace) -> int:
                        fields=doc.get("fields"), mesh_labels=doc.get("mesh_labels"),
                        constants={k: tuple(v) for k, v in (doc.get("constants") or {}).items()},
                        mesh=mesh.get("kind"), per=mesh.get("per"),
-                       coordinates={"units": mesh["units"], "axes": int(mesh.get("axes", 3))}
+                       coordinates={"units": mesh["units"], "axes": int(mesh.get("axes", 3)),
+                                    "precision": mesh.get("precision")}
                        if mesh else None,
                        title=doc.get("title"), license=doc.get("license"),
                        references=doc.get("references"), source=doc.get("source"),
@@ -1148,7 +1063,7 @@ def _differences(doc: dict, base: str, f: Any) -> list[tuple[str, str]]:
             if name not in names:
                 absent(f"{section}.{name}", what)
                 continue
-            spec, stored = spec if isinstance(spec, dict) else {plain: spec}, f.describe(name)
+            spec, stored = spec if isinstance(spec, dict) else {plain: spec}, f._attributes(name)
             for key in keys:
                 given, has = spec.get(key), stored.get(stored_as.get(key, key))
                 if given is None:
@@ -1161,7 +1076,7 @@ def _differences(doc: dict, base: str, f: Any) -> list[tuple[str, str]]:
         if name not in f.names("constants"):
             absent(f"constants.{name}", "constant")
             continue
-        stored = f.describe(name)
+        stored = f._attributes(name)
         if units != stored["units"]:
             differ(f"constants.{name}.units", units, stored["units"])
         has = f.get_constant(name)
@@ -1169,12 +1084,12 @@ def _differences(doc: dict, base: str, f: Any) -> list[tuple[str, str]]:
         if not (given == has or (given != given and has != has)):
             differ(f"constants.{name}", value, has)
     if doc.get("generalisation_group") is not None:
-        has = f.describe().get("generalisation_group")
+        has = f._attributes().get("generalisation_group")
         if doc["generalisation_group"] != has:
             differ("generalisation_group", doc["generalisation_group"], has)
     mesh = doc.get("mesh")
     if mesh:
-        file, at = f.describe(), f.describe("coordinates") if f._mesh_kind else {}
+        file, at = f._attributes(), f._attributes("coordinates") if f._mesh_kind else {}
         for key, has in (("kind", f._mesh_kind), ("per", file.get("per")), ("units", at.get("units")),
                          ("axes", int(at["axes"]) if "axes" in at else None)):
             if mesh.get(key) is not None and mesh[key] != has:
@@ -1182,7 +1097,7 @@ def _differences(doc: dict, base: str, f: Any) -> list[tuple[str, str]]:
     for name, spec in (doc.get("mesh_labels") or {}).items():
         entries = _lib.texts(spec.get("categories") or []) if isinstance(spec, dict) else None
         if entries and name in f.names("node_labels") + f.names("cell_labels"):
-            table = f.categories(name) if f.describe(name).get("category") else []
+            table = f.categories(name) if f._attributes(name).get("category") else []
             only = [x for x in entries if x not in table]
             if only:                                       # a mesh label's table does not grow
                 differ(f"mesh_labels.{name}.categories", ", ".join(map(str, only)), ", ".join(table))
@@ -1568,7 +1483,7 @@ def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, 
             label, eq, value = args.zone.partition("=")
             if not eq or not label or not value:
                 raise _Usage("", f"--zone takes LABEL=NAME, not {args.zone!r}")
-            d = f.describe(label)
+            d = f._attributes(label)
             if f.type == "changing":
                 # Each row of a changing mesh has its own mesh labels.
                 chosen_rows = _positions(f, rows)
@@ -1598,11 +1513,11 @@ def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, 
         labels = set(f.names("labels"))
         params = set(f.names("parameters"))
         arrays = set(f.names("arrays"))
-        zone_at = f.describe(args.zone.partition("=")[0]).get("location") if args.zone else None
+        zone_at = f._attributes(args.zone.partition("=")[0]).get("location") if args.zone else None
         on_mesh = {n for n in args.names if n not in fields | labels | params | arrays | {"row"} and
-                   f.describe(n).get("kind") in ("coordinates", "mesh_label")}
+                   f._attributes(n).get("kind") in ("coordinates", "mesh_label")}
         for name in args.names:
-            at = "node" if name == "coordinates" else f.describe(name).get("location") \
+            at = "node" if name == "coordinates" else f._attributes(name).get("location") \
                 if name in fields | on_mesh else None
             if zone_at and at and at != zone_at:
                 raise GamutError("", f"the zone {args.zone} marks {zone_at}s and {name} is at "
@@ -1624,11 +1539,11 @@ def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, 
                 data[name] = f.get_row_ids(rows)
             elif name in on_mesh:
                 data[name] = f._get(name, rows, sites, dtype=f._result_dtype(name))
-            elif f.describe(name).get("dtype") == "int64":           # a constant, kept exactly
+            elif f._attributes(name).get("dtype") == "int64":           # a constant, kept exactly
                 data[name] = np.asarray(f.get_constant(name))
             else:
                 data[name] = f.get_scalar(name, rows=rows)
-            units[name] = f.describe(name).get("units", "") if name != "row" else ""
+            units[name] = f._attributes(name).get("units", "") if name != "row" else ""
         ids = f.get_row_ids(rows)
     return data, units, ids, on_mesh
 
@@ -1912,6 +1827,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_marking_notice:
             set_marking_notice(False)
         return args.func(args)
+    except exchange.ExchangeError as e:      # a gamut/2 file its reader refuses
+        if _Parser.wants_json:
+            print(_problems_json([(e.rule, e.path, e.message)]))
+        else:
+            print(f"error: {_refusal(e)}", file=sys.stderr)
+        return 1
     except GamutError as e:
         if _Parser.wants_json:
             print(_problems_json([(e.rule, e.path, e.message)]))
@@ -1920,12 +1841,6 @@ def main(argv: list[str] | None = None) -> int:
         # E25 is a valid file this command cannot grow, and E27 rows it may not
         # add as they are: the command's, as a usage error is.
         return 2 if isinstance(e, _Usage) or e.rule in ("E25", "E27") else 1
-    except exchange.ExchangeError as e:      # a gamut/2 file its reader refuses
-        if _Parser.wants_json:
-            print(_problems_json([(e.rule, e.path, e.message)]))
-        else:
-            print(f"error: {_refusal(e)}", file=sys.stderr)
-        return 1
     except OSError as e:            # a file named that cannot be read or written: which, and why
         where = str(e.filename or "")
         message = f"{where}: {e.strerror}" if where else str(e)

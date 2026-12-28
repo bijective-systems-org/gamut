@@ -136,7 +136,7 @@ release that introduced it. `format` stays `"gamut/2"` in all of them.
 | Version | What it adds |
 |---|---|
 | 3.0 | The format of this document without the parts headed **3.1**. Its files are unmarked. |
-| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), display names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), supports whose positions are fields (2.9.2) and results files (6.4) |
+| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), long names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), supports whose positions are fields (2.9.2) and results files (6.4) |
 
 Every version includes everything of the versions before it. Its meaning
 never changes, and a bug-fix release never adds one.
@@ -236,13 +236,13 @@ for layout), and is not `row`. The other root names that section reserves,
 such as `mesh`, are legal here. A legal name never holds `/`, which joins
 lists of names in one attribute (section 3).
 
-### 2.1.1 Display names (3.1)
+### 2.1.1 Long names (3.1)
 
 A support, axis, quantity, constant, row or mesh label or correspondence
-can carry a display name for people, such as `L/D` or `Max. stress (von
+can carry a long name for people, such as `L/D` or `Max. stress (von
 Mises)`. It is UTF-8 text of 1 to 1024 bytes without control characters
 (U+0000 to U+001F and U+007F to U+009F). It need not be unique.
-Declarations and references always use names, never display names. A
+Declarations and references always use names, never long names. A
 reason plane and the other parts of an object carry none. An operation has
 its `repr` instead (section 7.4).
 
@@ -382,7 +382,7 @@ and 12 joined by hyphens, not all zero.
   as `YYYY-MM-DDThh:mm:ssZ`, a date of the Gregorian calendar and a time from
   00:00:00 to 23:59:59. It goes with `version_id`, and an unchanged copy
   keeps it.
-- `writer` names the library that wrote the file, with its version, in 1 to
+- `written_with` names the library that wrote the file, with its version, in 1 to
   1024 bytes, such as `Gamut 3.1.0`. A copy names the library that made the
   copy.
 - `ancestor_version_ids` stands in a revision whose base has a `version_id`:
@@ -441,7 +441,7 @@ identity and origin a file can have depends on its kind:
 | Attribute | Study | Results file | Model | Prediction |
 |---|---|---|---|---|
 | `version_id` | required | required | required | required |
-| `created`, `writer` | optional | optional | optional | optional |
+| `created`, `written_with` | optional | optional | optional | optional |
 | `file_id`, `revision` | optional | no | required | required |
 | `parent_revision` | optional | no | optional | no |
 | `ancestor_version_ids` with `ancestor_row_counts`, `added_version_ids` | with `parent_revision` | no | no | no |
@@ -1078,7 +1078,7 @@ that group in a model.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `/` | | `format` = `"gamut/2"`; in a model, `gamut_content` = `"model"` (section 7.1); optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`, `gamut_note_<key>`; in a prediction, the attribution of section 8.3; **3.1** the marker (section 1.2) and `version_id`, optional `created`, `writer`, `ancestor_version_ids` with `ancestor_row_counts`, `added_version_ids`, `computed_from_version_id`, `derived_from_version_ids` and `trained_on_version_ids` (section 2.4.1) |
+| `/` | | `format` = `"gamut/2"`; in a model, `gamut_content` = `"model"` (section 7.1); optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`, `gamut_note_<key>`; in a prediction, the attribution of section 8.3; **3.1** the marker (section 1.2) and `version_id`, optional `created`, `written_with`, `ancestor_version_ids` with `ancestor_row_counts`, `added_version_ids`, `computed_from_version_id`, `derived_from_version_ids` and `trained_on_version_ids` (section 2.4.1) |
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
 | `S` (fixed support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
@@ -1111,8 +1111,8 @@ and order of coordinates. They do not prescribe a coordinate frame.
 Node and cell quantities may also carry the paired text attributes
 `gamut_vector` and `gamut_component` of section 2.5.5.
 
-**3.1** The text attribute `gamut_name` holds a display name (section
-2.1.1), the text attribute `gamut_description` a description (2.1.2) and the
+**3.1** The text attribute `long_name` holds a long name (section
+2.1.1), where netCDF tools look for one, the text attribute `gamut_description` a description (2.1.2) and the
 int64 attribute `gamut_order` a place (2.1.3). They may stand on `S`, `A`, `L`,
 `Q` and `C` above and nowhere else.
 For a changing or moving support it stands on `S`.
@@ -1506,7 +1506,7 @@ old for it. V2 says that reading takes more than the reader's budget
 - X2, X3, X4, X5 and X9 also cover a position-field support without its
   position vector or directions, or whose position fields are not as section
   2.9.2 says.
-- X3 also covers a display name with control characters or too many bytes, a
+- X3 also covers a long name with control characters or too many bytes, a
   description that is empty or has too many bytes,
   and a table entry with control characters or that is not UTF-8. A display
   name that is not UTF-8 is X4, as for every text attribute.
@@ -1514,7 +1514,7 @@ old for it. V2 says that reading takes more than the reader's budget
   a malformed version id, one that is repeated in its list or stands in both
   `ancestor_version_ids` and `added_version_ids`, one that names the file itself, one without what
   section 2.4.1 requires beside it, another form of `created`, an empty or too
-  long `writer`, and an empty or too long marker text.
+  long `written_with`, and an empty or too long marker text.
 - X5 covers the storage of section 3.2 in place of that of section 3, the
   size of a decoded chunk included.
 - V2 takes the place of E26 and of X11 for everything section 5.1 does not
@@ -1663,7 +1663,7 @@ The table above does not limit a marked file, nor do the numbers of section
 | attributes of one object | 65535 |
 | decoded bytes of a stored chunk | 2²⁶ |
 | bytes of a table entry or of a description | 4096 |
-| bytes of a display name, of a method or of the marker's text | 1024 |
+| bytes of a long name, of a method or of the marker's text | 1024 |
 | names, units, labels in `gamut_labels`, identities, notes and descriptions | as in sections 2.1 to 2.5 |
 
 The number of labels in one `gamut_labels`, 256, and the length of each stay.
@@ -1717,7 +1717,7 @@ version ids of section 2.4.1.
   is `categorical` in the revision. What only one producer said does not hold for all rows.
   This library reports each such difference. When results are added
   (section 6.4) no row is, so both stay as in the base.
-- Display names and descriptions stay as in the base. The batch has the same or
+- Long names and descriptions stay as in the base. The batch has the same or
   none. Where it lacks a description that the base has, this library reports that the
   base's now covers the batch's rows.
 - Rows: the base's row IDs in their order, then the batch's in theirs.
@@ -1759,7 +1759,7 @@ version ids of section 2.4.1.
   be unmarked. The revision then has the longer dictionary, and is marked
   when the unmarked rules do not allow it. Codes of the base keep their
   meaning. This holds for group labels too.
-- **3.1** Display names and descriptions are the base's. A batch gives none for
+- **3.1** Long names and descriptions are the base's. A batch gives none for
   an object, or the same one. So is the producer's order. Both studies must declare the same group references,
   including absence.
 - Mesh labels must match in name, association, support, code width and
@@ -1805,7 +1805,7 @@ Each input is first a valid study (section 2), and so is the result.
 | Rule | Refused |
 |---|---|
 | R1 | `r` not greater than the base's revision; a base with `computed_from_version_id` (section 6.4) |
-| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, keyed notes or description, or with a display name or description other than the base's, which the revision would drop; a batch with `computed_from_version_id` (section 6.4) |
+| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, keyed notes or description, or with a long name or description other than the base's, which the revision would drop; a batch with `computed_from_version_id` (section 6.4) |
 | R3 | conflicting label declarations, except row label categories that one of the two has after all those of the other, mesh codes at the same ID or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, disagreement on cell presence; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type, units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
@@ -1928,7 +1928,7 @@ new quantities as for present ones. Values move together with their reasons.
   labels that the base lacks. The position fields of a new support are results,
   so they can lack rows as any new quantity can. A changing or moving support that the base lacks needs every
   row.
-- Display names and descriptions (sections 2.1.1 and 2.1.2) for objects that have none.
+- Long names and descriptions (sections 2.1.1 and 2.1.2) for objects that have none.
 
 **Rows that are complete in part.** Half of a field from one run and the
 rest from another are not a result, and nothing in the revision would show it.
@@ -2288,7 +2288,7 @@ constants, results and the supports and axes they use. All quantities
 follow the contract. There are no missing values or reason planes.
 The prediction has no parent revision. In an unmarked file it has no note, keyed notes,
 `title`, `source`, `license` or `references` either. **3.1** In a marked one the application
-can give them, for example its own name and version in `source`. Its objects have the display names, descriptions and
+can give them, for example its own name and version in `source`. Its objects have the long names, descriptions and
 places of the contract. A reader can inspect it and write an unchanged copy. A builder
 cannot edit it or use it as either side of a revision.
 

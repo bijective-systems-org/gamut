@@ -174,3 +174,5 @@ extern "C" {
 
 // The gamut/2 exchange of exchange.h, in the same core.
 pub mod exchange;
+// The calls that studies of both formats share, of study.h.
+pub mod study;

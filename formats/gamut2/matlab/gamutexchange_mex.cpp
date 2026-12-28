@@ -543,8 +543,8 @@ gx::Options options_in(const mxArray* a) {
       out.memory = whole(v, name);
     } else if (name == "strict") {
       out.strict = yes();
-    } else if (name == "model_values") {
-      out.model_values = yes();
+    } else if (name == "use_model_constants") {
+      out.use_model_constants = yes();
     } else {
       usage("\"" + name + "\" is not an option of this call");
     }
@@ -882,9 +882,9 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
   } else if (cmd == "set_description") {
     // s, name, description ([] removes it)
     builder(arg(1)).set_description(text(arg(2), "the name"), text_or_none(arg(3), "the description"));
-  } else if (cmd == "set_display_name") {
-    // s, name, display name ([] removes it)
-    builder(arg(1)).set_display_name(text(arg(2), "the name"), text_or_none(arg(3), "the display name"));
+  } else if (cmd == "set_long_name") {
+    // s, name, long name ([] removes it)
+    builder(arg(1)).set_long_name(text(arg(2), "the name"), text_or_none(arg(3), "the long name"));
   } else if (cmd == "validate") {
     builder(arg(1)).validate();
   } else if (cmd == "begin_quantity") {
@@ -1262,12 +1262,12 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     plhs[0] = mxCreateDoubleScalar(static_cast<double>(appended));
     if (nlhs > 1) plhs[1] = mxCreateString(notice.c_str());
   } else if (cmd == "add_results") {
-    // base, results, revision, path, belong, missing (a reason code, 0 for
+    // base, results, revision, path, assumeSameStudy, missing (a reason code, 0 for
     // none), rows whose status changes, their categories, options
     const gx::StudyView base = study_view(arg(1)), results = study_view(arg(2));
     const int64_t revision = whole(arg(3), "the revision");
     const std::string path = text(arg(4), "the path");
-    if (arg(5) == nullptr || !mxIsLogicalScalar(arg(5))) usage("belong is true or false");
+    if (arg(5) == nullptr || !mxIsLogicalScalar(arg(5))) usage("assumeSameStudy is true or false");
     const int64_t missing = whole(arg(6), "missing");
     const std::vector<int64_t> rows = ids(arg(7), "the rows whose status changes");
     const std::vector<std::string> categories = texts(arg(8), "the statuses");
@@ -1323,8 +1323,8 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     if (nlhs > 1) plhs[1] = mxCreateLogicalScalar(v.has_value());
   } else if (cmd == "description") {
     plhs[0] = text_out(study_view(arg(1)).description(text(arg(2), "the name")));
-  } else if (cmd == "display_name") {
-    plhs[0] = text_out(study_view(arg(1)).display_name(text(arg(2), "the name")));
+  } else if (cmd == "long_name") {
+    plhs[0] = text_out(study_view(arg(1)).long_name(text(arg(2), "the name")));
   } else if (cmd == "checked") {
     plhs[0] = mxCreateLogicalScalar(study_view(arg(1)).checked());
   } else if (cmd == "geometry") {

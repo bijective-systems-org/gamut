@@ -57,7 +57,7 @@ def extract(src: str, dst: str, rows: Any) -> None:
     refuses a file whose private records it cannot copy whole."""
     sel = Selection(rows, "rows")
     if isinstance(rows, slice):
-        from ._study import open as _open
+        from ._study import open_one as _open
         with _open(os.fspath(src)) as f:
             sel.resolve(f.row_count)
     call("gamut_extract", file_path(src), file_path(dst), sel.pointer())

@@ -324,7 +324,7 @@ int gamut_exchange_prepare_request_with(const gamut_exchange_contract* c,
     const std::vector<int64_t> ids = rows_in(q, rows, n_rows, "P3");
     ex::Request::Differing how;
     if (options != nullptr) {
-      how.model_values = options->model_values;
+      how.use_model_constants = options->use_model_constants;
       how.strict = options->strict;
     }
     const std::string id = text_in(result_id, kMaxInputBytes, "the result_id");

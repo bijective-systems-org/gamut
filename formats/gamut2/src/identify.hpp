@@ -22,6 +22,12 @@ enum class ReaderKind { LegacyData, LegacyModel, Study, Contract };
 ReaderKind identify(const std::string& path);
 ReaderKind identify(const std::string& path, const ReadOptions& options);
 
+// Whether the root of the file says that it is gamut/2; false for one that cannot
+// be read. No marking notice.
+bool declares_exchange(const std::string& path);
+// Reads such a file whole and checks every value: the first rule it breaks, if any.
+std::optional<Error> first_error(const std::string& path);
+
 }  // namespace exchange
 }  // namespace gamut_core
 

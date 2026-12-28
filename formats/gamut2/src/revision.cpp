@@ -70,7 +70,7 @@ void check_annotation(const Study& base, const Study& batch) {
        "computed_from_version_id");
 }
 
-// The revision has the base's display names and descriptions.
+// The revision has the base's long names and descriptions.
 void check_displays(const Study& base, const Study& batch, std::vector<std::string>* told) {
   std::string silent;
   const auto look = [&](const auto& mine, const auto& theirs, auto path_of) {
@@ -82,7 +82,7 @@ void check_displays(const Study& base, const Study& batch, std::vector<std::stri
                                "revision would drop",
              path_of(x.name));
       };
-      kept(x.shown.name, base_has.name, "display name");
+      kept(x.shown.name, base_has.name, "long name");
       kept(x.shown.description, base_has.description, "description");
       if (x.shown.description.empty() && !base_has.description.empty()) {
         silent += (silent.empty() ? "" : ", ") + path_of(x.name);

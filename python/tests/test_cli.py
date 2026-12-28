@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import errno
 import json
+import re
 import os
 import signal
 import subprocess
@@ -64,7 +65,8 @@ def test_build_info_validate_get(tmp_path, capsys):
     assert [p["name"] for p in info["parameters"]] == ["alpha", "mach"]
     assert info["labels"][0]["counts"] == {"converged": 3, "failed": 1}
     code, text, err = run(capsys, "info", target)
-    assert "shared mesh, 4 runs" in text and "p [Pa] at nodes" in text
+    assert re.search(r"  rows +4, IDs 0, 1, 2, 3\n", text) and re.search(r" p +Pa +at the nodes of the mesh", text)
+    assert re.search(r"  meshes +mesh +m +.*, 6 points, 2 cells\n", text) and re.search(r"status +one per row, status: 3 converged, 1 failed\n", text)
     assert "---- portion marking ----\nExample marking\n---- end of portion marking ----" in text
     assert err == ""                       # shown in the output, not again on stderr
 
@@ -526,9 +528,10 @@ def test_info_names_a_point_cloud_and_marks_the_generalisation_group(tmp_path, c
         s.add_runs({"shape": ["a", "b"], "split": ["train", "test"]}, fields={"p": np.zeros((2, 1500))})
     code, out, _ = run(capsys, "info", p)
     assert code == 0
-    assert "  mesh        1500 nodes, point cloud, fixed" in out
-    assert "  labels      shape (group; generalisation group): 1 a, 1 b" in out
-    assert "  labels      split (split): 1 train, 1 test" in out
+    assert re.search(r"  meshes +mesh +m +the same in every row, 1500 points\n", out)
+    assert re.search(r"  labels +shape +one per row, group: 1 a, 1 b\n", out)
+    assert "  held out  by shape, its generalisation group\n" in out
+    assert re.search(r"\n +split +one per row, split: 1 train, 1 test\n", out)
     assert out.rstrip().endswith(" kB")          # thousands of bytes: kB, not KB
 
 
@@ -550,7 +553,7 @@ def test_arrays_are_built_appended_described_and_read(tmp_path, capsys):
     assert run(capsys, "build", str(tmp_path / "doc.json"), "-o", out_file)[0] == 0
     assert run(capsys, "append", out_file, str(tmp_path / "doc.json"))[0] == 0
     code, out, _ = run(capsys, "info", out_file)
-    assert code == 0 and "  arrays      wall [K] (3 values) 300 to 320" in out
+    assert code == 0 and re.search(r" wall +K +3 per row, condition.*; values 300 to 320\n", out)
     code, out, _ = run(capsys, "info", out_file, "--json")
     entry = json.loads(out)["arrays"][0]
     assert (entry["name"], entry["role"], entry["length"], entry["range"]) == ("wall", "condition", 3, [300, 320])
@@ -577,7 +580,7 @@ def test_info_shows_a_files_text_as_the_core_shows_a_marking(tmp_path, capsys):
         s.add_runs({"mach": [0.3], "case": [HOSTILE], "cl": [0.1]})
     code, out, _ = run(capsys, "info", str(path))
     assert code == 0
-    assert "case (categorical): 1 a\ufffd[2Jb\ufffdc\ufffdd\ne\ufffdf" in out
+    assert re.search("case +one per row, categorical: 1 a\ufffd\\[2Jb\ufffdc\ufffdd\ne\ufffdf", out)
     assert not any(c in out for c in RAW)
 
 
@@ -1143,10 +1146,11 @@ def test_info_gives_ranges_with_the_digits_they_have(tmp_path, capsys):
                     "t": [1735084801.25, 1735084900], "a": [0.1 + 0.2, 1e-7], "w": [[2**53 + 1, 0], [1, 2]],
                     "y": [1.0, 2.0], "y_hi": [1.0, 2.0]})
     _, out, _ = run(capsys, "info", p)
-    for shown in ("seed [1] 20260101 to 20260131", "id [1] 9007199254740993 to 9007199254740995", "p [Pa] 101325.6,",
-                  "t [s] 1735084801.25 to 1735084900", "a [1] 1e-07 to 0.3,", "w [1] (2 values) 0 to 9007199254740993",
-                  "99.999999% quantile"):
-        assert shown in out
+    for name, shown in (("seed", "20260101 to 20260131"), ("id", "9007199254740993 to 9007199254740995"),
+                        ("p", "101325.6"), ("t", "1735084801.25 to 1735084900"), ("a", "1e-07 to 0.3"),
+                        ("w", "0 to 9007199254740993")):
+        assert re.search(rf" {name} .*; values {re.escape(shown)}\n", out), (name, out)
+    assert "quantile 0.99999999 of y" in out
     doc = json.loads(run(capsys, "info", p, "--json")[1])
     ranges = {x["name"]: x["range"] for x in doc["parameters"] + doc["arrays"]}
     assert ranges["id"] == [2**53 + 1, 2**53 + 3] and ranges["w"] == [0, 2**53 + 1]
@@ -1157,7 +1161,8 @@ def test_info_gives_ranges_with_the_digits_they_have(tmp_path, capsys):
                             scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
         f.add_model("m", Stored("t.data", {"k": 1}), ["x", "n"])
     _, out, _ = run(capsys, "info", m)
-    assert "x [K] 299.99999 to 300.0000001" in out and "n [1] 2 to 20260131" in out
+    assert re.search(r"x +K +one per row, design from 299.99999 to 300.0000001\n", out)
+    assert re.search(r"n +1 +one per row, design from 2 to 20260131, int64\n", out)
 
 
 def test_names_may_stand_on_both_sides_of_an_option(tmp_path, capsys):
@@ -1282,7 +1287,7 @@ def test_a_report_goes_to_any_object_that_can_be_written_to(tmp_path, monkeypatc
             raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(sys, "stdout", Writes())
-    assert cli.main(["info", p]) == 0 and "table, 1 run" in sys.stdout.text
+    assert cli.main(["info", p]) == 0 and "  rows      1, ID 0\n" in sys.stdout.text
     monkeypatch.setattr(sys, "stdout", Refuses())
     with pytest.raises(SystemExit):
         cli.main(["info", p])
@@ -1315,8 +1320,8 @@ def test_info_names_what_a_smaller_file_still_holds(tmp_path, capsys):
         s.add_runs({"a": [1.0, 2.0], "y": np.array([1.0, 2.0], "f4"), "customer": ["Alpha", "Beta Ltd"]})
     assert run(capsys, "get", p, "--where", "customer == Alpha", "-o", part)[0] == 0
     out = run(capsys, "info", part)[1]
-    assert "customer (categorical): 1 Alpha; without runs: Beta Ltd\n" in out
-    assert "notes       contact" in out and "private     deck" in out and "y [1] float32" in out
+    assert re.search(r"customer +one per row, categorical: 1 Alpha; without rows: Beta Ltd\n", out)
+    assert "  notes     contact\n" in out and "  private   deck\n" in out and re.search(r"y +1 +one per row, float32\n", out)
     doc = json.loads(run(capsys, "info", part, "--json")[1])
     assert doc["notes"] == {"contact": "Beta Ltd"} and doc["private_records"] == ["deck"]
 
@@ -1326,7 +1331,8 @@ def test_info_cuts_a_long_list_of_names_without_runs(tmp_path, capsys):
     with gamut.create(p, writer="t", parameters={"a": "1"},
                       labels={"c": {"role": "categorical", "categories": [f"n{i}" for i in range(9)]}}) as s:
         s.add_run({"a": 1.0, "c": "n0"})
-    assert "c (categorical): 1 n0; without runs: n1, n2, n3, n4, n5, n6 and 2 more\n" in run(capsys, "info", p)[1]
+    assert re.search(r"c +one per row, categorical: 1 n0; without rows: n1, n2, n3, n4, n5, n6 and 2 more\n",
+                     run(capsys, "info", p)[1])
 
 
 @pytest.mark.parametrize("out", ["o.csv", "o.gamut"])

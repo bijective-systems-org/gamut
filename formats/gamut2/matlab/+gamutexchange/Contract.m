@@ -76,7 +76,7 @@ classdef Contract < handle
             %   after this contract and the query are released. A query that
             %   states another value of a constant than the contract, or
             %   another support or axis of a result, is refused, unless
-            %   'model_values', true asks for the contract's. The remarks of the
+            %   'use_model_constants', true asks for the contract's. The remarks of the
             %   request say what else to look at, such as inputs outside the
             %   contract's bounds. They are also shown as a warning, and
             %   'strict', true refuses them instead.

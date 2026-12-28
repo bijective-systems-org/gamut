@@ -695,16 +695,6 @@ int gamut_exchange_identify(const char* path, int* reader, gamut_error* err) {
   }
 }
 
-int gamut_exchange_set_for_reader(const char* version, gamut_error* err) {
-  try {
-    clear(err);
-    ex::set_writing_version(version_in(version));
-    return 0;
-  } catch (...) {
-    return fail(err);
-  }
-}
-
 int gamut_exchange_options_new(gamut_exchange_options** out, gamut_error* err) {
   try {
     clear(err);
@@ -838,9 +828,9 @@ int shown_out(const gamut_exchange* s, const char* name, char* value, size_t siz
 
 }  // namespace
 
-int gamut_exchange_set_display_name(gamut_exchange* s, const char* name, const char* display,
+int gamut_exchange_set_long_name(gamut_exchange* s, const char* name, const char* long_name,
                                     gamut_error* err) {
-  return set_shown(s, name, display, &ex::Shown::name, "display name", err);
+  return set_shown(s, name, long_name, &ex::Shown::name, "long name", err);
 }
 
 int gamut_exchange_set_description(gamut_exchange* s, const char* name, const char* description,
@@ -854,11 +844,11 @@ int gamut_exchange_description(const gamut_exchange* s, const char* name, char* 
                    "the description", err);
 }
 
-int gamut_exchange_display_name(const gamut_exchange* s, const char* name, char* display,
-                                size_t display_size, size_t* length, int* present,
+int gamut_exchange_long_name(const gamut_exchange* s, const char* name, char* long_name,
+                                size_t long_name_size, size_t* length, int* present,
                                 gamut_error* err) {
-  return shown_out(s, name, display, display_size, length, present, &ex::Shown::name,
-                   "the display name", err);
+  return shown_out(s, name, long_name, long_name_size, length, present, &ex::Shown::name,
+                   "the long name", err);
 }
 
 int gamut_exchange_set_notes(gamut_exchange* s, const gamut_exchange_note* notes,
@@ -1540,19 +1530,7 @@ int gamut_exchange_quantity_is_result(const gamut_exchange* s, int64_t index, in
   try {
     clear(err);
     const ex::Quantity& q = quantity_at(s, index);
-    bool is = q.result;
-    const ex::Study& study = study_of(s);
-    if (study.attribution) {
-      for (const auto& op : study.attribution->operations) is = is || op.second.outputs.count(q.name);
-    }
-    if (s->of_contract != nullptr) {
-      const gamut_exchange_contract_spec& c = *s->of_contract;
-      for (int64_t k = 0; k < c.n_operations; ++k) {
-        const gamut_exchange_operation& op = c.operations[k];
-        for (int64_t j = 0; j < op.n_outputs; ++j) is = is || q.name == op.results[j];
-      }
-    }
-    put(result, is ? 1 : 0);
+    put(result, stated_result(s, q) ? 1 : 0);
     return 0;
   } catch (...) {
     return fail(err);
@@ -2068,7 +2046,7 @@ int gamut_exchange_create_revision_with(const gamut_exchange* base, const gamut_
 }
 
 int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange* results,
-                               int64_t revision, const char* path, int belong,
+                               int64_t revision, const char* path, int assume_same_study,
                                int missing_reason, const int64_t* status_rows,
                                const char* const* status_categories, int64_t n_status,
                                const gamut_exchange_options* options, int64_t* added,
@@ -2080,7 +2058,7 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
     const std::string target = text_in(path, kMaxPathBytes, "the path");
     need(!target.empty(), "the path is empty");
     ex::ResultsOptions how;
-    how.belong = belong != 0;
+    how.belong = assume_same_study != 0;
     need(missing_reason >= 0 && missing_reason <= GAMUT_EXCHANGE_UNSPECIFIED,
          "missing_reason " + std::to_string(missing_reason) +
              " is not 0 or a reason code GAMUT_EXCHANGE_NOT_OBSERVED to _UNSPECIFIED");

@@ -1,0 +1,101 @@
+// What reading and writing a study of either format share (gamut/study.h).
+// Internal.
+#ifndef GAMUT_CORE_STUDY_COMMON_HPP
+#define GAMUT_CORE_STUDY_COMMON_HPP
+
+#include <cctype>
+#include <cstdint>
+#include <initializer_list>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "capi_common.hpp"
+#include "gamut/study.h"
+#include "types.hpp"
+
+namespace gamut_core {
+namespace internal {
+
+// What a call of one format says, in the words of these calls: "quantity/p" is
+// p, and a support and its sites are a mesh and its points.
+inline std::string plain(std::string s) {
+  static const std::pair<const char*, const char*> words[] = {
+      {"quantity/", ""}, {"support/", ""}, {"node_fields/", ""}, {"cell_fields/", ""}, {"axis/", ""},
+      {"site IDs", "point IDs"}, {"site ID", "point ID"}, {"supports", "meshes"}, {"support", "mesh"},
+      {"sites", "points"}, {"instance ID", "shape ID"}, {"instances", "shapes"}};
+  for (const auto& [from, to] : words) {
+    const std::size_t n = std::string(from).size();
+    for (std::size_t at = s.find(from); at != std::string::npos; at = s.find(from, at)) {
+      // Whole words, so that no name of the study is changed.
+      const auto letter = [&](std::size_t i) {
+        return i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '_' || s[i] == '"');
+      };
+      const bool path = from[n - 1] == '/';
+      if ((at > 0 && letter(at - 1) && !(path && s[at - 1] == '"')) || (!path && letter(at + n))) {
+        at += n;
+        continue;
+      }
+      s.replace(at, n, to);
+      at += std::string(to).size();
+    }
+  }
+  return s;
+}
+
+// Calls a function of the C interface: call([&](gamut_error* e) { return
+// gamut_names(f, "labels", &out, e); }). What it refuses is thrown.
+template <class F>
+void call(F f) {
+  gamut_error e;
+  if (f(&e) != 0) throw Error(e.rule, plain(e.message), e.path);
+}
+
+inline void require(bool ok, const std::string& message, const std::string& path = {}) {
+  if (!ok) throw Error("", message, path);
+}
+
+inline std::string given(const char* s) { return s == nullptr ? std::string() : std::string(s); }
+
+// "a, b and c", or with another last word.
+inline std::string listed(const std::vector<std::string>& items, const char* last = "and") {
+  std::string out;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    if (i > 0) out += i + 1 == items.size() ? std::string(" ") + last + " " : ", ";
+    out += items[i];
+  }
+  return out;
+}
+
+// The place that a caller names: "node", "cell", or "point", which is "node".
+inline std::string place_in(const std::string& where) {
+  if (where == "node" || where == "point") return "node";
+  require(where == "cell", "values are at \"node\" or \"cell\", not \"" + where + "\"");
+  return where;
+}
+
+inline void count_from(std::int64_t& first, int asked) {
+  require(asked == 0 || asked == 1, "positions are counted from 0 or 1, not " + std::to_string(asked));
+  first = asked;
+}
+
+// Runs one call of the interface, under the library's lock.
+template <class F>
+int guarded(gamut_error* err, F f) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    f();
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+// The one mesh of a gamut/1 study, which its file gives no name.
+const char kOneMesh[] = "mesh";
+
+}  // namespace internal
+}  // namespace gamut_core
+
+#endif  // GAMUT_CORE_STUDY_COMMON_HPP

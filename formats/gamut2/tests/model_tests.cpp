@@ -737,7 +737,7 @@ void test_widths() {
   CHECK(ids[1] == 5 && points[5] == 6);
 
   // The query states another support of the result than the model, which is
-  // not passed over (the option model_values does). Turned around, the same
+  // not passed over (the option use_model_constants does). Turned around, the same
   // change to z is a disagreement in the input; so is another width of left.
   CHECK(prepare(c.get(), make(one, 7, 1).get(), {row}).outcome == "P2");
   ContractArgs reverse;

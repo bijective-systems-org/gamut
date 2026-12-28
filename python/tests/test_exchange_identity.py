@@ -7,6 +7,7 @@ import re
 import numpy as np
 import pytest
 
+import gamut
 from gamut import exchange
 from gamut.exchange import ExchangeError
 
@@ -33,7 +34,7 @@ def saved(study, path, **options):
 
 
 def refused(f, *a, **k):
-    with pytest.raises(ExchangeError) as e:
+    with pytest.raises(gamut.GamutError) as e:
         f(*a, **k)
     return e.value.rule
 
@@ -71,11 +72,11 @@ def test_an_unnamed_study_can_be_continued(tmp_path):
 def test_when_and_by_what(tmp_path):
     a = saved(small(), tmp_path / "a.gamut")
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", a.text("created"))
-    assert re.fullmatch(r"Gamut \d+\.\d+\.\d+", a.text("writer"))
+    assert re.fullmatch(r"Gamut \d+\.\d+\.\d+", a.text("written_with"))
     old = saved(small(), tmp_path / "old.gamut", for_reader="3.0")
-    assert old.text("created") is None and old.text("writer") is None
+    assert old.text("created") is None and old.text("written_with") is None
     s = small()
-    for key in ("created", "writer", "version_id"):
+    for key in ("created", "written_with", "version_id"):
         with pytest.raises(ExchangeError):
             s.set_text(key, "x")
 
@@ -206,14 +207,14 @@ def begun(path, rows=1):
     s.set_rows(np.arange(rows, dtype=I64))
     s.add_index_axis("k", BIG)
     parts = (np.full(BIG, float(r)) for r in range(rows))
-    s.add_quantity_in_parts("a", "1", np.float64, parts, ("k",))
+    s.add_quantity("a", "1", parts, axes=("k",))
     return s
 
 
 def test_a_builder_goes_on_after_its_file(tmp_path):
     s = begun(tmp_path / "a.gamut", 3)
     s.create(tmp_path / "a.gamut")
-    s.add_quantity_in_parts("b", "1", np.float64, (np.full(BIG, 7.0 + r) for r in range(3)), ("k",))
+    s.add_quantity("b", "1", (np.full(BIG, 7.0 + r) for r in range(3)), axes=("k",))
     s.create(tmp_path / "b.gamut")
     b = exchange.open_study(tmp_path / "b.gamut")
     b.validate()
@@ -294,15 +295,15 @@ def test_results_change_no_declaration(tmp_path):
         return r
     assert refused(base.add_results, results(area=2.0), 2, tmp_path / "no.gamut") == "R5"
     r = results()
-    r.set_display_name("status", "State of the run")
+    r.set_long_name("status", "State of the run")
     base.add_results(r, 2, tmp_path / "s2.gamut")
     two = exchange.open_study(tmp_path / "s2.gamut")
-    assert two.display_name("status") == "State of the run"
+    assert two.long_name("status") == "State of the run"
     r = exchange.new_study()
     r.set_text("computed_from_version_id", two.text("version_id"))
     r.set_rows(np.array([1, 2], I64))
     r.add_row_label("status", "status", ["ok"], np.zeros(2, np.int32))
-    r.set_display_name("status", "Other")
+    r.set_long_name("status", "Other")
     r.add_quantity("cm", "1", np.array([0.1, 0.2]))
     assert refused(two.add_results, r, 3, tmp_path / "s3.gamut") == "R3"
 
@@ -402,19 +403,19 @@ def test_after_a_full_disk(tmp_path):
     s = exchange.new_study(tmp_path / "a.gamut", compression=0)
     s.set_rows(np.arange(1))
     s.add_index_axis("k", BIG)
-    s.add_quantity_in_parts("a", "1", np.float64, [np.zeros(BIG)], ("k",))
+    s.add_quantity("a", "1", [np.zeros(BIG)], axes=("k",))
     rng = np.random.default_rng(1)
     parts = [rng.random(BIG) for _ in range(1)]
     held = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     limits = resource.getrlimit(resource.RLIMIT_FSIZE)
     try:
         resource.setrlimit(resource.RLIMIT_FSIZE, (8 * BIG + 200_000, limits[1]))
-        with pytest.raises(ExchangeError):
-            s.add_quantity_in_parts("b", "1", np.float64, iter(parts), ("k",))
+        with pytest.raises(gamut.GamutError):
+            s.add_quantity("b", "1", iter(parts), axes=("k",))
     finally:
         resource.setrlimit(resource.RLIMIT_FSIZE, limits)
         signal.signal(signal.SIGXFSZ, held)
-    s.add_quantity_in_parts("b", "1", np.float64, iter(parts), ("k",))
+    s.add_quantity("b", "1", iter(parts), axes=("k",))
     s.create(tmp_path / "a.gamut")
     assert (tmp_path / "a.gamut").stat().st_size > 16 * BIG   # compression=0 still
     a = exchange.open_study(tmp_path / "a.gamut")
@@ -434,17 +435,13 @@ def test_a_part_keeps_its_shape(tmp_path):
         s.set_rows(np.arange(2))
         s.add_support("wall", "m", np.arange(4), np.arange(12.0).reshape(4, 3))
         s.add_label_axis("component", ["x", "y", "z"])
-        s.add_quantity_in_parts("u", "m/s", np.float64, parts, ("component",), "wall")
+        s.add_quantity("u", "m/s", parts, axes=("component",), mesh="wall")
         return s.block("u", s.rows())[0]
-    for parts in (list(truth), [truth], [truth[:1], truth[1]], [truth.ravel()[:5], truth.ravel()[5:]]):
+    for parts in (list(truth), [truth], [truth[:1], truth[1]]):
         np.testing.assert_array_equal(given(parts), truth)
     for wrong in (truth[0].T.copy(), truth.transpose(1, 0, 2).copy(), truth[0][None, None]):
-        with pytest.raises(ValueError, match="nothing is reshaped"):
+        with pytest.raises(gamut.GamutError, match="needs an array of 4 x 3 for one row"):
             given([wrong])
-    flat = truth.ravel()
-    np.testing.assert_array_equal(given([flat[:5], flat[5:12], truth[1]]), truth)
-    with pytest.raises(ValueError, match="part of a row"):
-        given([flat[:5], truth[1], flat[17:]])
 
 
 def test_threads_with_a_builder_that_goes_on(tmp_path):
@@ -465,7 +462,7 @@ def test_threads_with_a_builder_that_goes_on(tmp_path):
     thread.start()
     try:
         for k in range(12):
-            s.add_quantity_in_parts(f"q{k}", "1", np.float64, [np.full(BIG, float(k))], ("k",))
+            s.add_quantity(f"q{k}", "1", [np.full(BIG, float(k))], axes=("k",))
     finally:
         stop.set()
         thread.join()
@@ -504,7 +501,7 @@ def test_one_place_by_two_names(tmp_path, monkeypatch):
     s = exchange.new_study("a.gamut", compression=0)
     s.set_rows(np.arange(1))
     s.add_index_axis("k", BIG)
-    s.add_quantity_in_parts("a", "1", np.float64, [np.zeros(BIG)], ("k",))
+    s.add_quantity("a", "1", [np.zeros(BIG)], axes=("k",))
     s.create("./a.gamut")
     assert [p.name for p in tmp_path.iterdir()] == ["a.gamut"]
     assert (tmp_path / "a.gamut").stat().st_size > 8 * BIG
@@ -541,7 +538,7 @@ def test_blocks_of_many_batches(tmp_path):
             values, codes = base + r * wide, np.zeros(wide, np.uint8)
             values[r::1000], codes[r::1000] = np.nan, exchange.FAILED
             return values, codes
-        s.add_quantity_in_parts("p", "Pa", np.float64, (part(r) for r in range(rows)), ("k",))
+        s.add_quantity("p", "Pa", (part(r) for r in range(rows)), axes=("k",))
         s.create(tmp_path / f"{rows}.gamut")
         s.release()
         s = exchange.open_study(tmp_path / f"{rows}.gamut")
@@ -564,7 +561,7 @@ def test_a_large_row_of_several_axes(tmp_path):
 
     def row(r):
         return np.arange(15_000_000, dtype=np.float64).reshape(shape[1:]) + 1e8 * r
-    s.add_quantity_in_parts("p", "Pa", np.float64, (row(r) for r in range(2)), tuple("abc"))
+    s.add_quantity("p", "Pa", (row(r) for r in range(2)), axes=tuple("abc"))
     s.create(tmp_path / "s.gamut")
     s.release()
     s = exchange.open_study(tmp_path / "s.gamut")

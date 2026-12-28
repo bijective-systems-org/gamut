@@ -74,7 +74,7 @@ def study(seed=0, rows=7):
     s.set_relation("temp_std", "temp", statistic="std")
     s.add_cell_quantity("flux", "W", rng.random((rows, 2)), "wall")
     s.add_cell_quantity("source", "W", rng.random((cells, 2)), "mesh", ["component"])
-    s.set_display_name("spectrum", "Δp / q∞")
+    s.set_long_name("spectrum", "Δp / q∞")
     return s, row_ids
 
 
@@ -120,7 +120,7 @@ def everything(s):
     yield tuple(s.changing_cells("mesh"))
     yield tuple(s.correspondence("on_wall"))
     yield s.constant("area")
-    yield s.display_name("spectrum")
+    yield s.long_name("spectrum")
 
 
 @pytest.fixture(params=["3.1", "3.0"])

@@ -170,7 +170,7 @@ only compares them, when a model is asked and when files are put together.
   study that corrects a wrong value is a new study too. Give it the same
   `file_id`, a later revision with its parent, and name the version that it
   corrects in the same way. Results that were computed from the wrong version can
-  still be added with `belong=True`, if you know that they hold.
+  still be added with `assume_same_study=True`, if you know that they hold.
 - **Status.** Give the rows of a run that can be used the status `converged`.
   Gamut does not filter rows by it, but people and programs then read files alike.
 - **Histories.** Store a transient as one row per time step, with `time` as an
@@ -270,7 +270,7 @@ accurate.
 What a query says is never passed over in silence.
 
 - If it states another value of a constant than the model, such as another
-  reference area, the request is refused. Pass `model_values=True` if you want
+  reference area, the request is refused. Pass `use_model_constants=True` if you want
   the answers for the model's value.
 - If an input lies outside the model's bounds, or a description differs, the
   request is made and says so on standard error. `request.remarks()` has the same

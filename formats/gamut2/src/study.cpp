@@ -963,6 +963,14 @@ void check_instance_cells(const Support& s, std::size_t k) {
   check_cell_ends(*s.cells, w, support_path(s.name));   // the first instance starts there
 }
 
+void check_category(const std::string& text, const std::string& path) {
+  need(!text.empty() && text.size() <= kMaxEntryBytes, "X3",
+       path + ": a category is 1 to " + std::to_string(kMaxEntryBytes) + " bytes", path);
+  need(plain_text(text), "X3",
+       path + ": the category " + quoted(text) + " is not UTF-8 text without control characters",
+       path);
+}
+
 namespace {
 
 // --- labels ------------------------------------------------------------------
@@ -972,13 +980,7 @@ namespace {
 // (X7), as a category table holds them. What gamut_labels asks beyond that
 // is check_unmarked's.
 void check_label_list(const std::vector<std::string>& labels, const std::string& path) {
-  for (const std::string& label : labels) {
-    need(!label.empty() && label.size() <= kMaxEntryBytes, "X3",
-         path + ": a category is 1 to " + std::to_string(kMaxEntryBytes) + " bytes", path);
-    need(plain_text(label), "X3",
-         path + ": the category " + quoted(label) + " is not UTF-8 text without control characters",
-         path);
-  }
+  for (const std::string& label : labels) check_category(label, path);
   std::vector<std::string> order = labels;
   std::sort(order.begin(), order.end());
   const auto twice = std::adjacent_find(order.begin(), order.end());
@@ -1710,8 +1712,8 @@ void check_metadata(const Metadata& m, Version version) {
   }
   if (m.writer) {
     need(!m.writer->empty(), "X10", "writer is empty; it names the library that wrote the file",
-         "writer");
-    check_text(m.writer, "writer", kMaxDisplayBytes);
+         "written_with");
+    check_text(m.writer, "written_with", kMaxLongNameBytes);
   }
   if (!m.ancestors.empty()) {
     need(m.parent_revision.has_value(), "X10",
@@ -2078,8 +2080,8 @@ bool plain_text(const std::string& text) {
 }
 
 void check_shown(const Shown& shown, const std::string& path) {
-  need(shown.name.size() <= kMaxDisplayBytes && plain_text(shown.name), "X3",
-       path + ": a display name is 1 to " + std::to_string(kMaxDisplayBytes) +
+  need(shown.name.size() <= kMaxLongNameBytes && plain_text(shown.name), "X3",
+       path + ": a long name is 1 to " + std::to_string(kMaxLongNameBytes) +
            " bytes of UTF-8 without control characters",
        path);
   need(shown.description.size() <= kMaxDescriptionBytes &&
@@ -2594,13 +2596,18 @@ void check_relations(const Study& study) {
   for (const Quantity& q : study.quantities) check_relation(study, q);
 }
 
+void check_relations_declared(const Study& study) {
+  for (const Quantity& q : study.quantities) check_relation_declared(study, q);
+}
+
 void set_relation(Study& study, const std::string& quantity, Relation relation) {
   Quantity& q = quantity_named(study, quantity);
   // Decided whole, with every relation that names this quantity: swapped in
   // and, refused, swapped back. Neither swap throws.
   std::swap(q.relation, relation);
   try {
-    check_relations(study);
+    check_relations_declared(study);
+    check_relation(study, q);
     // A file may hold two that say the same of themselves. A study that is
     // being built should not: nobody could tell which is which.
     const Relation& r = q.relation;
@@ -3008,7 +3015,7 @@ void declare_input(Study& study, const std::string& quantity,
   // respect to it, depends on the study's relations; undone, without
   // throwing, when they refuse it.
   try {
-    check_relations(study);
+    check_relations_declared(study);
   } catch (...) {
     q.role.swap(role_before);
     q.lower = lower_before;
@@ -3257,7 +3264,7 @@ void check_unmarked(const Study& study) {
        "version_id");
   const auto display = [](const Shown& given, const std::string& path) {
     need(given.name.empty() && given.description.empty(), "X2",
-         path + " has a " + (given.name.empty() ? "description" : "display name") +
+         path + " has a " + (given.name.empty() ? "description" : "long name") +
              ", which gamut/2 has from version 3.1 on",
          path);
   };

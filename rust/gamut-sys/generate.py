@@ -1,8 +1,9 @@
-"""Writes src/lib.rs, the Rust declarations of include/gamut/gamut.h, and
+"""Writes src/lib.rs, the Rust declarations of include/gamut/gamut.h,
 src/exchange.rs, those of the gamut/2 exchange's
-formats/gamut2/include/gamut/exchange.h, one for one.  Run it after
-changing either header; with --check it changes nothing and fails when
-either file is not what it would write (CI runs that).
+formats/gamut2/include/gamut/exchange.h, and src/study.rs, those of
+include/gamut/study.h, one for one.  Run it after changing a header; with
+--check it changes nothing and fails when a file is not what it would write
+(CI runs that).
 
     python3 rust/gamut-sys/generate.py [--check]
 
@@ -12,8 +13,9 @@ void), and functions.  This reads that much as a grammar, and every
 declaration is read whole with C's meaning or generation stops: nothing is
 skipped, and a header that grows past the grammar is refused, not misread.
 exchange.h includes gamut.h and uses its types, which exchange.rs imports
-from lib.rs rather than declaring them again.  Both link the core by the
-name CMakeLists.txt gives its file, gamut and the major version (gamut3)."""
+from lib.rs rather than declaring them again; study.h includes exchange.h, and
+study.rs imports from both.  All link the core by the name CMakeLists.txt gives
+its file, gamut and the major version (gamut3)."""
 import pathlib
 import re
 import sys
@@ -22,6 +24,7 @@ from types import SimpleNamespace
 HERE = pathlib.Path(__file__).resolve().parent
 HEADER = HERE.parents[1] / "include" / "gamut" / "gamut.h"
 EXCHANGE_HEADER = HERE.parents[1] / "formats" / "gamut2" / "include" / "gamut" / "exchange.h"
+STUDY_HEADER = HERE.parents[1] / "include" / "gamut" / "study.h"
 CMAKE = HERE.parents[1] / "CMakeLists.txt"
 BASE = {"char": "c_char", "int": "c_int", "int64_t": "i64", "uint8_t": "u8", "double": "f64",
         "size_t": "usize", "void": "c_void"}
@@ -37,6 +40,8 @@ DIRECTIVES = ["#ifndef GAMUT_H", "#define GAMUT_H", "#include <stddef.h>", "#inc
               "#ifdef __cplusplus", "#endif", "#ifdef __cplusplus", "#endif", "#endif"]
 EXCHANGE_DIRECTIVES = ["#ifndef GAMUT_EXCHANGE_H", "#define GAMUT_EXCHANGE_H", '#include "gamut/gamut.h"',
                        "#ifdef __cplusplus", "#endif", "#ifdef __cplusplus", "#endif", "#endif"]
+STUDY_DIRECTIVES = ["#ifndef GAMUT_STUDY_H", "#define GAMUT_STUDY_H", '#include "gamut/exchange.h"',
+                    *EXCHANGE_DIRECTIVES[3:]]
 # C parameter and field names that are Rust keywords.
 KEYWORDS = {"type", "where", "in", "fn", "ref", "mod", "use", "match", "move", "self", "loop", "impl"}
 NAME = r"[A-Za-z_]\w*"
@@ -242,9 +247,9 @@ def render(h: SimpleNamespace, link: str, head: list[str], imports: list[str], t
     return "\n".join(head + uses + imports + items + tail)
 
 
-def modules(gamut_h: str, exchange_h: str, link: str) -> tuple[str, str]:
-    """The text of src/lib.rs and src/exchange.rs, from the text of gamut.h
-    and exchange.h, linking the core by the name `link`."""
+def modules(gamut_h: str, exchange_h: str, study_h: str, link: str) -> tuple[str, str, str]:
+    """The text of src/lib.rs, src/exchange.rs and src/study.rs, from the text of
+    gamut.h, exchange.h and study.h, linking the core by the name `link`."""
     def read(header: str, text: str, expected: list[str]) -> SimpleNamespace:
         try:
             return declarations(text, expected)
@@ -253,12 +258,18 @@ def modules(gamut_h: str, exchange_h: str, link: str) -> tuple[str, str]:
 
     base = read("gamut.h", gamut_h, DIRECTIVES)
     draft = read("exchange.h", exchange_h, EXCHANGE_DIRECTIVES)
+    both = read("study.h", study_h, STUDY_DIRECTIVES)
     shared = sorted(draft.used - draft.types)
-    for header, unknown in (("gamut.h", base.used - base.types), ("exchange.h", set(shared) - base.types)):
+    from_exchange = sorted((both.used - both.types) & draft.types)
+    from_base = sorted(both.used - both.types - draft.types)
+    for header, unknown in (("gamut.h", base.used - base.types), ("exchange.h", set(shared) - base.types),
+                            ("study.h", set(from_base) - base.types)):
         if unknown:
             refuse(f"{header} uses {', '.join(sorted(unknown))}, which neither it nor what it includes declares")
     if again := [n for n in draft.names if n in base.names]:
         refuse(f"exchange.h declares {', '.join(again)}, which gamut.h declares")
+    if again := [n for n in both.names if n in base.names + draft.names]:
+        refuse(f"study.h declares {', '.join(again)}, which a header that it includes declares")
 
     lib = render(base, link,
                  ["// Generated from include/gamut/gamut.h by generate.py; do not edit.",
@@ -271,6 +282,8 @@ def modules(gamut_h: str, exchange_h: str, link: str) -> tuple[str, str]:
                  [],
                  ["// The gamut/2 exchange of exchange.h, in the same core.",
                   "pub mod exchange;",
+                  "// The calls that studies of both formats share, of study.h.",
+                  "pub mod study;",
                   ""])
     exchange = render(draft, link,
                       [f"// Generated from {EXCHANGE_HEADER.relative_to(HERE.parents[1]).as_posix()} "
@@ -282,15 +295,26 @@ def modules(gamut_h: str, exchange_h: str, link: str) -> tuple[str, str]:
                        ""],
                       [f"use crate::{{{', '.join(shared)}}};", ""] if shared else [],
                       [])
-    return lib, exchange
+    study = render(both, link,
+                   ["// Generated from include/gamut/study.h by generate.py; do not edit.",
+                    "//",
+                    "// One set of calls for a study of either format, one declaration per function",
+                    "// of study.h, which documents each.",
+                    ""],
+                   [f"use crate::exchange::{{{', '.join(from_exchange)}}};",
+                    f"use crate::{{{', '.join(from_base)}}};", ""],
+                   [])
+    return lib, exchange, study
 
 
 def main() -> None:
     try:
-        texts = modules(HEADER.read_text(), EXCHANGE_HEADER.read_text(), link_name(CMAKE.read_text()))
+        texts = modules(HEADER.read_text(), EXCHANGE_HEADER.read_text(), STUDY_HEADER.read_text(),
+                        link_name(CMAKE.read_text()))
     except Refused as e:
         sys.exit(f"generate.py: {e}")
-    targets = [("gamut.h", HERE / "src" / "lib.rs"), ("exchange.h", HERE / "src" / "exchange.rs")]
+    targets = [("gamut.h", HERE / "src" / "lib.rs"), ("exchange.h", HERE / "src" / "exchange.rs"),
+               ("study.h", HERE / "src" / "study.rs")]
     if "--check" in sys.argv[1:]:
         stale = [f"rust/gamut-sys/src/{target.name} is not what {header} declares"
                  for (header, target), text in zip(targets, texts)

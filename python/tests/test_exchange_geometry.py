@@ -4,6 +4,8 @@ instance at a time."""
 import numpy as np
 import pytest
 
+from calls import shape
+import gamut
 from gamut import exchange
 from gamut.exchange import Cells, ExchangeError
 
@@ -37,14 +39,21 @@ def meshes(n, sites, seed=0):
 EMPTY = Cells(ids(), np.empty(0, np.uint8), ids(0), ids())
 
 
+def mesh(site_ids, points, cells):
+    """One instance as a mesh, whose cells name their points by position."""
+    if cells is None:
+        return gamut.Mesh(points, point_ids=site_ids)
+    order = np.argsort(site_ids)
+    return gamut.Mesh(points, (cells.types, cells.offsets, order[np.searchsorted(site_ids, cells.node_ids, sorter=order)]),
+                      point_ids=site_ids, cell_ids=cells.ids)
+
+
 def in_parts(s, parts, selectors, **given):
-    counts = {"site_counts": ids(*[len(p[0]) for p in parts]),
-              "cell_counts": ids(*[0 if p[2] is None else len(p[2].ids) for p in parts]),
-              "node_id_count": sum(0 if p[2] is None else len(p[2].node_ids) for p in parts)}
+    counts = {"points": [len(p[0]) for p in parts], "cells": [0 if p[2] is None else len(p[2].ids) for p in parts],
+              "corners": sum(0 if p[2] is None else len(p[2].node_ids) for p in parts)}
     counts.update(given)
-    site_counts = counts.pop("site_counts")
-    s.add_changing_support_in_parts("mesh", "m", np.arange(len(parts), dtype=I64) + 7, site_counts,
-                                    iter(parts), selectors, **counts)
+    s.add_mesh("mesh", (mesh(*p) for p in parts), units="m", varies="mesh", shape_ids=np.arange(len(parts)) + 7,
+               shape_of_row=selectors, counts=tuple(counts.values()))
 
 
 @pytest.mark.parametrize("sites, on_disk", [(6, False), (6, True), (90_000, True)])
@@ -74,21 +83,22 @@ def test_changing_meshes(tmp_path, sites, on_disk):
     for check in ("whole", "as_read"):
         read = exchange.open_study(path, check="all" if check == "whole" else check)
         for k, (site_ids, points, cells) in enumerate(held):
-            g = read.geometry("mesh", instance=7 + k)
+            g = shape(read, "mesh", instance=7 + k)
             assert g.instance == 7 + k
             np.testing.assert_array_equal(g.site_ids, site_ids)
             np.testing.assert_array_equal(g.points, points)
-            for a, b in zip(g.cells, cells, strict=True):
-                np.testing.assert_array_equal(a, b)
-        assert read.geometry("mesh", row=11).instance == 7
+            for part in cells._fields if g.cells else ():
+                np.testing.assert_array_equal(getattr(g.cells, part), getattr(cells, part))
+            assert bool(g.cells) == bool(len(cells.ids))
+        assert shape(read, "mesh", row=11).instance == 7
         for a, b in zip(read.catalog("mesh"), whole.catalog("mesh"), strict=True):
             np.testing.assert_array_equal(a, b)
         for a, b in zip(read.changing_cells("mesh"), whole.changing_cells("mesh"), strict=True):
             np.testing.assert_array_equal(a, b)
-        with pytest.raises(ExchangeError, match="X13.*instance ID 99"):
-            read.geometry("mesh", instance=99)
-        with pytest.raises(ValueError, match="either a row or an instance"):
-            read.geometry("mesh")
+        with pytest.raises(gamut.GamutError, match="X13.*shape ID 99"):
+            shape(read, "mesh", instance=99)
+        with pytest.raises(gamut.GamutError, match="say which row"):
+            shape(read, "mesh")
 
 
 @pytest.mark.parametrize("sites, on_disk", [(5, False), (100_000, True)])
@@ -98,13 +108,12 @@ def test_moving_points(tmp_path, sites, on_disk):
     path = tmp_path / "s.gamut"
     s = exchange.new_study(path) if on_disk else exchange.new_study()
     s.set_rows(ids(1, 2))
-    s.add_moving_support_in_parts("wing", "m", ids(5, 6, 7, 8), np.arange(sites, dtype=I64),
-                                  (points[k] for k in range(4)), ids(3, 0), dimensions=2)
-    s.set_cells("wing", ids(0), np.array([5], np.uint8), ids(0, 3), ids(0, 1, 2))
+    s.add_mesh("wing", (gamut.Mesh(p, ([5], [0, 3], [0, 1, 2])) for p in points), units="m", varies="points",
+               shape_ids=[5, 6, 7, 8], shape_of_row=[3, 0])
     s.create(path)
     read = exchange.open_study(path, check="as_read")
     np.testing.assert_array_equal(read.moving_support("wing").points, points)
-    g = read.geometry("wing", row=1)
+    g = shape(read, "wing", row=1)
     assert g.instance == 8
     np.testing.assert_array_equal(g.points, points[3])
     np.testing.assert_array_equal(g.cells.node_ids, [0, 1, 2])
@@ -113,11 +122,11 @@ def test_moving_points(tmp_path, sites, on_disk):
 def test_fixed_geometry():
     s = exchange.new_study()
     s.add_support("wall", "m", ids(3, 1), np.array([[0.0], [1.0]]))
-    g = s.geometry("wall")
+    g = shape(s, "wall")
     assert g.instance is None and g.cells is None
     np.testing.assert_array_equal(g.site_ids, [3, 1])
-    with pytest.raises(ValueError, match="fixed"):
-        s.geometry("wall", instance=0)
+    with pytest.raises(gamut.GamutError, match="same in every row"):
+        shape(s, "wall", instance=0)
 
 
 @pytest.mark.parametrize("on_disk", [False, True])
@@ -129,33 +138,31 @@ def test_refusals_leave_the_study_as_it_was(tmp_path, on_disk):
     parts = meshes(3, 90_000 if on_disk else 9)
 
     def refused(rule, words, change=lambda p: p, **given):
-        with pytest.raises((ExchangeError, ValueError), match=words) as e:
+        with pytest.raises(gamut.GamutError, match=words) as e:
             in_parts(s, change(list(parts)), ids(0), **given)
-        assert getattr(e.value, "rule", None) == rule, e.value
+        assert e.value.rule == rule, e.value
         assert s.names(exchange.SUPPORTS) == []
 
     counts = [len(p[0]) for p in parts]
-    refused("X13", "site IDs and has", site_counts=ids(counts[0] + 1, counts[1], counts[2]))
-    refused("X14", "more than the", node_id_count=4)
-    refused("X14", "node IDs and declare", node_id_count=10**6)
+    refused("", "was counted as", points=[counts[0] + 1, counts[1], counts[2]])
+    refused("X14", "more than the", corners=4)
+    refused("X14", "node IDs and declare", corners=10**6)
     twice = parts[2][0].copy()
     twice[1] = twice[0]
-    refused("X7", "twice|more than once|again|repeat", lambda p: [*p[:2], (twice, *p[2][1:])])
+    refused("", "two points have the ID", lambda p: [*p[:2], (twice, *p[2][1:])])
     far = parts[2][1].copy()
     far[-1, -1] = np.nan
-    refused("X8", "", lambda p: [*p[:2], (p[2][0], far, p[2][2])])
+    refused("", "NaN or infinite", lambda p: [*p[:2], (p[2][0], far, p[2][2])])
+    two = counts[:2], [len(parts[0][2].ids), 0], len(parts[0][2].node_ids)
     with pytest.raises(RuntimeError, match="stopped"):
         def broken():
-            yield parts[0]
+            yield mesh(*parts[0])
             raise RuntimeError("stopped")
-        s.add_changing_support_in_parts("mesh", "m", ids(1, 2), ids(*counts[:2]), broken(), ids(0),
-                                        cell_counts=ids(len(parts[0][2].ids), 0),
-                                        node_id_count=len(parts[0][2].node_ids))
-    with pytest.raises(ExchangeError, match="1 of its 2 instances.*next is instance ID 2"):
-        s.add_changing_support_in_parts("mesh", "m", ids(1, 2), ids(*counts[:2]), iter(parts[:1]),
-                                        ids(0), cell_counts=ids(len(parts[0][2].ids), 0),
-                                        node_id_count=len(parts[0][2].node_ids))
+        s.add_mesh("mesh", broken(), units="m", varies="mesh", shape_ids=[1, 2], shape_of_row=[0], counts=two)
+    with pytest.raises(gamut.GamutError, match="2 shapes, and 1 were given"):
+        s.add_mesh("mesh", iter([mesh(*parts[0])]), units="m", varies="mesh", shape_ids=[1, 2], shape_of_row=[0],
+                   counts=two)
     in_parts(s, parts, ids(2))
     s.create(path)
-    np.testing.assert_array_equal(exchange.open_study(path).geometry("mesh", row=10).points,
+    np.testing.assert_array_equal(shape(exchange.open_study(path), "mesh", row=10).points,
                                   parts[2][1])

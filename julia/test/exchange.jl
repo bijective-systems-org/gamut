@@ -40,7 +40,8 @@ mktempdir() do tmp
             @test published(X.create(s, study))
         end
         @test X.identify(study) == X.STUDY
-        @test refusal(() -> GamutFile.open(study)) isa GamutError       # another major format version
+        @test GamutFile.open(s -> values(s, "x"), study) == [1.0]       # a study of either format
+        @test refusal(() -> GamutFile.open(study; mode="a")) isa GamutError
         @test X.open_study(X.rows, study) == Int64[1]
     end
 
@@ -641,7 +642,7 @@ mktempdir() do tmp
         X.open_study(result_path) do p
             @test X.rows(p) == Int64[BIG, 40]
             @test X.text(p, "source") == "Duct solver 3" && X.notes(p) == Dict("iterations" => 12)
-            @test X.is_result(p, "heat_flux")
+            @test GamutFile.describe(GamutFile.OpenStudy(p), "heat_flux").role == "result"
             v, c = X.block(p, "heat_flux", X.rows(p))
             @test v == flux && all(iszero, c)
             v, _ = X.block(p, "heat_flux", Int64[40]; spans=Dict("outlet" => 3:3, "band" => 4:4))
@@ -722,36 +723,35 @@ mktempdir() do tmp
     @testset "what version 3.1 adds" begin
         file(name) = joinpath(tmp, name)
         path = file("parts.gamut")
-        meshes = [(Int64[7, 8, 9], [0.0 0.0; 1.0 0.0; 0.0 1.0], (Int64[4], UInt8[5], Int64[0, 3], Int64[7, 8, 9])),
-                  (Int64[7, 1], [5.0 5.0; 6.0 6.0], nothing)]
+        triangle = [0.0 0.0; 1.0 0.0; 0.0 1.0]
+        meshes = [GamutFile.Mesh(triangle, ([5], [1, 4], [1, 2, 3]); point_ids=[7, 8, 9], cell_ids=[4]),
+                  GamutFile.Mesh([5.0 5.0; 6.0 6.0]; point_ids=[7, 1])]
         s = X.new_study(path; compression=1)
         X.set_text!(s, "file_id", "parts")
         X.set_revision!(s, 1)
         X.set_rows!(s, Int64[5, 9])
         X.add_row_label!(s, "status", "status", ["converged", "gestoppt, k-ω SST"], Int32[0, 1])
         X.add_typed_quantity!(s, "lift_to_drag", "1", [10.0, 12.0])
-        X.set_display_name!(s, "lift_to_drag", "L/D")
-        @test X.display_name(s, "lift_to_drag") == "L/D" && X.display_name(s, "status") === nothing
+        X.set_long_name!(s, "lift_to_drag", "L/D")
+        @test X.long_name(s, "lift_to_drag") == "L/D" && X.long_name(s, "status") === nothing
         X.set_description!(s, "lift_to_drag", "trimmed\nα positive nose up")
         @test X.description(s, "lift_to_drag") == "trimmed\nα positive nose up" && X.description(s, "status") === nothing
-        supply(counts) = X.add_changing_support_in_parts!(s, "mesh", "m", Int64[20, 30], counts, meshes, Int64[1, 0];
-                                                          dimensions=2, cell_counts=Int64[1, 0], node_id_count=3)
-        @test rule(() -> supply(Int64[3, 3])) == "X13" && isempty(X.names(s, X.SUPPORTS))
-        supply(Int64[3, 2])
-        X.add_moving_support_in_parts!(s, "wing", "m", Int64[0, 1], Int64[3, 4], ([0.5; 1.5 + k;;] for k in 0:1),
-                                       Int64[0, 1]; dimensions=1)
+        supply(points) = GamutFile.add_mesh!(s, "mesh", (m for m in meshes); units="m", varies="mesh", shape_ids=[20, 30],
+                                             shape_of_row=[2, 1], counts=(points, [1, 0], 3))
+        @test rule(() -> supply([3, 3])) == "" && isempty(X.names(s, X.SUPPORTS))
+        supply([3, 2])
+        GamutFile.add_mesh!(s, "wing", (GamutFile.Mesh([0.5; 1.5 + k;;]; point_ids=[3, 4]) for k in 0:1); units="m", varies="points")
         # Two samples, then three with one missing.
-        X.add_quantity_in_parts!(s, "p", "Pa", Float32,
-                                 [Float32[0, 1], (Float32[2, NaN, 4], UInt8[0, X.FAILED, 0])]; support="mesh")
+        GamutFile.add_quantity!(s, "p", "Pa", [Float32[0, 1], (Float32[2, NaN, 4], ["", "failed", ""])]; mesh="mesh")
         # A matrix the other way round is refused, never read as other runs.
         for wrong in (zeros(2, 3), zeros(1, 2, 2))
-            @test rule(() -> X.add_quantity_in_parts!(s, "q", "Pa", Float64, [wrong]; support="wing")) == ""
+            @test rule(() -> GamutFile.add_quantity!(s, "q", "Pa", [wrong]; mesh="wing")) == ""
         end
-        @test rule(() -> X.add_quantity_in_parts!(s, "q", "Pa", Float64, [[0.0], [1.0 10.0], [11.0]]; support="wing")) == ""
+        @test rule(() -> GamutFile.add_quantity!(s, "q", "Pa", [[0.0], [1.0 10.0], [11.0]]; mesh="wing")) == ""
         whole = [0.0 1.0; 10.0 11.0]
-        for parts in ([whole], [whole[1, :], whole[2:2, :]], [vec(permutedims(whole))])
+        for parts in (whole, [whole], [whole[1, :], whole[2:2, :]])
             name = "q$(length(X.names(s, X.QUANTITIES)))"
-            X.add_quantity_in_parts!(s, name, "Pa", Float64, parts; support="wing")
+            GamutFile.add_quantity!(s, name, "Pa", parts; mesh="wing")
             @test X.block(s, name, X.rows(s)).values == whole
         end
         @test published(X.create(s, path))
@@ -760,12 +760,14 @@ mktempdir() do tmp
         @test X.open_study(X.checked, path; check="all")
         s = X.open_study(path)
         @test !X.checked(s) && X.text(s, "format_version") == "3.1"
-        g = X.geometry(s, "mesh"; row=9)
-        @test g.instance == 20 && g.site_ids == [7, 8, 9] && g.points == meshes[1][2]
-        @test g.cells.offsets == [0, 3] && g.cells.node_ids == [7, 8, 9]
-        @test X.geometry(s, "mesh"; instance=30).points == meshes[2][2]
-        @test X.geometry(s, "wing"; instance=1).points == [0.5; 2.5;;] && X.geometry(s, "wing"; row=5).cells === nothing
-        @test rule(() -> X.geometry(s, "mesh"; instance=1)) == "X13" && rule(() -> X.geometry(s, "mesh")) == ""
+        view = GamutFile.OpenStudy(s)
+        g = GamutFile.mesh(view, "mesh"; row_id=9)
+        @test g.shape_id == 20 && g.point_ids == [7, 8, 9] && g.points == triangle && g.cell_ids == [4]
+        @test g.cell_offsets == [1, 4] && g.cell_connectivity == [1, 2, 3]
+        @test GamutFile.mesh(view, "mesh"; shape_id=30).points == meshes[2].points
+        @test GamutFile.mesh(view, "wing"; shape_id=1).points == [0.5; 2.5;;] && GamutFile.mesh(view, "wing"; row=1).n_cells == 0
+        @test refusal(() -> GamutFile.mesh(view, "mesh"; shape_id=1)) isa GamutError && refusal(() -> GamutFile.mesh(view, "mesh")) isa GamutError
+        close(view)
         @test X.changing_block(s, "p", "mesh", Int64[9]).reasons == [0, X.FAILED, 0]
         @test X.row_label(s, "status").categories[2] == "gestoppt, k-ω SST"
         X.validate(s)
@@ -774,8 +776,8 @@ mktempdir() do tmp
         late = X.new_study()
         X.set_text!(late, "computed_from_version_id", X.text(s, "version_id"))
         X.set_rows!(late, Int64[9])
-        X.add_changing_support!(late, "mesh", "m", Int64[20], Int64[0, 3], Int64[7, 8, 9], meshes[1][2], Int64[0])
-        X.set_changing_cells!(late, "mesh", Int64[0, 1], meshes[1][3]...)
+        X.add_changing_support!(late, "mesh", "m", Int64[20], Int64[0, 3], Int64[7, 8, 9], triangle, Int64[0])
+        X.set_changing_cells!(late, "mesh", Int64[0, 1], Int64[4], UInt8[5], Int64[0, 3], Int64[7, 8, 9])
         X.add_typed_quantity!(late, "p", "Pa", Float32[2, 33, 4]; support="mesh")
         X.add_typed_quantity!(late, "drag", "N", [0.5])
         second = file("second.gamut")
@@ -817,7 +819,7 @@ mktempdir() do tmp
             X.add_typed_quantity!(query, "mach", "1", [0.5])
             X.open_contract(file("area.gamut")) do m
                 @test rule(() -> X.prepare_request(m, query, Int64[1], "answer", 1)) == "P2"
-                X.prepare_request(m, query, Int64[1], "answer", 1; model_values=true) do request
+                X.prepare_request(m, query, Int64[1], "answer", 1; use_model_constants=true) do request
                     @test length(X.remarks(request)) == 1 && occursin("3 m2", X.remarks(request)[1])
                 end
             end
@@ -832,8 +834,8 @@ end
         path = joinpath(folder, "shapes.gamut")
         X.new_study() do s
             X.set_rows!(s, Int64[5, 9])
-            X.add_position_field_support!(s, "wing", "m", Int64[7, 8, 9], "position"; reference=flat)
-            X.set_cells!(s, "wing", Int64[4], UInt8[5], Int64[0, 3], Int64[7, 8, 9])
+            wing = GamutFile.Mesh(flat, ([5], [1, 4], [1, 2, 3]); point_ids=[7, 8, 9], cell_ids=[4])
+            GamutFile.add_mesh!(s, "wing", wing; units="m", positions="position")
             for (name, axis, values) in (("x_wing", "x", [0.0 1.0 0.0; 0.0 2.0 0.0]), ("y_wing", "y", y))
                 X.add_typed_quantity!(s, name, "m", values; support="wing")
                 X.set_component!(s, name, "position", axis)
@@ -844,93 +846,25 @@ end
         end
         X.open_study(path) do s
             @test X.support_info(s, "wing").kind == "position_fields"
-            p = X.position_field_support(s, "wing")
-            @test (p.units, p.dimensions, p.vector, p.site_ids, p.reference) == ("m", 2, "position", [7, 8, 9], flat)
-            g = X.geometry(s, "wing"; row=9)
-            @test g.instance === nothing && g.site_ids == [7, 8, 9] && g.points == [0.0 0.0; 2.0 0.25; 0.0 1.0]
-            @test g.cells.node_ids == [7, 8, 9]
+            view = GamutFile.OpenStudy(s)
+            p = GamutFile.describe(view, "wing")
+            @test (p.units, p.dimensions, p.positions, p.has_reference) == ("m", 2, "position", true)
+            @test GamutFile.mesh(view, "wing"; reference=true).points == flat
+            g = GamutFile.mesh(view, "wing"; row_id=9)
+            @test g.shape_id === nothing && g.point_ids == [7, 8, 9] && g.points == [0.0 0.0; 2.0 0.25; 0.0 1.0]
+            @test g.cell_connectivity == [1, 2, 3] && g.cell_ids == [4]
             @test refusal(() -> X.support(s, "wing")) isa GamutError
-            @test refusal(() -> X.geometry(s, "wing")) isa GamutError
-            @test refusal(() -> X.geometry(s, "wing"; instance=0)) isa GamutError
+            @test refusal(() -> GamutFile.mesh(view, "wing")) isa GamutError
+            @test refusal(() -> GamutFile.mesh(view, "wing"; shape_id=0)) isa GamutError
         end
         X.new_study() do s
             X.set_rows!(s, Int64[1])
-            @test refusal(() -> X.add_position_field_support!(s, "wing", "m", Int64[7], "position")) isa GamutError
-            X.add_position_field_support!(s, "wing", "m", Int64[7], "position"; dimensions=3)
-            @test X.position_field_support(s, "wing").reference === nothing
-            @test rule(() -> X.geometry(s, "wing"; row=1)) == "X3"
+            GamutFile.add_mesh!(s, "wing", GamutFile.Mesh([0.0 0.0 0.0]; point_ids=[7]); units="m", positions="position", reference=false)
+            view = GamutFile.OpenStudy(s)
+            @test !GamutFile.describe(view, "wing").has_reference
+            @test refusal(() -> GamutFile.mesh(view, "wing"; row=1)) isa GamutError
+            close(view)
             @test rule(() -> X.create(s, joinpath(folder, "no.gamut"))) == "X3"
-        end
-    end
-end
-
-@testset "a short way to a first study" begin
-    mktempdir() do folder
-        wing = (units="m", points=[0.0 0.0; 1.0 0.0; 0.0 1.0], cells=([5], [0, 3], [0, 1, 2]))
-        declared(; inputs=(angle="degree", mach=(units="1", role="condition", lower=0, upper=1)),
-                 results=(cl="1", pressure=(units="Pa", support="wing", at="cell"), heat=(units="W m-2", support="wing")),
-                 supports=(wing=wing,)) = X.new_runs(; inputs, results, supports)
-        runs = declared()
-        heat = Float32[1, 2, 3]
-        good = (angle=1, mach=0.5, cl=0.11, pressure=[4.0], heat=heat)
-        @test X.add_run!(runs, good) == 0
-        heat .+= 1   # the run keeps what it was given
-        @test X.add_run!(runs, Dict("angle" => 2.0, "mach" => 0.6, "cl" => "failed",
-                                    "pressure" => "not observed", "heat" => heat)) == 1
-        path = joinpath(folder, "a.gamut")
-        X.create(runs, path)
-        X.open_study(path) do s
-            X.validate(s)
-            rows = X.rows(s)
-            @test rows == [0, 1] && X.block(s, "angle", rows).values == [1.0, 2.0]
-            cl = X.block(s, "cl", rows)
-            @test cl.values[1] == 0.11 && cl.reasons == [0, X.FAILED]
-            pressure = X.cell_block(s, "pressure", "wing", rows)
-            @test pressure.values[1, 1] == 4.0 && pressure.reasons == [0; X.NOT_OBSERVED;;]
-            @test X.block(s, "heat", rows).values == Float32[1 2 3; 2 3 4]
-            @test eltype(X.block(s, "heat", rows).values) == Float32
-            @test X.input(s, "mach") == ("condition", (0.0, 1.0)) && X.input(s, "angle") == ("design", nothing)
-            @test X.is_result(s, "cl") && X.is_result(s, "heat") && !X.is_result(s, "mach")
-            @test X.geometry(s, "wing").points == wing.points && X.cells(s, "wing").node_ids == [0, 1, 2]
-        end
-        @test X.study(X.row_count, runs) == 2
-        more = X.new_runs(inputs=(angle="degree",), results=(cl="1",), first_row=5)
-        @test X.add_run!(more, (angle=1, cl=2)) == 5 && X.study(X.rows, more) == [5]
-        typed = X.new_runs(inputs=(angle="degree",), results=(cl=(units="1", dtype=Float32),))
-        X.add_run!(typed, (angle=1, cl="failed"))
-        @test X.study(s -> X.dtype(s, "cl"), typed) == Float32
-        X.add_run!(typed, (angle=2, cl=0.1))
-        @test X.study(s -> X.block(s, "cl", [1]).values, typed) == [0.1f0]
-        @test occursin("too large", refusal(() -> X.add_run!(typed, (angle=1, cl=1e39))).message)
-        @test refusal(() -> X.new_runs(inputs=(a="1",), results=(cl=(units="1", dtype=Int64),))) isa GamutError
-        for (change, why) in ((:cl => nothing, "numbers are needed"), (:cl => "broken", "one of the reasons"),
-                              (:cl => NaN, "NaN or infinity"), (:cl => true, "numbers are needed"),
-                              (:cl => [1.0], "one number is needed"), (:cl => 2^60, "may not fit Float64"),
-                              (:angle => "failed", "never missing"), (:heat => [1.0, 2.0], "a vector of 3 numbers"),
-                              (:heat => [2^53 + 1, 0, 0], "may not fit Float64"), (:heat => Any[true, 0.5, 1], "Bool"),
-                              (:heat => [1.0, missing, 2.0], "missing value"), (:drag => 1.0, "not declared"))
-            e = refusal(() -> X.add_run!(runs, merge(good, NamedTuple((change,)))))
-            @test e isa GamutError && occursin(why, e.message)
-        end
-        for name in keys(good)
-            e = refusal(() -> X.add_run!(runs, Base.structdiff(good, NamedTuple{(name,)}((0,)))))
-            @test e isa GamutError && occursin("$name is missing", e.message)
-        end
-        e = refusal(() -> X.add_run!(runs, merge(Dict{Any,Any}(pairs(good)), Dict("cl" => "failed"))))
-        @test e isa GamutError && occursin("given twice", e.message)
-        @test X.study(X.row_count, runs) == 2
-        for (given, why) in (((supports=(wing=merge(wing, (cells=([5], [0, 3], Bool[0, 1, 1]),)),),), "whole numbers"),
-                             ((results=Dict("cl" => "1", :cl => "m"),), "given twice"),
-                             ((results=(cl=(unit="1",),),), "unit is none of"), ((results=(angle="1",),), "both an input"),
-                             ((results=(p=(units="Pa", support="tail"),),), "none of the supports"),
-                             ((results=(p=(units="Pa", at="cell"),),), "needs a support"),
-                             ((inputs=(a=(units="1", role=nothing),),), "the role is"),
-                             ((inputs=(a=(units="1", lower=0),),), "both lower and upper"),
-                             ((inputs=(a=(units="1", role="speed"),),), "role"),
-                             ((supports=(wing=(units="m", points=[0.0, 1.0]),),), "sites × dimensions"),
-                             ((supports=(wing=merge(wing, (cells=([5], [0, 3], [1, 2, 3]),)),),), "3"))
-            e = refusal(() -> declared(; given...))
-            @test e isa GamutError && occursin(why, e.message)
         end
     end
 end

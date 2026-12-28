@@ -7,6 +7,8 @@ import h5py
 import numpy as np
 import pytest
 
+from calls import add_position_mesh, reference, shape
+import gamut
 from gamut import exchange
 from gamut.exchange import Answer, ExchangeError, Operation
 
@@ -17,7 +19,7 @@ ROWS = np.array([5, 3], I64)
 
 
 def refused(f, *a, **k):
-    with pytest.raises(ExchangeError) as e:
+    with pytest.raises(gamut.GamutError) as e:
         f(*a, **k)
     return e.value.rule
 
@@ -28,7 +30,7 @@ def triangle(s, name="wing"):
 
 def wing(s, n, dtype=float, x=None, y=None, reference=FLAT, vector="position"):
     """The support and its two position fields for n rows."""
-    s.add_position_field_support("wing", "m", SITES, vector,
+    add_position_mesh(s, "wing", "m", SITES, vector,
                                  **({"dimensions": 2} if reference is None else {"reference": reference}))
     triangle(s)
     for axis, given in (("x", x), ("y", y)):
@@ -85,16 +87,16 @@ def test_a_model_computes_a_shape_with_its_uncertainty(tmp_path):
     p.validate()
     assert p.support_info("wing") == ("position_fields", "m", 0, 3, 0)
     for r, row in enumerate(ROWS):
-        got = p.geometry("wing", row=int(row))
+        got = shape(p, "wing", row=int(row))
         assert got.instance is None and got.site_ids.tolist() == SITES.tolist()
         assert got.points.tolist() == np.column_stack([FLAT[:, 0], y[r]]).tolist()
         assert got.cells.node_ids.tolist() == SITES.tolist()
     assert p.relation("y_std") == {"of": "y_wing", "statistic": "std"}
     assert p.relation("y_high")["q"] == 0.95
     assert p.block("y_std", ROWS)[0].tolist() == (y / 10).tolist()
-    shape = p.position_field_support("wing")
-    assert (shape.units, shape.dimensions, shape.vector) == ("m", 2, "position")
-    assert shape.reference.tolist() == FLAT.tolist()
+    d = gamut.OpenStudy(p).describe("wing")
+    assert (d.units, d.dimensions, d.positions, d.varies) == ("m", 2, "position", "points")
+    assert reference(p, "wing").tolist() == FLAT.tolist()
 
 
 def test_no_call_takes_the_reference_shape_for_a_row(tmp_path):
@@ -102,15 +104,16 @@ def test_no_call_takes_the_reference_shape_for_a_row(tmp_path):
     assert refused(p.support, "wing") == ""
     assert refused(p.catalog, "wing") == ""
     for wrong in ({}, {"instance": 0}, {"row": 5, "instance": 0}):
-        with pytest.raises(ValueError):
-            p.geometry("wing", **wrong)
+        with pytest.raises(gamut.GamutError):
+            shape(p, "wing", **wrong)
     with pytest.raises(ValueError):
         p.moving_support("wing")
-    refused(p.geometry, "wing", row=99)
+    with pytest.raises(gamut.GamutError, match="no row has the ID 99"):
+        shape(p, "wing", row=99)
     q = loads()
     q.add_support("wing", "m", SITES, FLAT)
-    with pytest.raises(ValueError):
-        q.position_field_support("wing")
+    with pytest.raises(gamut.GamutError, match="no reference shape"):
+        gamut.OpenStudy(q).mesh("wing", reference=True)
 
 
 def flow_model(path, reference=FLAT):
@@ -127,23 +130,23 @@ def test_a_predicted_shape_is_the_input_of_the_next_model(tmp_path):
     request = flow_model(tmp_path / "flow.gamut").prepare_request(shapes, ROWS[:1], "flow-1", 1)
     assert request.remarks() == ['the query has inputs or constants that the model does not know: "load"']
     given = request.inputs()
-    assert given.geometry("wing", row=5).points[:, 1].tolist() == y[0].tolist()
+    assert shape(given, "wing", row=5).points[:, 1].tolist() == y[0].tolist()
     request.publish(ROWS[:1], [Answer("pressure", "Pa", [("row", "row", 1), ("cells", "wing", 1)],
                                       np.array([7], I64), np.array([[4.0]]))],
                     tmp_path / "flow-1.gamut")
     out = exchange.open_study(tmp_path / "flow-1.gamut")
-    assert out.geometry("wing", row=5).points[:, 1].tolist() == y[0].tolist()
+    assert shape(out, "wing", row=5).points[:, 1].tolist() == y[0].tolist()
     # Another reference shape changes no position. It is told.
     for k, other in enumerate((FLAT + 1, None)):
         model = flow_model(tmp_path / f"other{k}.gamut", other)
         request = model.prepare_request(shapes, ROWS, "flow-2", 1)
         assert "reference shape" in request.remarks()[0]
-        assert request.inputs().geometry("wing", row=5).points[:, 1].tolist() == y[0].tolist()
+        assert shape(request.inputs(), "wing", row=5).points[:, 1].tolist() == y[0].tolist()
         assert refused(model.prepare_request, shapes, ROWS, "flow-2", 1, strict=True) == "P2"
         path = tmp_path / f"out{k}.gamut"
         request.publish(ROWS, [Answer("pressure", "Pa", [("row", "row", 2), ("cells", "wing", 1)],
                                       np.array([7], I64), np.array([[4.0], [5.0]]))], path)
-        kept = exchange.open_study(path).position_field_support("wing").reference
+        kept = reference(exchange.open_study(path), "wing")
         assert (kept is None) if other is None else kept.tolist() == other.tolist()
 
 
@@ -160,23 +163,19 @@ def test_a_reference_shape_that_differs_is_told_when_the_shape_is_computed(tmp_p
 
 def test_an_unfinished_query_is_refused(tmp_path):
     q = loads()
-    q.add_position_field_support("tail", "m", SITES, "elsewhere", dimensions=2)
+    add_position_mesh(q, "tail", "m", SITES, "elsewhere", dimensions=2)
     assert refused(shape_model(tmp_path / "shape.gamut").prepare_request, q, ROWS, "r", 1) == "X3"
 
 
-def test_the_version_new_files_get_has_no_say_in_a_request(tmp_path):
+def test_a_prediction_with_a_shape_is_not_for_3_0(tmp_path):
     shapes, _ = predicted(tmp_path)
     model = flow_model(tmp_path / "flow.gamut")
     answer = [Answer("pressure", "Pa", [("row", "row", 1), ("cells", "wing", 1)],
                      np.array([7], I64), np.array([[4.0]]))]
-    exchange.set_for_reader("3.0")
-    try:
-        request = model.prepare_request(shapes, ROWS[:1], "flow-1", 1)
-        with pytest.raises(ExchangeError, match="from version 3.1"):
-            request.publish(ROWS[:1], answer, tmp_path / "no.gamut")
-        request.publish(ROWS[:1], answer, tmp_path / "yes.gamut", for_reader="3.1")
-    finally:
-        exchange.set_for_reader("3.1")
+    request = model.prepare_request(shapes, ROWS[:1], "flow-1", 1)
+    with pytest.raises(ExchangeError, match="from version 3.1"):
+        request.publish(ROWS[:1], answer, tmp_path / "no.gamut", for_reader="3.0")
+    request.publish(ROWS[:1], answer, tmp_path / "yes.gamut")
     exchange.open_study(tmp_path / "yes.gamut").validate()
 
 
@@ -202,7 +201,7 @@ def test_a_query_has_the_support_as_the_model_declares_it(tmp_path):
         wing(q, 2, x=np.zeros((2, 3)), y=np.zeros((2, 3)), vector="other")
 
     def missing(q):
-        q.add_position_field_support("wing", "m", SITES, "position", dimensions=2)
+        add_position_mesh(q, "wing", "m", SITES, "position", dimensions=2)
         triangle(q)
         for axis in "xy":
             q.add_typed_quantity(axis + "_wing", "m", np.array([[0, 0, np.nan]] * 2), support="wing",
@@ -232,7 +231,7 @@ def test_the_positions_are_all_given_or_all_computed(tmp_path):
 def measured(rows, x, y, reasons=None, dtype=float, **more):
     s = exchange.new_study()
     s.set_rows(np.array(rows, I64))
-    s.add_position_field_support("wing", "m", SITES, "position", **(more or {"dimensions": 2}))
+    add_position_mesh(s, "wing", "m", SITES, "position", **(more or {"dimensions": 2}))
     triangle(s)
     for axis, values in (("x", x), ("y", y)):
         s.add_typed_quantity(axis + "_wing", "m", np.asarray(values, dtype), support="wing",
@@ -257,20 +256,20 @@ def test_a_study_holds_measured_shapes(tmp_path, check, dtype):
     y = np.where(gone, np.nan, Y)
     s = measured((1, 2), X, y, gone, dtype)
     s.add_typed_quantity("pressure", "Pa", X * 2, support="wing")
-    assert s.geometry("wing", row=1).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
+    assert shape(s, "wing", row=1).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
     s.create(tmp_path / "a.gamut")
     with exchange.open_study(tmp_path / "a.gamut", check=check) as a:
-        assert a.position_field_support("wing").reference is None
+        assert reference(a, "wing") is None
         assert a.support_info("wing")[:2] == ("position_fields", "m")
-        assert a.geometry("wing", row=1).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
+        assert shape(a, "wing", row=1).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
         # One missing position leaves the row without a shape, not without values.
-        with pytest.raises(ExchangeError, match="no shape in row ID 2.*site ID 20"):
-            a.geometry("wing", row=2)
+        with pytest.raises(gamut.GamutError, match="no shape in row ID 2.*point ID 20"):
+            shape(a, "wing", row=2)
         assert a.block("pressure", np.array([2], I64))[0].tolist() == [(X[1] * 2).tolist()]
         a.create(tmp_path / "copy.gamut")
         a.validate()
     with exchange.open_study(tmp_path / "copy.gamut") as b:
-        assert b.geometry("wing", row=1).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
+        assert shape(b, "wing", row=1).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
 
 
 def test_late_values_come_with_the_shape_that_they_are_on(tmp_path):
@@ -307,7 +306,7 @@ def test_a_shape_larger_than_one_part_is_read_whole(tmp_path):
     given[1, 0, 69999] = np.nan
     s = exchange.new_study()
     s.set_rows(np.array([1, 2], I64))
-    s.add_position_field_support("wing", "m", np.arange(n, dtype=I64), "position", dimensions=2)
+    add_position_mesh(s, "wing", "m", np.arange(n, dtype=I64), "position", dimensions=2)
     for k, dtype in enumerate((np.float32, np.float64)):
         values = given[:, k].astype(dtype)
         s.add_typed_quantity("xy"[k], "m", values, support="wing",
@@ -315,11 +314,11 @@ def test_a_shape_larger_than_one_part_is_read_whole(tmp_path):
         s.set_component("xy"[k], "position", "xy"[k])
     s.create(tmp_path / "a.gamut")
     with exchange.open_study(tmp_path / "a.gamut") as a:
-        points = a.geometry("wing", row=1).points
+        points = shape(a, "wing", row=1).points
         assert np.array_equal(points[:, 0], given[0, 0].astype(np.float32))
         assert np.array_equal(points[:, 1], given[0, 1])
-        with pytest.raises(ExchangeError, match="row ID 2.*site ID 69999"):
-            a.geometry("wing", row=2)
+        with pytest.raises(gamut.GamutError, match="row ID 2.*point ID 69999"):
+            shape(a, "wing", row=2)
 
 
 def damaged_chunk(source, target, name):
@@ -338,11 +337,11 @@ def test_a_damaged_reference_shape_is_no_damage_of_a_row(tmp_path):
     measured((1, 2), X, Y, reference=FLAT).create(tmp_path / "a.gamut")
     damaged_chunk(tmp_path / "a.gamut", tmp_path / "b.gamut", "gamut_reference_wing")
     with exchange.open_study(tmp_path / "b.gamut") as b:
-        assert b.geometry("wing", row=1).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
-        assert refused(b.position_field_support, "wing") == "V3"
+        assert shape(b, "wing", row=1).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
+        assert refused(reference, b, "wing") == "V3"
     damaged_chunk(tmp_path / "a.gamut", tmp_path / "c.gamut", "y_wing")
     with exchange.open_study(tmp_path / "c.gamut") as c:
-        assert refused(c.geometry, "wing", row=1) == "V3"
+        assert refused(shape, c, "wing", row=1) == "V3"
 
 
 def test_what_validation_refuses_is_not_returned_afterwards(tmp_path):
@@ -353,9 +352,9 @@ def test_what_validation_refuses_is_not_returned_afterwards(tmp_path):
         f["y_wing"][...] = Y
         f["gamut_reason_y_wing"][...] = 0
     with exchange.open_study(tmp_path / "a.gamut") as a:
-        a.geometry("wing", row=2)   # nothing read so far shows it
+        shape(a, "wing", row=2)   # nothing read so far shows it
         assert refused(a.validate) == "X12"
-        assert refused(a.geometry, "wing", row=2) == "X12"
+        assert refused(shape, a, "wing", row=2) == "X12"
         assert refused(a.block, "y_wing", a.rows()) == "X12"
         a.block("x_wing", a.rows())
 
@@ -364,15 +363,15 @@ def test_damage_that_validation_finds_is_not_returned_afterwards(tmp_path):
     n = 300_000   # several chunks per row
     s = exchange.new_study()
     s.set_rows(np.array([1, 2], I64))
-    s.add_position_field_support("wing", "m", np.arange(n, dtype=I64), "position", dimensions=1)
+    add_position_mesh(s, "wing", "m", np.arange(n, dtype=I64), "position", dimensions=1)
     s.add_quantity("x", "m", np.random.default_rng(1).random((2, n)), support="wing")
     s.set_component("x", "position", "x")
     s.create(tmp_path / "a.gamut")
     damaged_chunk(tmp_path / "a.gamut", tmp_path / "b.gamut", "x")
     with exchange.open_study(tmp_path / "b.gamut") as b:
-        b.geometry("wing", row=2)
+        shape(b, "wing", row=2)
         assert refused(b.validate) == "V3"
-        assert refused(b.geometry, "wing", row=2) == "V3"
+        assert refused(shape, b, "wing", row=2) == "V3"
 
 
 def test_what_the_position_fields_need(tmp_path):
@@ -384,7 +383,7 @@ def test_what_the_position_fields_need(tmp_path):
     def only(axis):
         s = exchange.new_study()
         s.set_rows(np.array([1, 2], I64))
-        s.add_position_field_support("wing", "m", SITES, "position", dimensions=2)
+        add_position_mesh(s, "wing", "m", SITES, "position", dimensions=2)
         if axis:
             s.add_quantity("a", "m", X, support="wing")
             s.set_component("a", "position", axis)
@@ -396,7 +395,7 @@ def test_what_the_position_fields_need(tmp_path):
     for units, dtype, rule in (("mm", float, "X9"), ("m", I64, "X4")):
         s = exchange.new_study()
         s.set_rows(np.array([1], I64))
-        s.add_position_field_support("wing", "m", SITES, "position", dimensions=1)
+        add_position_mesh(s, "wing", "m", SITES, "position", dimensions=1)
         s.add_typed_quantity("a", units, np.zeros((1, 3), dtype), support="wing")
         s.set_component("a", "position", "x")
         assert refused(s.create, tmp_path / "no.gamut") == rule
@@ -432,13 +431,13 @@ def test_a_batch_and_added_results_keep_the_shapes(tmp_path):
     order = [2, 0, 1]
     b = exchange.new_study()
     b.set_rows(np.array([3], I64))
-    b.add_position_field_support("wing", "m", SITES[order], "position", dimensions=2)
+    add_position_mesh(b, "wing", "m", SITES[order], "position", dimensions=2)
     triangle(b)
     for axis, v in (("x", X[:1] + 9), ("y", Y[:1] + 9)):
         b.add_quantity(axis + "_wing", "m", v[:, order], support="wing")
         b.set_component(axis + "_wing", "position", axis)
     a.create_revision(b, 2, tmp_path / "b.gamut")
-    got = exchange.open_study(tmp_path / "b.gamut").geometry("wing", row=3)
+    got = shape(exchange.open_study(tmp_path / "b.gamut"), "wing", row=3)
     assert got.points.tolist() == np.column_stack([X[0] + 9, Y[0] + 9]).tolist()
 
     # Pressure that arrives later comes with the shape it was computed on.
@@ -470,12 +469,12 @@ def test_shapes_can_arrive_for_some_rows(tmp_path):
     a = exchange.open_study(tmp_path / "a.gamut")
     a.add_results(results(a, (2,), X[:1], Y[:1]), 2, tmp_path / "b.gamut", missing="failed")
     b = exchange.open_study(tmp_path / "b.gamut")
-    assert b.geometry("wing", row=2).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
-    with pytest.raises(ExchangeError, match="no shape in row ID 1"):
-        b.geometry("wing", row=1)
+    assert shape(b, "wing", row=2).points.tolist() == np.column_stack([X[0], Y[0]]).tolist()
+    with pytest.raises(gamut.GamutError, match="no shape in row ID 1"):
+        shape(b, "wing", row=1)
     b.add_results(results(b, (1,), X[1:], Y[1:]), 3, tmp_path / "c.gamut")
     c = exchange.open_study(tmp_path / "c.gamut")
-    assert c.geometry("wing", row=1).points.tolist() == np.column_stack([X[1], Y[1]]).tolist()
+    assert shape(c, "wing", row=1).points.tolist() == np.column_stack([X[1], Y[1]]).tolist()
     assert b.text("version_id") in c.text("ancestor_version_ids").split("/")
 
 

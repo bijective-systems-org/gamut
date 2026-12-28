@@ -441,7 +441,7 @@ namespace {
 
 // What the producer added first comes first. Only a study that was built here
 // has an order that nobody stated yet.
-// A file for 3.0 has no places, display names and descriptions, and says of no
+// A file for 3.0 has no places, long names and descriptions, and says of no
 // quantity that it is a result and of no category whether it was set or found.
 void state_places(Study& study, Version version) {
   const bool none = version == Version::V3_0;
@@ -523,7 +523,7 @@ std::string left_out(const Study& study, Version version, bool model) {
   shown(study.correspondences);
   shown(study.labels);
   shown(study.mesh_labels);
-  if (!described.empty()) what.push_back("the display names and descriptions of " + described);
+  if (!described.empty()) what.push_back("the long names and descriptions of " + described);
   std::string out;
   for (const std::string& w : what) out += (out.empty() ? "" : "; ") + w;
   return out.empty() ? out : "a file for Gamut 3.0 cannot say these, so they are left out: " + out;

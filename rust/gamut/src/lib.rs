@@ -6,7 +6,8 @@
 //! package (`create`, `open`, `add_run`, `get_field`, `select`, `describe`),
 //! positions count from 0, and arrays come back in C order. These read and
 //! write gamut/1 files; [`exchange`] reads and writes gamut/2 studies, model
-//! contracts and predictions with the same core.
+//! contracts and predictions with the same core. [`study`] has one set of calls
+//! for the studies of both formats: start there.
 //!
 //! ```no_run
 //! let mut study = gamut::create("polar.gamut", "example sweep", "", "")?;
@@ -39,6 +40,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use gamut_sys as sys;
 
 pub mod exchange;
+pub mod study;
 
 /// A refused call: the rule of the specification it concerns ("E7", or
 /// empty), the path of what it concerns ("node_fields/p", or empty), and a
@@ -237,6 +239,13 @@ impl Sel {
 pub struct Array<T> {
     pub shape: Vec<usize>,
     pub values: Vec<T>,
+}
+
+/// One axis.
+impl<T> From<Vec<T>> for Array<T> {
+    fn from(values: Vec<T>) -> Array<T> {
+        Array { shape: vec![values.len()], values }
+    }
 }
 
 impl<T> Index<[usize; 2]> for Array<T> {

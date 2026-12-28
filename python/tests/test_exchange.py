@@ -127,8 +127,10 @@ def test_both_formats_declare_themselves_in_one_attribute(tmp_path):
     legacy = gamut1_round_trip(tmp_path)
     assert root_text(legacy, "format") == "gamut/1"
     assert root_text(runs_path, "format") == root_text(model_path, "format") == "gamut/2"
-    with pytest.raises(gamut.GamutError):
-        gamut.open(str(runs_path))
+    with gamut.open(str(runs_path)) as runs, gamut.open(legacy) as earlier:
+        assert (runs.format, earlier.format) == ("gamut/2", "gamut/1")
+    with pytest.raises(gamut.GamutError, match="model of gamut/2"):
+        gamut.open(str(model_path))
 
 
 def test_a_mask_and_a_key_read_as_a_path_are_refused(tmp_path):
@@ -282,7 +284,7 @@ def test_a_request_says_what_it_does_not_use(tmp_path, capsys):
         assert same.remarks() == ['label/status of the requested rows is "converged" in 2, "failed" in 1']
         other = query(area=3.0, move=0.5, freq=4.0)
         capsys.readouterr()
-        remarks = model.prepare_request(other, ROWS[1:2], "r", 1, model_values=True, strict=True).remarks()
+        remarks = model.prepare_request(other, ROWS[1:2], "r", 1, use_model_constants=True, strict=True).remarks()
         assert len(remarks) == 4
         assert remarks[0] == "quantity/area is 3 m2 in the query and 2.5 m2 in the model; the prediction has the model's"
         # Shown without being asked, all but the status.

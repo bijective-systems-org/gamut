@@ -51,7 +51,7 @@ struct gamut_exchange_options {
   std::optional<std::uint64_t> memory;
   std::optional<bool> as_read;
   bool strict = false;
-  bool model_values = false;
+  bool use_model_constants = false;
 };
 
 // A study handle. `opened` marks one read by gamut_exchange_open: a snapshot
@@ -241,11 +241,11 @@ inline void set_option(gamut_exchange_options& o, const std::string& key,
     o.as_read = value == "as_read";
   } else if (key == "strict") {
     o.strict = option_number(key, value, 0, 1) == 1;
-  } else if (key == "model_values") {
-    o.model_values = option_number(key, value, 0, 1) == 1;
+  } else if (key == "use_model_constants") {
+    o.use_model_constants = option_number(key, value, 0, 1) == 1;
   } else {
     throw Error("", "\"" + key + "\" is not an option; the options are for_reader, compression, "
-                    "shuffle, check, memory, model_values and strict");
+                    "shuffle, check, memory, use_model_constants and strict");
   }
 }
 
@@ -521,7 +521,7 @@ inline void metadata_out(const Study& study, const char* key, char* value, std::
     made = join_names(md.derived_from);
   } else if (given == "created") {
     made = md.created;
-  } else if (given == "writer") {
+  } else if (given == "written_with") {
     made = md.writer;
   }
   const bool source = given == "model_version_id" || given == "query_version_id";
@@ -532,12 +532,30 @@ inline void metadata_out(const Study& study, const char* key, char* value, std::
   const bool computed = made || source || given == "ancestor_version_ids" ||
                         given == "ancestor_row_counts" || given == "added_version_ids" ||
                         given == kTrainedOnKey || given == kDerivedFromKey ||
-                        given == "created" || given == "writer";
+                        given == "created" || given == "written_with";
   const auto& slot = computed ? made
                      : given == "version_id" ? md.version_id : *text_slot(md, given);
   if (slot) text_out(*slot, value, size, "the value");
   put(present, slot ? 1 : 0);
   put(length, slot ? slot->size() : std::size_t{0});
+}
+
+// Whether a file says that `q` is a result: by a statement, or in a model or a
+// prediction by an operation that gives it.
+inline bool stated_result(const gamut_exchange* s, const Quantity& q) {
+  bool is = q.result;
+  const Study& study = study_of(s);
+  if (study.attribution) {
+    for (const auto& op : study.attribution->operations) is = is || op.second.outputs.count(q.name);
+  }
+  if (s->of_contract != nullptr) {
+    const gamut_exchange_contract_spec& c = *s->of_contract;
+    for (int64_t k = 0; k < c.n_operations; ++k) {
+      const gamut_exchange_operation& op = c.operations[k];
+      for (int64_t j = 0; j < op.n_outputs; ++j) is = is || q.name == op.results[j];
+    }
+  }
+  return is;
 }
 
 // What a person should know of the file that was just written, as notices.

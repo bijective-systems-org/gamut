@@ -12,6 +12,7 @@ generate = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(generate)
 GAMUT_H = generate.HEADER.read_text()
 EXCHANGE_H = generate.EXCHANGE_HEADER.read_text()
+STUDY_H = generate.STUDY_HEADER.read_text()
 LINK = generate.link_name(generate.CMAKE.read_text())
 OPAQUE = "typedef struct gamut_exchange gamut_exchange;"
 
@@ -22,26 +23,28 @@ def edited(text: str, old: str, new: str) -> str:
 
 
 class Generate(unittest.TestCase):
-    def refused(self, what: str, gamut_h: str = GAMUT_H, exchange_h: str = EXCHANGE_H) -> None:
+    def refused(self, what: str, gamut_h: str = GAMUT_H, exchange_h: str = EXCHANGE_H,
+                study_h: str = STUDY_H) -> None:
         with self.assertRaises(generate.Refused) as caught:
-            generate.modules(gamut_h, exchange_h, LINK)
+            generate.modules(gamut_h, exchange_h, study_h, LINK)
         self.assertIn(what, str(caught.exception))
 
     def test_link_name(self):
         # The library file is named for its major version, so crates of
         # another major version cannot link it.
         self.assertEqual(LINK, "gamut3")
-        for module in generate.modules(GAMUT_H, EXCHANGE_H, LINK):
+        for module in generate.modules(GAMUT_H, EXCHANGE_H, STUDY_H, LINK):
             self.assertIn('#[link(name = "gamut3")]\nextern "C" {', module)
             self.assertNotIn('#[link(name = "gamut")]', module)
         with self.assertRaises(generate.Refused):
             generate.link_name("project(gamut LANGUAGES C CXX)")
 
     def test_headers(self):
-        lib, exchange = generate.modules(GAMUT_H, EXCHANGE_H, LINK)
+        lib, exchange, study = generate.modules(GAMUT_H, EXCHANGE_H, STUDY_H, LINK)
         # The exchange is always declared: no feature or build option gates it.
-        self.assertTrue(lib.endswith("\npub mod exchange;\n"))
-        self.assertNotIn("#[cfg(", lib + exchange)
+        self.assertIn("\npub mod exchange;\n", lib)
+        self.assertTrue(lib.endswith("\npub mod study;\n"))
+        self.assertNotIn("#[cfg(", lib + exchange + study)
         self.assertNotIn("gamut_exchange", lib)
         # gamut.h's types are imported, never declared a second time.
         self.assertIn("use crate::{gamut_error, gamut_tree};", exchange)
@@ -53,6 +56,12 @@ class Generate(unittest.TestCase):
         self.assertIn("    pub fn gamut_exchange_contract_view(c: *const gamut_exchange_contract, "
                       "out: *mut *const gamut_exchange_contract_spec, err: *mut gamut_error) -> c_int;",
                       exchange)
+
+        # study.h's own types are declared, and those of both others imported.
+        self.assertIn("use crate::exchange::{gamut_exchange, gamut_exchange_options};\n"
+                      "use crate::{gamut_error, gamut_file, gamut_strings, gamut_tree};", study)
+        self.assertIn("pub struct gamut_writer {", study)
+        self.assertNotIn("pub struct gamut_exchange {", study)
 
     def test_a_tag_other_than_the_name(self):
         self.refused("the struct gamut_exchange_notes named gamut_exchange_note", exchange_h=edited(
@@ -88,6 +97,11 @@ class Generate(unittest.TestCase):
                      exchange_h=edited(EXCHANGE_H, "const gamut_tree* numbers;", "const gamut_forest* numbers;"))
         self.refused("exchange.h declares gamut_tree, which gamut.h declares",
                      exchange_h=edited(EXCHANGE_H, OPAQUE, "typedef struct gamut_tree gamut_tree;\n" + OPAQUE))
+        self.refused("study.h uses gamut_forest",
+                     study_h=edited(STUDY_H, "const gamut_tree* notes,", "const gamut_forest* notes,"))
+        self.refused("study.h declares gamut_exchange, which a header that it includes declares",
+                     study_h=edited(STUDY_H, "typedef struct gamut_study gamut_study;",
+                                    OPAQUE + "\ntypedef struct gamut_study gamut_study;"))
 
 
 if __name__ == "__main__":

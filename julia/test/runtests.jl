@@ -1141,3 +1141,4 @@ mktempdir() do tmp
 end
 
 include("exchange.jl")
+include("shared.jl")

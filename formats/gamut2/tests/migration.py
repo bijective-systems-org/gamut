@@ -1241,7 +1241,7 @@ def tables():
             if FOR_READER == "3.1":
                 check(attrs.pop("NEEDS_GAMUT_3.1_OR_LATER") and len(attrs.pop("version_id")) == 36,
                       "marker or version id")
-                check(attrs.pop("writer").startswith("Gamut ") and len(attrs.pop("created")) == 20,
+                check(attrs.pop("written_with").startswith("Gamut ") and len(attrs.pop("created")) == 20,
                       "writer or time")
             check(attrs == {"format": "gamut/2", "file_id": NEW_ID, "revision": "1",
                             "marking": MARKING},

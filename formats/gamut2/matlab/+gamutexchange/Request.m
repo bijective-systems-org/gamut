@@ -45,7 +45,7 @@ classdef Request < handle
 
         function t = remarks(r)
             %REMARKS What to look at, a cell column of sentences: what
-            %   'model_values' accepted, then inputs outside the contract's
+            %   'use_model_constants' accepted, then inputs outside the contract's
             %   bounds and descriptions and reference shapes that differ. Last,
             %   how many of the requested rows have each status.
             t = gamutexchange_mex('remarks', r.Handle);
