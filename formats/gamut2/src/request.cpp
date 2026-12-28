@@ -636,6 +636,9 @@ Request::Request(const ContractView& model, const Study& query,
     if (q.association == Association::Constant || !query.find_quantity(q.name)->result) continue;
     computed += (computed.empty() ? "" : ", ") + quoted(q.name);
   }
+  for (const RowLabel& l : inputs_.labels) {
+    if (query.find_label(l.name)->role == kResultRole) computed += (computed.empty() ? "" : ", ") + quoted(l.name);
+  }
   if (!computed.empty()) {
     remarks_.push_back("the query says that these are results, which the model takes as inputs: " + computed);
   }

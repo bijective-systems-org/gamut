@@ -292,8 +292,7 @@ void Adding::check_inputs() const {
        "the results' marking is not the base's; the new revision keeps the base's, so both carry "
        "the same or none",
        "marking");
-  need(!r.has_description() && !r.note && r.keyed_notes.empty(), "R2",
-       "the results have a note or description, which the new revision would drop", "the results");
+  need(!r.note && r.keyed_notes.empty(), "R2", "the results have notes, which the new revision would drop", "the results");
 }
 
 void Adding::check_belong() {
@@ -302,7 +301,7 @@ void Adding::check_belong() {
   if (!from) {
     need(options_.belong, "R5",
          "the results do not say which study they were computed from (computed_from_version_id), "
-         "and equal rows and inputs cannot show it; state that they belong to this base if they do",
+         "and equal rows and inputs cannot show it; state that they belong to this base (assume_same_study) if they do",
          "computed_from_version_id");
     return;
   }
@@ -325,7 +324,7 @@ void Adding::check_belong() {
                           "its rows"
                         : ", which is neither this base nor a version it grew from") +
              (m.version_id ? "" : " (the base is of version 3.0 and has no version id)") +
-             "; state that the results belong to this base if they do",
+             "; state that the results belong to this base (assume_same_study) if they do",
          "computed_from_version_id");
     if (!made_from) out_.told.push_back(text + ", which the base does not know; they are added on your word");
     return;
@@ -479,7 +478,20 @@ void Adding::check_labels() {
     }
     // What a run has become can differ from what it was when it was handed
     // out; the base's status stands unless the caller changes it.
-    if (mine->role == kStatusRole) continue;
+    if (mine->role == kStatusRole) {
+      for (std::size_t r = 0; r < row_of_.size(); ++r) {
+        const std::int64_t a = mine->codes[row_of_[r]], b = theirs.codes[r], id = results_.rows[r];
+        const std::string &was = mine->categories[static_cast<std::size_t>(a)],
+                          &now = theirs.categories[static_cast<std::size_t>(b)];
+        const bool changed = std::any_of(options_.status.begin(), options_.status.end(),
+                                         [&](const auto& change) { return change.first == id; });
+        if (was == now || changed) continue;
+        out_.told.push_back(path + ": row ID " + format_i64(id) + " is " + quoted(now) + " in the results and " + quoted(was) +
+                            " in the base, and stays so; give its new status with the results to change it");
+        break;
+      }
+      continue;
+    }
     if (mine->role != kResultRole) ++out_.compared;
     for (std::size_t r = 0; r < row_of_.size(); ++r) {
       const std::int64_t a = mine->codes[row_of_[r]], b = theirs.codes[r];
@@ -579,7 +591,7 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
     need(options_.missing.has_value() || rows->size() == 0, "R5",
          path + " is new and the results lack " +
              std::to_string(base_.rows.size() - row_of_.size()) +
-             " rows of the base; name the reason why their values are missing",
+             " rows of the base; name the reason why their values are missing (missing)",
          path);
     sides.missing = options_.missing.value_or(kUnspecified);
   }
@@ -808,7 +820,7 @@ void Adding::add_quantities() {
 }
 
 AddedResults Adding::add(std::int64_t revision) {
-  const Metadata metadata = continued(base_, results_, revision);
+  const Metadata metadata = continued(base_, results_, revision, options_.texts);
   check_inputs();
   join_rows();
   check_belong();
@@ -845,7 +857,39 @@ AddedResults Adding::add(std::int64_t revision) {
 
 }  // namespace
 
-Metadata continued(const Study& from, const Study& added, std::int64_t revision) {
+namespace {
+
+// The file that joins two studies has one title, license, references and source.  Where the added
+// study says another than the base, neither is true of all rows, so the caller says what is.
+void settle_texts(Metadata& next, const Metadata& added, const Texts& stated) {
+  const std::pair<const char*, std::optional<std::string> Metadata::*> all[] = {
+      {"title", &Metadata::title}, {"license", &Metadata::license},
+      {"references", &Metadata::references}, {"source", &Metadata::source}};
+  const auto shown = [](const std::optional<std::string>& text) {
+    if (!text) return std::string("none");
+    if (text->size() <= 80) return "\"" + *text + "\"";
+    std::size_t end = 77;
+    while (end > 0 && (static_cast<unsigned char>((*text)[end]) & 0xc0) == 0x80) --end;   // no character is cut
+    return "\"" + text->substr(0, end) + "...\"";
+  };
+  for (const auto& [key, slot] : all) {
+    const auto said = stated.find(key);
+    if (said != stated.end()) {
+      next.*slot = said->second.empty() ? std::nullopt : std::optional<std::string>(said->second);
+      continue;
+    }
+    need(!(added.*slot) || added.*slot == next.*slot, "R2",
+         std::string("the ") + key + " of the study is " + shown(next.*slot) + " and that of the file added to it " +
+             shown(added.*slot) + ". The joined file has one for all its rows, so say what it is, as " + key + "=\"" +
+             (key == std::string("source") ? "solver A for runs 1 to 40, solver B for 41 to 60" : "...") + "\"",
+         key);
+  }
+}
+
+}  // namespace
+
+Metadata continued(const Study& from, const Study& added, std::int64_t revision,
+                   const Texts& stated) {
   const Metadata& base = from.metadata;
   need(!base.computed_from, "R1",
        "the base holds results for rows of another study (computed_from_version_id); add them to "
@@ -860,6 +904,7 @@ Metadata continued(const Study& from, const Study& added, std::int64_t revision)
        "revision");
   next.revision = revision;
   next.parent_revision = parent;
+  settle_texts(next, added.metadata, stated);
   next.ancestors.clear();
   next.ancestor_rows.clear();
   if (base.version_id) {
@@ -907,7 +952,8 @@ AddedResults add_results(const Study& base, const Study& results, std::int64_t r
   validate(base);
   validate(results);
   Study mine = base, theirs = results;
-  reconcile(mine, theirs);
+  std::vector<std::string> told;
+  reconcile(mine, theirs, &told);
   // A category that no row of the results has is none that they would add.
   for (RowLabel& l : theirs.labels) {
     const RowLabel* has = mine.find_label(l.name);
@@ -917,7 +963,9 @@ AddedResults add_results(const Study& base, const Study& results, std::int64_t r
       l.categories = has->categories;
     }
   }
-  return Adding(mine, theirs, options).add(revision);
+  AddedResults out = Adding(mine, theirs, options).add(revision);
+  out.told.insert(out.told.begin(), told.begin(), told.end());
+  return out;
 }
 
 }  // namespace exchange

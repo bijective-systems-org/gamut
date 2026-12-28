@@ -104,7 +104,7 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds);
 // categories mean the base's, by the names of the categories, with those that only the batch
 // has after them; codes are stored as the base stores them; and floating-point values of
 // which one side has none are of the type of the other's.  Nothing that either says is changed.
-void reconcile(Study& base, Study& batch);
+void reconcile(Study& base, Study& batch, std::vector<std::string>* told);
 // The same for one label, `other`, in the terms of `base`.
 RowLabel in_terms_of(const RowLabel& base, RowLabel other);
 

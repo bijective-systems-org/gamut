@@ -2648,6 +2648,25 @@ std::size_t component_position(const Study& study, const Quantity& q) {
 
 }  // namespace
 
+namespace {
+
+bool names_object(const Study& study, const std::string& name) {
+  return study.find_support(name) != nullptr || study.find_axis(name) != nullptr ||
+         study.find_quantity(name) != nullptr || study.find_correspondence(name) != nullptr ||
+         study.find_label(name) != nullptr || study.find_mesh_label(name) != nullptr;
+}
+
+// A vector is read by its name, so this library writes no other thing of that name beside it. A file of
+// another writer can have both.
+void need_free_vector_name(const Study& study, const Component& c, const Quantity& of) {
+  need(study.version == Version::V3_0 || c.empty() || (!names_object(study, c.vector) && c.vector != of.name), "",
+       quoted(c.vector) + ", the vector of " + quoted(of.name) + ", also names another thing of the study, or this quantity; "
+           "give one of them another name",
+       quantity_path(of.name));
+}
+
+}  // namespace
+
 void check_components(const Study& study, const Quantity* pending) {
   struct Group {
     const Quantity* first;
@@ -2719,6 +2738,7 @@ void set_component(Study& study, const std::string& quantity, Component componen
        "component",
        "attribution");
   Quantity& q = quantity_named(study, quantity);
+  need_free_vector_name(study, component, q);
   // Decided whole, with the rest of its group: swapped in and, refused,
   // swapped back. Neither swap throws.
   static_assert(std::is_nothrow_swappable<Component>::value,
@@ -3125,6 +3145,12 @@ void check_unused(const Study& study, const std::string& name, const std::string
            study.find_label(name) == nullptr && study.find_mesh_label(name) == nullptr,
        "X3", quoted(name) + " already names a support, axis, quantity, correspondence or label",
        path);
+  if (study.version == Version::V3_0) return;
+  const bool vector = std::any_of(study.quantities.begin(), study.quantities.end(),
+                                  [&](const Quantity& q) { return q.component.vector == name; }) ||
+                      std::any_of(study.supports.begin(), study.supports.end(),
+                                  [&](const Support& s) { return s.position_vector == name; });
+  need(!vector, "", quoted(name) + " already names a vector, which is read by its name; give this another", path);
 }
 
 void check_declarations(const Study& study) {
@@ -3601,7 +3627,10 @@ QuantityShape QuantitySupply::check_joins(const Study& study, std::uint64_t& oth
   // With the reasons supplied so far: none at the declaration, all of them
   // when it joins the study.
   check_declaration(q_, q_.role, q_.lower, q_.upper);
-  if (!q_.component.empty()) check_components(study, &q_);
+  if (!q_.component.empty()) {
+    need_free_vector_name(study, q_.component, q_);
+    check_components(study, &q_);
+  }
   if (study.version == Version::V3_0) {
     others = total_bytes(study, study.rows.size(), has_reasons);
     check_bytes(others + quantity_bytes(shape.size.values(), q_.values.dtype(), has_reasons(q_)));

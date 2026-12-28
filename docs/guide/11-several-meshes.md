@@ -82,6 +82,7 @@ Study 'tunnel.gamut' (gamut/2)
   meshes    wing         m       the same in every row, 3 points, 1 cell
             probes       m       the same in every row, 2 points
   marking   Example data for the design team
+  also      missing values in cl
 lift: [0.44  nan] ['' 'failed']
 probe 9 at [0.2 0.3] m: 282 K
 probe 4 at [0.3 0.6] m: 283 K

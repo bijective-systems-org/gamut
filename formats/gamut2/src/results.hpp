@@ -24,6 +24,8 @@ struct ResultsOptions {
   // Rows of the results file and the category that the base's status label
   // gives them from now on.
   std::vector<std::pair<std::int64_t, std::string>> status;
+  // What the caller says of the joined file, where the two say different things.
+  Texts texts;
 };
 
 struct AddedResults {
@@ -46,7 +48,8 @@ AddedResults add_results(const Study& base, const Study& results, std::int64_t r
 // identity at `revision`, with the versions it grew from. A base without a
 // file_id, as 3.0 and other programs can write one, gets a new one here and
 // counts as revision 1. Refuses a revision that is not later (R1).
-Metadata continued(const Study& base, const Study& added, std::int64_t revision);
+Metadata continued(const Study& base, const Study& added, std::int64_t revision,
+                   const Texts& stated);
 
 }  // namespace exchange
 }  // namespace gamut_core

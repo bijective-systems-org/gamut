@@ -53,9 +53,6 @@ void check_annotation(const Study& base, const Study& batch) {
        "the batch's marking is not the base's; a revision keeps the base's marking, and the batch "
        "must carry the same one, or none when the base has none",
        "marking");
-  need(!batch.metadata.has_description(), "R2",
-       "a revision keeps the base description; supply a batch without descriptive attributes",
-       "the batch");
   need(!batch.metadata.note, "R2",
        "the batch has a note; a revision keeps the base's note, so the batch's would be lost",
        "note");
@@ -239,16 +236,16 @@ void append_mesh_codes(MeshLabel& out, const Array<std::int64_t>& in, const Supp
 }  // namespace
 
 Study compose_revision(const Study& of, const Study& added, std::int64_t revision,
-                       Version version, std::vector<std::string>* told) {
+                       Version version, std::vector<std::string>* told, const Texts& stated) {
   validate(of);
   validate(added);
   Study base = of, batch = added;
-  reconcile(base, batch);
+  reconcile(base, batch, told);
   // A prediction's rows are those it was made for (SPEC.md section 8).
   need(!base.attribution && !batch.attribution, "P7",
        "a prediction is not revised; its rows and quantities are fixed by its attribution",
        "attribution");
-  const Metadata metadata = continued(base, batch, revision);
+  const Metadata metadata = continued(base, batch, revision, stated);
   check_annotation(base, batch);
   check_new_rows(base, batch);
 
@@ -263,7 +260,7 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
     same_label(l, in, true);
     if (told != nullptr && l.role != in.role) {
       told->push_back(label_path(l.name) + " has the role \"" + l.role + "\" in the base and \"" + in.role +
-                      "\" in the batch, so the revision says only \"" + kCategoricalRole + "\"");
+                      "\" in the batch; the revision has \"" + (l.role == kCategoricalRole ? in.role : l.role) + "\"");
     }
   }
   check_displays(base, batch, told);
@@ -309,10 +306,10 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
     if (!q.reasons.empty() || !in.reasons.empty()) masked.insert(q.name);
   }
   if (told != nullptr && !only_base.empty()) {
-    told->push_back("only the base says that these are results, so the revision does not: " + only_base);
+    told->push_back("only the base says that these are results, and the revision says so of all rows: " + only_base);
   }
   if (told != nullptr && !only_batch.empty()) {
-    told->push_back("only the batch says that these are results, so the revision does not: " + only_batch);
+    told->push_back("only the batch says that these are results, and the revision says so of all rows: " + only_batch);
   }
   // The two share every support, quantity and correspondence now, so the
   // revision is the base's schema with both row counts, each at most
@@ -344,9 +341,10 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
   }
   // The batch's codes, each already a position in the one dictionary both
   // share, after the base's; counted with the rows above.
-  // What only one of the two says of a category or a quantity does not hold for all rows.
+  // What only one of the two says of a category or a quantity stays, and was told. Where they contradict each
+  // other, same_label and same_quantity have refused.
   for (RowLabel& l : next.labels) {
-    if (batch.find_label(l.name)->role != l.role) l.role = kCategoricalRole;
+    if (l.role == kCategoricalRole) l.role = batch.find_label(l.name)->role;
     const std::vector<std::int64_t>& in = batch.find_label(l.name)->codes;
     const std::vector<std::string>& theirs = batch.find_label(l.name)->categories;
     if (theirs.size() > l.categories.size()) l.categories = theirs;   // the base's, then new ones
@@ -357,7 +355,7 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
     // which same_quantity found to be the batch's.
     if (q.association == Association::Constant) continue;
     const Quantity& in = *batch.find_quantity(q.name);
-    q.result = q.result && in.result;
+    q.result = q.result || in.result;
     if (q.lower) {   // the rows of each were declared within its own
       need(*in.lower <= *q.upper && *q.lower <= *in.upper, "R3",
            quantity_path(q.name) + " has the limits " + shown(*in.lower) + " to " +

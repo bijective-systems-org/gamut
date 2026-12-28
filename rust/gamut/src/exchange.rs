@@ -115,6 +115,26 @@ impl Options {
         self.with("strict", "1".into())
     }
 
+    /// The title of the file that [`StudyView::create_revision_with`] or
+    /// [`StudyView::add_results`] writes, needed where the added study has
+    /// another than the study it is added to; likewise the three below.
+    pub fn title(self, text: &str) -> Options {
+        self.with("title", text.into())
+    }
+
+    pub fn license(self, text: &str) -> Options {
+        self.with("license", text.into())
+    }
+
+    pub fn references(self, text: &str) -> Options {
+        self.with("references", text.into())
+    }
+
+    /// Such as "solver A for runs 1 to 40, solver B for 41 to 60".
+    pub fn source(self, text: &str) -> Options {
+        self.with("source", text.into())
+    }
+
     fn with(mut self, key: &'static str, value: String) -> Options {
         self.set.insert(key, value);
         self

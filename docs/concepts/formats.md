@@ -38,8 +38,11 @@ moves a whole `gamut/1` file and reports what it cannot move.
 
 - **`gamut/1`** has each run on the disk when `add_run` returns. If an error
   ends the `with` block, the file is finished with the runs it has. If the
-  program is killed, the file opens with the runs added so far. Of runs that
-  follow one another within moments, the last can be missing then. Memory
+  program is killed, the file opens with every run that `add_run` returned for. A run
+  that was being added is not in it. Only a kill in the moment in which the last bytes of
+  a run are put in place, less than a fifth of a millisecond on a laptop, leaves a file that cannot be
+  opened. A power failure can cost more, since the system writes to the drive when it
+  suits it. If the disk is full, the run is refused and the file keeps the others. Memory
   use does not grow with the number of runs.
 - **`gamut/2`** keeps every run in memory and writes the file when the study
   is closed. An error inside the block leaves no file. Every run given so
@@ -50,8 +53,16 @@ moves a whole `gamut/1` file and reports what it cannot move.
 For a sweep that runs for hours, use `gamut/1`, or save
 every solver result first and write the `gamut/2` study from them at the
 end. [Adding runs](../guide/02-one-mesh.md#adding-runs) to a finished `gamut/1` file works on a copy that
-takes the file's place when it is closed, so a program that is killed while it adds
-leaves the file as it was.
+takes the file's place when it is closed. A program that is killed while it adds leaves the
+file as it was, **without the runs of that session**. To go on with a sweep on the next
+night, open the file for each batch of runs and close it after each:
+
+```python
+for batch in batches:                          # a few hours of runs each
+    with gamut.open("sweep.gamut", "a") as study:
+        for run in batch:
+            study.add_run(solve(run), mesh=wing)
+```
 
 A `gamut/2` study whose rows are known in advance can be written a column at a
 time. The values then go to the disk as they are given, and only the part in

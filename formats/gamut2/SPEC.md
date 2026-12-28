@@ -291,7 +291,8 @@ to the order.
   `0x1.ep+122` and int64 may never contain -9223372036854775806.
   A missing float is NaN with a reason (section 2.6).
 - Units: 1 to 255 bytes, parsing by the units grammar of `gamut/1`
-  section 13 (`1` for dimensionless). Wherever units must agree, they
+  section 13 (`1` for dimensionless). A quantity along an axis whose entries have different
+  units, such as a list of design variables, has the units `mixed` and never `1`. Wherever units must agree, they
   compare byte for byte. For example, `m/s` and `m s-1` differ.
 - A node or cell quantity names an existing support. Its fixed axes are
   existing axes, at most 8, none twice. It holds the product of all its
@@ -593,7 +594,9 @@ of a study, such as a measured Mach number.
   neighboring values then becomes one that takes the higher, and its text has to say so.
 - For a partial derivative, set `gamut_with_respect_to` to the name
   of an input with shape `[row]`. The producer supplies the derivative's
-  units. No statistic, probability or method accompanies it.
+  units. No statistic, probability or method accompanies it. The declaration does not say what was
+  held fixed, such as the lift or the angle of attack, so the derivative's
+  description (section 2.1.2) has to.
 
 **3.1** Two relationships of one target can say the same of themselves, such
 as two standard deviations without a method. The file then does not say how they
@@ -917,7 +920,8 @@ when row lengths agree.
 ### 2.9.1 Moving supports
 
 A moving support has one ordered set of N sites, N ≥ 1. A site ID
-identifies the same site across all rows. Cells, mesh labels and
+identifies the same site across all rows: the same place in the mesh, which need not be the
+same piece of material. Cells, mesh labels and
 correspondence pairs apply to every instance. The catalog contains
 absolute positions in a single unit and coordinate width D.
 
@@ -1701,8 +1705,9 @@ version ids of section 2.4.1.
 
 ### 6.1 The revision
 
-- Metadata: the base's `file_id`, note, keyed notes, description and
-  marking; `revision` = `r`; `parent_revision` = the base's revision. A base
+- Metadata: the base's `file_id`, note, keyed notes and
+  marking; its `title`, `license`, `references` and `source`, which the batch leaves out or has the same,
+  or those that the caller states for the revision (R2); `revision` = `r`; `parent_revision` = the base's revision. A base
   without `file_id` gets a new random one here, another one in each revision
   made from it, and one without `revision` counts as revision 1. The `file_id` and
   the revision of the batch are not carried. **3.1** Its `version_id` is, in
@@ -1711,10 +1716,10 @@ version ids of section 2.4.1.
   `ancestor_version_ids` where the base has a `version_id` (section 2.4.1).
 - The revision is marked when its content or storage needs it. Either input
   may be marked or not.
-- **3.1** A quantity has the role `result` in the revision when it has it in both
-  the base and the batch. In the same way a row label that is `categorical` in one of the
+- **3.1** A quantity has the role `result` in the revision when the base or the batch
+  says so and the other has no role for it. In the same way a row label that is `categorical` in one of the
   two agrees with one that is `design`, `condition` or `result` in the other, and
-  is `categorical` in the revision. What only one producer said does not hold for all rows.
+  has that role in the revision. Two roles that contradict each other are refused (R3).
   This library reports each such difference. When results are added
   (section 6.4) no row is, so both stay as in the base.
 - Long names and descriptions stay as in the base. The batch has the same or
@@ -1752,7 +1757,7 @@ version ids of section 2.4.1.
 - For either catalog keep each base selector and resolve each batch
   selector by instance ID in the combined catalog. On a changing support
   recompute row offsets in the combined row order.
-- Row labels keep their roles, except as said above. Their categories are matched by
+- Row labels keep their roles, but for one that is only `categorical` in the base, as said above. Their categories are matched by
   name, and never by their codes. The revision has the base's dictionary and then the categories that only the batch
   has, in the batch's order, so every code of the base keeps its meaning. Append each batch
   row's category as its code there, in the order of the row IDs, stored as wide as the
@@ -1807,7 +1812,7 @@ Each input is first a valid study (section 2), and so is the result.
 | Rule | Refused |
 |---|---|
 | R1 | `r` not greater than the base's revision; a base with `computed_from_version_id` (section 6.4) |
-| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, keyed notes or description, or with a long name or description other than the base's, which the revision would drop; a batch with `computed_from_version_id` (section 6.4) |
+| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note or keyed notes, or with a long name or description other than the base's, which the revision would drop; a batch with a `title`, `license`, `references` or `source` other than the base's, unless the caller states that of the revision; a batch with `computed_from_version_id` (section 6.4) |
 | R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, disagreement on cell presence; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
@@ -1957,7 +1962,7 @@ failed.
 | Rule | Refused |
 |---|---|
 | R1 | as in section 6.2: `r` not greater than the base's revision, a base that is itself a results file |
-| R2 | another marking than the base's; a note, keyed notes, title, license, source or references in the results file |
+| R2 | another marking than the base's; a note or keyed notes in the results file; a `title`, `license`, `references` or `source` there other than the base's, unless the caller states that of the revision |
 | R3 | a disagreement on anything that both files hold |
 | R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present and no status that changes; a new quantity that is an input or a constant; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
 | R6 | another value where the base already has one |

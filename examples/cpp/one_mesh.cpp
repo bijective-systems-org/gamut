@@ -49,7 +49,7 @@ int main() {
   ring.point_data["surface"] = surface;
   auto sweep = gamut::create_study("cylinder.gamut");
   sweep.set("source", "example sweep");
-  sweep.input("gamma", {{"units", "m2 s-1"}, {"role", "design"}});
+  sweep.input("gamma", {{"units", "m2 s-1"}, {"role", "condition"}});
   sweep.result("cp", {{"units", "1"}, {"at", "node"}});
   sweep.mesh_label("surface", {{"at", "node"}, {"categories", {"field", "wall"}}});
   sweep.mesh("mesh", "m");
@@ -62,7 +62,7 @@ int main() {
   sweep.close();
 
   const auto study = gamut::open_study("cylinder.gamut");
-  std::printf("%s mesh, %lld runs, %lld nodes\n", gamut::open("cylinder.gamut").type().c_str(),
+  std::printf("%lld runs, %lld nodes\n",
               (long long)study.n_rows(), (long long)*study.describe("mesh").n_points);
   std::vector<int64_t> on_wall;
   const auto zone = study.values<std::string>("surface");

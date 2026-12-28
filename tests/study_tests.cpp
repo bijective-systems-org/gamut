@@ -806,6 +806,7 @@ int main() {
   test_moved();
   test_said();
   std::filesystem::current_path(folder.parent_path());
+  std::fclose(stderr);                                 // a file in the folder by now, which Windows would keep
   std::filesystem::remove_all(folder);
   std::printf("%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;

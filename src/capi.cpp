@@ -597,12 +597,15 @@ int gamut_batch_geometry_for_member(gamut_file* f, const char* member, gamut_err
 }
 
 int gamut_batch_commit(gamut_file* f, int64_t* first_id, gamut_error* err) {
+  const DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
     Writer& w = writer_of(f);
     need(f->batch_open, "call gamut_batch_begin first");
+    w.need_as_given(f->batch);
     const int64_t id = w.add_runs(f->batch);
+    w.tell_of(f->batch);
     f->batch = Batch();
     f->batch_open = false;
     w.keep();

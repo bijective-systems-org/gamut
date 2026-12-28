@@ -62,7 +62,9 @@ elseif isunix
             'CXXFLAGS=$CXXFLAGS -std=c++17', ...
             'LDFLAGS=$LDFLAGS -Wl,-rpath,''$ORIGIN'''};
 else
-    link = {'COMPFLAGS=$COMPFLAGS /std:c++17', implib};
+    % MATLAB brings its own, older msvcp140.dll, in which a mutex that a newer compiler made
+    % without a call crashes when it is locked.
+    link = {'COMPFLAGS=$COMPFLAGS /std:c++17 /D_DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR', implib};
 end
 sources = {fullfile(here, 'gamut_mex.cpp'), 'gamut_mex'
            fullfile(root, 'formats', 'gamut2', 'matlab', 'gamutexchange_mex.cpp'), 'gamutexchange_mex'};

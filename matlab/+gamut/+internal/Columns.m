@@ -73,9 +73,11 @@ classdef (Abstract) Columns < handle
             end
             if isempty(counts), counts = {[], [], 0}; end
             width = 3;
+            left = {};
             if n > 0
                 first = gamut.internal.asMesh(mesh(1), what);
                 width = size(first.points, 2);
+                left = [fieldnames(first.pointData); fieldnames(first.cellData)];
             end
             run('writer_begin_mesh', name, o, width, n, ids, ofRow, counts{:});
             undo = onCleanup(@() run('writer_drop'));    % nothing, once it is ended
@@ -84,6 +86,10 @@ classdef (Abstract) Columns < handle
                 run('writer_shape', first);
             end
             run('writer_end');
+            if ~isempty(left)
+                gamut.internal.remark(what, ['addMesh stores the mesh and not the arrays on it, which are ' ...
+                    strjoin(left, ', ') '. Add those that you need with addQuantity or addLabel']);
+            end
         end
 
         function addQuantity(s, name, units, values, varargin)

@@ -63,6 +63,7 @@ set(GAMUT_CORE_SOURCES
   src/units.cpp
   src/sha256.cpp
   src/h5.cpp
+  src/kept_state.cpp
   src/chunk.cpp
   src/chunks.cpp
   src/schema.cpp

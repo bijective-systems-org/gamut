@@ -216,6 +216,8 @@ CHANGES = [replaced_by_another, replaced_by_an_append_without_the_lock, changed_
 def test_a_file_changed_while_it_is_appended_to_is_kept(tmp_path, change):
     p = str(tmp_path / "f.gamut")
     table(p, 2)
+    with pytest.importorskip("h5py").File(p, "r+"):
+        pass                                      # its size is from here on what h5py leaves
     s = gamut.open(p, mode="a")
     s.add_run({"a": 9.0, "member": "m0", "cl": 9.0})
     change(p)

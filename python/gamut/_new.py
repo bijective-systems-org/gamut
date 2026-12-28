@@ -48,6 +48,8 @@ def _is_text(a: Any) -> bool:
 def _texts(what: str, values: Any) -> list[str]:
     """One text per value: a category, "true" or "false" for a boolean."""
     _unmasked(what, values)
+    if np.ndim(values) > 1:
+        raise GamutError("", f"{what}: give one list of categories, not an array of shape {np.shape(values)}", what)
     out = []
     for x in np.asarray(values).reshape(-1).tolist() if not isinstance(values, (list, tuple)) else values:
         if isinstance(x, (bool, np.bool_)):
@@ -124,7 +126,10 @@ def _axis(what: str, given: Any) -> dict[str, Any]:
         given = {"labels": given}
     out = _entries(what, given)
     if "coordinates" in out:
-        out["coordinates"] = _numbers(what, out["coordinates"]).astype(np.float64)
+        given = _numbers(what, out["coordinates"])
+        out["coordinates"] = given.astype(np.float64)
+        if given.dtype == np.int64 and np.any(out["coordinates"].astype(object) != given.astype(object)):
+            raise GamutError("", f"{what}: a whole number there is too large for float64, which an axis has", what)
         if out["coordinates"].ndim != 1:
             raise GamutError("", f"{what}: coordinates are one list of numbers, not an array of shape "
                                  f"{out['coordinates'].shape}", what)
@@ -202,6 +207,7 @@ class Columns:
                    "long_name": long_name, "description": description}
         if not reference:
             entries["reference"] = False
+        arrays: list[str] = []
         if varies is None:
             first, rest = _mesh(mesh, name), iter(())
             n_shapes = 1
@@ -209,7 +215,13 @@ class Columns:
             if isinstance(mesh, Mesh) or hasattr(mesh, "cast_to_unstructured_grid") or not isinstance(mesh, Iterable):
                 raise TypeError(f"{name}: it varies, so give a mesh for each row, as a list or a generator")
             if varies == "mesh" and counts is None:
-                mesh = [_mesh(m, name) for m in mesh]
+                # A generator can give one mesh each time, which it moved, so each is kept as it is now.
+                kept = []
+                for m in mesh:
+                    m = _mesh(m, name)
+                    arrays = arrays or [*m.point_data, *m.cell_data]
+                    kept.append(m.outline())
+                mesh = kept
                 counts = [m.n_points for m in mesh], [m.n_cells for m in mesh], sum(m.cell_connectivity.size for m in mesh)
             each = iter(mesh)
             first = next(each, None)
@@ -239,6 +251,7 @@ class Columns:
             self._call("gamut_writer_begin_mesh", b(name), tree, first.points.shape[1] if first is not None else 3,
                        n_shapes, _pointer(ids), _pointer(rows), 0 if rows is None else rows.size, _pointer(sizes[0]),
                        _pointer(sizes[1]), sizes[2])
+        left = arrays or ([] if first is None else [*first.point_data, *first.cell_data])
         try:
             while first is not None:
                 points, own = _points(first)
@@ -252,6 +265,10 @@ class Columns:
             raise
         if varies == "mesh":
             self._varying.add(name)
+        if left:
+            warnings.warn(f"{name}: add_mesh stores the mesh and not the arrays on it, which are {', '.join(left[:12])}"
+                          f"{' and more' if len(left) > 12 else ''}. Add those that you need with add_quantity or add_label",
+                          stacklevel=3)
 
     @_alone
     def add_quantity(self, name: str, units: str, values: Any, *, role: str | None = None, mesh: str | None = None,
@@ -285,6 +302,9 @@ class Columns:
                    "statistic": statistic, "q": q, "method": method, "with_respect_to": with_respect_to,
                    "run_group": run_group, "long_name": long_name, "description": description}
         entries = _entries(name, {k: v for k, v in entries.items() if v is not None})
+        if isinstance(values, tuple) and len(values) == 2 and reasons is None and not isinstance(values[1], str) and \
+                np.ndim(values[1]) and _is_text(values[1]):
+            values, reasons = values
         # A list is a table of numbers, and one of arrays, or of arrays with their reasons, is parts.
         in_parts = isinstance(values, Iterator) or isinstance(values, (list, tuple)) and any(
             isinstance(v, np.ndarray) and v.ndim > 0 or isinstance(v, tuple) and len(v) == 2 and
@@ -298,12 +318,18 @@ class Columns:
             code = _lib.dtype_code(first[0])
         with _Tree(entries) as tree:
             self._call("gamut_writer_begin_quantity", b(name), tree, code)
+        ended = False
         try:
             for a, codes in itertools.chain([first] * (first is not None), (self._part(name, part) for part in parts)):
                 self._call("gamut_writer_part", _lib.dtype_code(a), a.ndim, _extents(a), _pointer(a), _pointer(codes))
+            ended = True
             self._call("gamut_writer_end")
-        except BaseException:
-            self._call("gamut_writer_drop")
+        except BaseException as e:
+            # An interrupt is raised once the core has done what it was called for.
+            if ended and isinstance(e, KeyboardInterrupt):
+                e.add_note(f"{name} was already added; do not add it again")
+            else:
+                self._call("gamut_writer_drop")
             raise
 
     @staticmethod
@@ -349,6 +375,8 @@ class Columns:
         _unmasked(name, values)
         given = np.asarray(values)
         if given.dtype.kind in "iu":
+            if given.ndim > 1 or isinstance(values, (list, tuple)) and any(isinstance(x, (bool, np.bool_)) for x in values):
+                raise GamutError("", f"{name}: give one list of whole numbers, or one of categories as text", name)
             codes = np.array(_lib.int64_exactly(given, name)).reshape(-1)
             n = codes.size
         else:
@@ -380,8 +408,8 @@ class Runs:
 
         `values` gives every input, result and label by name, in the units declared: a
         number, an array for a result on a mesh or with axes, and text for a label.
-        For a result that the run does not have, give the reason: "not observed",
-        "failed", "withheld" or "unspecified".
+        For a result that the run does not have, give NaN in gamut/1, and in gamut/2 the
+        reason: "not observed", "failed", "withheld" or "unspecified".
 
         `mesh` is the mesh of the run, a `gamut.Mesh` or a PyVista mesh, or `meshes` gives
         each by name where the study has several. A declared result that is an
@@ -408,7 +436,7 @@ class Runs:
             if name not in given and not (name is None and len(given) == 1):
                 raise GamutError("", "a shape_id goes with a mesh of the run" if name is None else
                                      f"shape_id names {name}, which is not among the meshes of the run")
-        got = ctypes.c_int64()
+        got = ctypes.c_int64(-1)
         self._call("gamut_writer_run")
         try:
             for name, value in (values or {}).items():
@@ -417,12 +445,17 @@ class Runs:
                 self._mesh(name, _mesh(m, name or "mesh"), ids.get(name, ids.get(None)))
             remark = self._call("gamut_writer_add", row_id is not None,
                                 0 if row_id is None else _lib.int64_value(row_id, "row_id"), ctypes.byref(got))
-        except BaseException:
-            self._call("gamut_writer_drop")
+            if remark:
+                warnings.warn(f"{self.path}: {remark}", stacklevel=3)
+        except BaseException as e:
+            if got.value < 0:
+                self._call("gamut_writer_drop")
+                raise
+            # An interrupt, or a warning that is raised as an error, once the core had added it.
+            self._runs += 1
+            e.add_note(f"the run was already added to {self.path}, as row {got.value}; do not add it again")
             raise
         self._runs += 1
-        if remark:
-            warnings.warn(f"{self.path}: {remark}", stacklevel=3)
         return got.value
 
     def _value(self, name: str, value: Any) -> None:
@@ -444,7 +477,7 @@ class Runs:
                    0 if shape_id is None else _lib.int64_value(shape_id, "shape_id"))
         for where, data in (("node", m.point_data), ("cell", m.cell_data)):
             for field in data:
-                args = [b(name), b(where), b(field)]
+                args = [b(name), b(where), b(field), b(m._units.get(field))]
                 if field not in self._declared:
                     a = np.zeros(1)               # named, for the core to say that it is left out
                     self._call("gamut_writer_mesh_data", *args, _lib.dtype_code(a), 1, _extents(a), _pointer(a))
@@ -452,7 +485,7 @@ class Runs:
                 values = np.asarray(data[field])
                 if _is_text(values) or values.dtype == np.bool_:
                     texts = _texts(field, values)
-                    self._call("gamut_writer_mesh_texts", *args, _lib.string_array(texts), len(texts))
+                    self._call("gamut_writer_mesh_texts", *args[:3], _lib.string_array(texts), len(texts))
                     continue
                 a = _numbers(field, values, self.format)
                 self._call("gamut_writer_mesh_data", *args, _lib.dtype_code(a), a.ndim, _extents(a), _pointer(a))
@@ -505,6 +538,7 @@ class NewStudy(Runs, Columns):
         if path is not None:
             self._call("gamut_writer_move", file_path(path))
             self.path = os.fspath(path)
+        self._call("gamut_writer_drop")           # a run that a signal handler, which closes the study, interrupted
         try:
             remark = self._call("gamut_writer_finish")
         except BaseException:
@@ -531,7 +565,7 @@ class NewStudy(Runs, Columns):
             try:
                 self.close()
             except BaseException:
-                if self.format == "gamut/1":      # a file that cannot be finished is removed
+                if self.format == "gamut/1":      # it stays unfinished with the runs it has, or goes without one
                     self._free()
                 raise
             return
@@ -546,7 +580,10 @@ class NewStudy(Runs, Columns):
         if getattr(self, "_h", None) is None:
             return
         runs, columns = self._runs, self._columns
-        self._give_up()
+        try:
+            self._give_up()
+        except GamutError:                        # one that failed, which its caller was told
+            return
         if self.format == "gamut/2" and (runs or columns) and not self._refused:
             warnings.warn(f"{self.path} was not written: its study was never closed. Use it in a with block, or call "
                           "close()", stacklevel=2)
@@ -607,7 +644,11 @@ class More(Runs):
         self.path, self._declared = os.fspath(path), declared
         self._turn = threading.RLock()
         self._h = ctypes.c_void_p()
+        if not handle:                            # NULL would open the file anew
+            raise GamutError("", f"{self.path} is closed")
         call("gamut_writer_add_to", handle, file_path(path), ctypes.byref(self._h))
+        if not handle:                            # closed by a signal handler meanwhile
+            raise GamutError("", f"{self.path} is closed")
 
     def _call(self, name: str, *args: Any) -> str:
         err = _lib._Error()
@@ -629,17 +670,21 @@ class Added(Columns):
         call("gamut_writer_of", study.handle, ctypes.byref(self._h))
 
     def _call(self, name: str, *args: Any) -> str:
-        self._study.handle                        # refused once it is released
+        if not self._h:
+            self._study.handle                    # refused, as it is released
         call(name, self._h, *args)
         return ""
 
     def _row_count(self) -> int:
         return self._study.row_count()
 
-    def __del__(self) -> None:
+    def end(self) -> None:
+        """Frees what adds the columns, before its study is."""
         h, self._h = getattr(self, "_h", None), None
         if h:
             _lib._lib.gamut_writer_free(h)
+
+    __del__ = end
 
 
 class _Notes:

@@ -290,7 +290,7 @@ Base.propertynames(::OpenStudy) = (:path, :format, :n_rows, :row_ids, :notes)
     names(study, kind)
 
 The names of one kind: "inputs", "results", "other" (quantities whose producer said
-neither), "labels", "constants", "meshes", "mesh_labels", "axes", "vectors"
+neither), "labels" (with those that are inputs, of the role "design" or "condition"), "constants", "meshes", "mesh_labels", "axes", "vectors"
 (fields that are the components of one) or "correspondences". A `gamut/1` study also
 takes "parameters", "arrays", "scalars", "node_fields" and its other groups.
 """
@@ -867,8 +867,8 @@ Adds one run to a study from the form of `GamutFile.create` that declares `input
 
 `values` gives every input, result and label by name, in the units declared: a number,
 an array for a result on a mesh or with axes, and text for a label. For a result that
-the run does not have, give the reason: "not observed", "failed", "withheld" or
-"unspecified".
+the run does not have, give NaN in `gamut/1`, and in `gamut/2` the reason: "not observed",
+"failed", "withheld" or "unspecified".
 
 `mesh` is the mesh of the run, a `GamutFile.Mesh`, or `meshes` gives each by name where the
 study has several. A declared result that is an array on it is taken from there; other
@@ -942,7 +942,7 @@ function give_mesh(w::Writer, format, declared, name, m, shape_id)
             continue
         end
         buf = present_numbers(format, v, field)
-        @put w gamut_writer_mesh_data (Cstring, Cstring, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}) cs(name) place cs(field) DTYPE[eltype(buf)] ndims(v) Int64[size(v)...] buf
+        @put w gamut_writer_mesh_data (Cstring, Cstring, Cstring, Ptr{Cvoid}, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}) cs(name) place cs(field) C_NULL DTYPE[eltype(buf)] ndims(v) Int64[size(v)...] buf
     end
 end
 
@@ -1059,7 +1059,7 @@ function add_mesh!(s::Columned, name, mesh; units, varies=nothing, shape_ids=not
         mesh isa Mesh && throw(GamutError("", "$name: it varies, so give a mesh for each row, as a vector or an iterator"))
         shapes = mesh
         if each_own && counts === nothing
-            shapes = Mesh[as_mesh(m, name) for m in mesh]
+            shapes = Mesh[copy(as_mesh(m, name)) for m in mesh]     # an iterator can give one mesh that it moves
             counts = ([m.n_points for m in shapes], [m.n_cells for m in shapes], sum(m -> length(m.cell_connectivity), shapes; init=0))
         end
     end
@@ -1074,7 +1074,11 @@ function add_mesh!(s::Columned, name, mesh; units, varies=nothing, shape_ids=not
         points === nothing || length(points) == length(cells) == n ||
             throw(GamutError("", "$name: counts has $(length(points)) numbers of points and $(length(cells)) of cells for $n shapes"))
         next = iterate(shapes)
-        width = next === nothing ? 3 : size(as_mesh(next[1], name).points, 2)
+        width, left = 3, String[]
+        if next !== nothing
+            first = as_mesh(next[1], name)
+            width, left = size(first.points, 2), String[string(k) for d in (first.point_data, first.cell_data) for k in keys(d)]
+        end
         with_tree(entries) do t
             @put w gamut_writer_begin_mesh (Cstring, Ptr{Cvoid}, Cint, Int64, Ptr{Int64}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}, Int64) cs(name) t width n orn(ids) orn(rows) len(rows) orn(points) orn(cells) corners
         end
@@ -1086,6 +1090,9 @@ function add_mesh!(s::Columned, name, mesh; units, varies=nothing, shape_ids=not
                 next = iterate(shapes, next[2])
             end
         end
+        isempty(left) || @warn "$name: add_mesh! stores the mesh and not the arrays on it, which are $(join(left, ", ")). " *
+                               "Add those that you need with add_quantity! or add_label!"
+        nothing
     end
 end
 

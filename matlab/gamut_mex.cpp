@@ -48,7 +48,7 @@ using study_calls::Refusal;
 [[noreturn]] void raise(const gamut_error& e) {
   std::string msg = e.message;
   if (e.path[0]) msg = std::string(e.path) + ": " + msg;
-  if (std::strcmp(e.rule, "E1") == 0) msg = study_calls::message_out(msg);   // the calls that gamut/2 has instead
+  if (std::strcmp(e.rule, "E1") == 0) msg = study_calls::message_out(msg, e.path);   // the calls that gamut/2 has instead
   throw Refusal{std::string("gamut:") + (e.rule[0] ? e.rule : "error"), msg};
 }
 

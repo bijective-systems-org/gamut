@@ -734,8 +734,8 @@ for varies = {'', 'points', 'mesh'}
     ok(study.addRun(values(2), mesh=moving(2, varies{1})) == 2, in('a run added with its mesh'));
     refused(ok, 'run 4: cl is missing', @() study.addRun(rmfield(values(3), 'cl'), mesh=moving(3, varies{1})));
     odd = moving(3, varies{1});
-    odd.pointData.p = 0.1 * ones(4, 1);
-    refused(ok, 'p is stored as float32', @() study.addRun(values(3), mesh=odd));
+    odd.pointData.p = 1e39 * ones(4, 1);
+    refused(ok, 'too large for float32', @() study.addRun(values(3), mesh=odd));
     refused(ok, 'numbers are needed', @() study.addRun(setfield(values(3), 'cl', @sin), mesh=moving(3, varies{1}))); %#ok<SFLD>
     refused(ok, 'not both', @() study.addRun(values(3), 'mesh', odd, 'fields', s('p', 1:4)));
     refused(ok, 'a mesh is a gamut.Mesh', @() study.addRun(values(3), 'mesh', 5));

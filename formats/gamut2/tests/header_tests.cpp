@@ -1066,7 +1066,7 @@ void test_version_3_1() {
     CHECK(g.shape_id == std::optional<int64_t>(20) && g.point_ids == (std::vector<int64_t>{7, 8, 9}));
     CHECK(g.cell_offsets == (std::vector<int64_t>{0, 3}) && g.cell_ids == std::vector<int64_t>{4});
     CHECK(view.mesh("wing", gamut::row(1)).points == (std::vector<double>{0.5, 2.5}));
-    CHECK(view.mesh("wing", gamut::shape_id(1)).n_cells() == 0);
+    CHECK(view.mesh("wing", gamut::shape_id(9)).n_cells() == 0);
     CHECK(refused([&] { view.mesh("mesh", gamut::shape_id(21)); }) != "");
   }
   const gx::ChangingBlock<float> p = read.changing_block<float>("p", "mesh", {5, 9});

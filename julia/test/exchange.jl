@@ -772,7 +772,7 @@ mktempdir() do tmp
         @test g.shape_id == 20 && g.point_ids == [7, 8, 9] && g.points == triangle && g.cell_ids == [4]
         @test g.cell_offsets == [1, 4] && g.cell_connectivity == [1, 2, 3]
         @test GamutFile.mesh(view, "mesh"; shape_id=30).points == meshes[2].points
-        @test GamutFile.mesh(view, "wing"; shape_id=1).points == [0.5; 2.5;;] && GamutFile.mesh(view, "wing"; row=1).n_cells == 0
+        @test GamutFile.mesh(view, "wing"; shape_id=X.rows(s)[2]).points == [0.5; 2.5;;] && GamutFile.mesh(view, "wing"; row=1).n_cells == 0
         @test refusal(() -> GamutFile.mesh(view, "mesh"; shape_id=1)) isa GamutError && refusal(() -> GamutFile.mesh(view, "mesh")) isa GamutError
         close(view)
         @test X.changing_block(s, "p", "mesh", Int64[9]).reasons == [0, X.FAILED, 0]

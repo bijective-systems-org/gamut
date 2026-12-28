@@ -161,6 +161,9 @@ GAMUT_API const char* gamut_exchange_format(void);
  * memory       the bytes that values read from a file may take together,
  *              half of the computer's memory by default.  A file of version
  *              3.0 has limits of its own instead
+ * title, license, references, source: where two studies are joined, the text of the
+ *              joined file.  Needed where the added study has another than the
+ *              study it is added to; other calls refuse them
  * use_model_constants "1": gamut_exchange_prepare_request_with takes the contract's
  *              constants, and the supports and axes of results, where the query
  *              states others; "0", the default, refuses such a query (P2)
@@ -824,8 +827,8 @@ GAMUT_API int gamut_exchange_checked(const gamut_exchange* s, int* all, gamut_er
  * and then batch's, with base's file_id, note, keyed notes, description
  * and marking. The base's revision is below `revision` and becomes the
  * parent. A base without file_id gets a new one and counts as revision 1.  The batch's own identity is left behind.  It has
- * no description, note or keyed notes and the
- * same marking as base (R2). Supply new row IDs and the same supports,
+ * no note or keyed notes and the same marking as base (R2).  A title, license,
+ * references or source that differs from base's is settled by the option of that name (R2). Supply new row IDs and the same supports,
  * axes, quantities (including input declarations, run groups, relationships,
  * vector components and declared precision), correspondences, row
  * labels (role) and generalisation group (rules R1 to R4).  Categories are matched
@@ -840,7 +843,7 @@ GAMUT_API int gamut_exchange_checked(const gamut_exchange* s, int* all, gamut_er
  * support match sites, cells and mesh label codes within each shared
  * instance. Values and reasons follow the resulting local site or cell
  * order. Where only one of the two says that a quantity is a result, or
- * whether a category was set or found, the new file does not say it, and the
+ * whether a category was set or found, the new file says it too, and the
  * call reports that. See SPEC.md section 6.1. Neither input changes.
  * The file is published as every new file is (see New files
  * above).  On success *appended, when not NULL, is the number of rows

@@ -136,14 +136,21 @@ class OpenStudy:
         if self._exchange is None:
             raise GamutError("", f"{self.path} is closed")
         handle = self._exchange.handle            # refused once that study is released
-        if self._core is None:
-            self._core = _view(None, handle, self.path)
-        return self._core
+        core = self._core
+        if core is None or not core.value:
+            core = self._core = ctypes.c_void_p()     # held before it is filled, for a signal handler that closes the study
+            call("gamut_study_of", None, handle, b(self.path), ctypes.byref(core))
+            if self._core is not core:
+                _lib._lib.gamut_study_close(ctypes.c_void_p(core.value))
+                raise GamutError("", f"{self.path} is closed")
+        return core
 
     def _forget(self) -> None:
         core, self._core = self._core, None
         if core is not None:
-            _lib._lib.gamut_study_close(core)
+            h = ctypes.c_void_p(core.value)
+            core.value = None                     # also where a call that a signal handler interrupted holds it
+            _lib._lib.gamut_study_close(h)
 
     @_alone
     def close(self) -> None:
@@ -174,7 +181,20 @@ class OpenStudy:
 
     def __getattr__(self, name: str) -> Any:
         """Says where a call is that people look for here."""
-        raise AttributeError(_elsewhere(self, name, _NOT_HERE), name=name, obj=self)
+        says = _elsewhere(self, name, _NOT_HERE)
+        if not name.startswith("_") and self._holds(name):
+            says += f"; its values are values({name!r})"
+        raise AttributeError(says, name=name, obj=self)
+
+    def _holds(self, name: str) -> bool:
+        try:
+            return any(name in self.names(kind) for kind in ("inputs", "results", "other", "labels", "constants", "vectors"))
+        except (GamutError, AttributeError):      # closed, or not open yet
+            return False
+
+    def __getitem__(self, name: Any) -> Any:
+        raise TypeError(f"{type(self).__name__!r} object is not subscriptable; the values of a name are values({name!r})"
+                        if isinstance(name, str) else f"{type(self).__name__!r} object is not subscriptable")
 
     def __repr__(self) -> str:
         if self._exchange is None:
@@ -215,7 +235,8 @@ class OpenStudy:
     @_alone
     def names(self, kind: str) -> list[str]:
         """The names of one kind: "inputs", "results", "other" (quantities
-        whose producer said neither), "labels", "constants", "meshes",
+        whose producer said neither), "labels" (with those that are inputs, of the role
+        "design" or "condition"), "constants", "meshes",
         "mesh_labels", "axes", "vectors" (fields that are the components of one)
         or "correspondences"."""
         return _lib.strings_out("gamut_study_names", self._view(), b(kind))
@@ -255,8 +276,10 @@ class OpenStudy:
     def create_revision(self, batch: Any, revision: int, path: Any, **options: Any) -> tuple[int, str]:
         """Writes a new file with these rows and those of `batch`, another study of
         gamut/2, as revision `revision` of this study. Returns how many rows were
-        added, and what the call remarks on. `options` are those of
-        `gamut.exchange.Study.create`: for_reader, compression and shuffle."""
+        added, and what the call remarks on. Where `batch` has another title, license,
+        references or source than this study, give the one that holds for the new file, such as
+        source="solver A for runs 1 to 40, solver B for 41 to 60". `options` are also those
+        of `gamut.exchange.Study.create`: for_reader, compression and shuffle."""
         return self._coupled().create_revision(batch, revision, path, **options)
 
     @_alone
@@ -351,6 +374,8 @@ class OpenStudy:
 
         The points and cells are read now, and each array of data when it is first
         asked for, so ask before the study is closed."""
+        if name is not None and not isinstance(name, str):
+            raise TypeError(f"mesh takes the name of a mesh; that of a row is mesh(row={name!r})")
         chosen = [x is not None for x in (row, row_id, shape_id)] + [bool(reference)]
         if sum(chosen) > 1:
             raise GamutError("", "say which mesh by one of row, row_id, shape_id and reference")
@@ -403,12 +428,6 @@ class OpenStudy:
 
 def _pointer(a: np.ndarray | None) -> Any:
     return None if a is None else a.ctypes.data_as(ctypes.c_void_p)
-
-
-def _view(file: Any, exchange: Any, path: str) -> ctypes.c_void_p:
-    handle = ctypes.c_void_p()
-    call("gamut_study_of", file, exchange, b(path), ctypes.byref(handle))
-    return handle
 
 
 def _shape(args: list[Any]) -> tuple[int, tuple[int, ...]]:

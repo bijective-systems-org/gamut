@@ -763,8 +763,20 @@ void keep_attributes_in_header(hid_t creation) {
 
 }  // namespace
 
+namespace {
+
+void need_not_writing(const std::string& path) {
+  FileState now;
+  if (state_of(path, now).empty() && KeptState::has(now)) {
+    throw Error("E1", "\"" + path + "\" is still being written; close it first");
+  }
+}
+
+}  // namespace
+
 File File::open_read(const std::string& path) {
   close_inherited();
+  need_not_writing(path);
   File f;
   // An append session that closes replaces the file by a rename, which an
   // open can meet halfway (HDF5 sees the file change under it); the file at
@@ -792,8 +804,8 @@ File File::open_read(const std::string& path) {
   if (H5Aexists(f.id_.get(), "format") > 0) {
     for (const RawAttr& a : f.attributes("/", "format")) {
       if (a.value.kind() == AttrValue::Kind::Str && a.value.as_text() == kHalfWritten) {
-        throw Error("E1", "\"" + path + "\" is not finished: the program that was writing it stopped in the middle of a "
-                          "run, or is still writing it. If it stopped, delete the file and run the job again");
+        throw Error("E1", "\"" + path + "\" is not finished: the program that was writing it stopped in the instant in "
+                          "which it stored a run, or is still writing it. If it stopped, delete the file and run the job again");
       }
     }
   }
@@ -802,6 +814,7 @@ File File::open_read(const std::string& path) {
 
 File File::open_write(const std::string& path) {
   close_inherited();
+  need_not_writing(path);
   File f;
   f.id_ = Id(H5Fopen(path.c_str(), H5F_ACC_RDWR, H5P_DEFAULT));
   if (!f.id_.valid()) {
@@ -842,6 +855,8 @@ File File::create(const std::string& path) {
        "cannot set the library version bounds");
   f.made_ = create_exclusively(path);
   // HDF5 then writes into the file made here.
+  f.kept_ = std::make_shared<KeptState>(f.made_);
+  need(KeptState::use(fapl.get(), f.kept_), "cannot set the file driver");
   f.id_ = Id(H5Fcreate(path.c_str(), H5F_ACC_TRUNC, fcpl.get(), fapl.get()));
   if (!f.id_.valid()) {
     throw Error("", "cannot write the new file \"" + path +
@@ -935,6 +950,12 @@ std::string File::discard(const std::string& path) {
   return removed(path, made, now, known);
 }
 
+bool File::is_at(const std::string& path) const {
+  FileState now;
+  if (made_.id == 0 || !state_of(path, now).empty()) return true;   // some drives give every file the number 0
+  return now.same_file(made_);
+}
+
 void File::need_not_failed() const {
   need(!failed_, "an earlier write to the file failed");
 }
@@ -948,28 +969,29 @@ void File::set_format(const char* format) {
        "cannot write the attribute \"format\"");
 }
 
-void File::change() {
-  if (changed_) return;
-  changed_ = true;
-  if (!guarded_) return;
-  set_format(kHalfWritten);
-  failed_ = H5Fflush(id_.get(), H5F_SCOPE_GLOBAL) < 0;
-  need(!failed_, "cannot flush the file");
-}
-
 void File::whole() {
-  if (!guarded_) set_format(kHalfWritten);
+  // The mark is on the disk while the rest is written over the last whole state (kept_state.hpp).
+  set_format(kHalfWritten);
   flush();
+  kept_->marked();
   set_format("gamut/1");
   flush();
-  guarded_ = true;
+  failed_ = !kept_->whole();
+  need(!failed_, "cannot write the file");
+}
+
+bool File::go_back() {
+  const std::shared_ptr<KeptState> state = kept_;
+  state->go_back();
+  descriptor_ = OwnDescriptor();   // before its number is free, as its destructor would
+  *this = File();
+  return !state->broken();
 }
 
 void File::flush() {
   need_not_failed();
   failed_ = H5Fflush(id_.get(), H5F_SCOPE_GLOBAL) < 0;
   need(!failed_, "cannot flush the file");
-  changed_ = false;
 }
 
 void File::close() {
@@ -2049,7 +2071,6 @@ void File::write(const std::string& path, DType mem,
                  const std::vector<hsize_t>& start,
                  const std::vector<hsize_t>& count, const void* data) {
   need(mem != DType::String, "strings are written with write_strings");
-  change();
   Id dset(open_dataset(path));
   Id space(H5Dget_space(dset.get()));
   need_standard(type_of(Id(H5Dget_type(dset.get())).get(), space.get()), path);
@@ -2151,7 +2172,6 @@ void File::write_chunks(const std::string& path, DType mem, const std::vector<hs
 void File::write_strings(const std::string& path, hsize_t start,
                          const std::vector<std::string>& values) {
   if (values.empty()) return;
-  change();
   Id dset;
   const DsetInfo info = opened(path, &dset, false);
   need(info.is_dataset && info.type.klass == H5T_STRING &&
@@ -2183,7 +2203,6 @@ void File::write_strings(const std::string& path, hsize_t start,
 
 void File::set_extent(const std::string& path,
                       const std::vector<hsize_t>& shape) {
-  change();
   Id dset(open_dataset(path));
   Id space(H5Dget_space(dset.get()));
   need(H5Sget_simple_extent_ndims(space.get()) == static_cast<int>(shape.size()),
@@ -2227,6 +2246,15 @@ void File::set_scale_length(const std::string& path, hsize_t length) {
   Id dset(open_dataset(path));
   const std::string name = scale_name_attribute(length);
   if (H5Aexists(dset.get(), "NAME") > 0) {
+    // In place where it is as long: an object gives out 65,535 numbers for attributes, one for each made.
+    Id old(H5Aopen(dset.get(), "NAME", H5P_DEFAULT));
+    Id kept(H5Aget_type(old.get()));
+    if (kept.valid() && H5Tget_class(kept.get()) == H5T_STRING && H5Tis_variable_str(kept.get()) == 0 &&
+        H5Tget_size(kept.get()) == name.size() + 1) {
+      need(H5Awrite(old.get(), kept.get(), name.c_str()) >= 0, "cannot write the NAME of \"" + path + "\"");
+      return;
+    }
+    old = Id();
     need(H5Adelete(dset.get(), "NAME") >= 0,
          "cannot replace the NAME of \"" + path + "\"");
   }

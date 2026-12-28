@@ -696,7 +696,8 @@ impl<'a> OpenStudy<'a> {
     }
 
     /// The names of one kind: "inputs", "results", "other" (quantities whose
-    /// producer said neither), "labels", "constants", "meshes", "mesh_labels",
+    /// producer said neither), "labels" (with those that are inputs, of the role
+    /// "design" or "condition"), "constants", "meshes", "mesh_labels",
     /// "axes", "vectors" (fields that are the components of one) or
     /// "correspondences".
     pub fn names(&self, kind: &str) -> Result<Vec<String>> {
@@ -1371,7 +1372,7 @@ impl<'a> NewStudy<'a> {
                             })?;
                         }
                         (_, Some((dtype, v))) => call(|e| unsafe {
-                            y::gamut_writer_mesh_data(w, n.as_ptr(), place.as_ptr(), f.as_ptr(), dtype, rank,
+                            y::gamut_writer_mesh_data(w, n.as_ptr(), place.as_ptr(), f.as_ptr(), ptr::null(), dtype, rank,
                                                       shape.as_ptr(), v, e)
                         })?,
                         _ => {}
@@ -1480,12 +1481,13 @@ impl<'a> NewStudy<'a> {
             Ok(Begun(w))
         };
         // The first shape says how many coordinates a point has.
-        let mut begun = None;
+        let (mut begun, mut left) = (None, Vec::new());
         for k in 0..n {
             each(k, &mut |m: &Mesh| {
                 let (offsets, units) = (m.checked(name)?, c(&m.units)?);
                 if begun.is_none() {
                     begun = Some(begin(m.dimensions)?);
+                    left = m.point_data.keys().chain(m.cell_data.keys()).cloned().collect();
                 }
                 let width = int(m.dimensions, "the coordinates per point")?;
                 call(|e| unsafe {
@@ -1497,9 +1499,14 @@ impl<'a> NewStudy<'a> {
             })?;
         }
         match begun {
-            Some(begun) => begun.end(),
-            None => begin(3)?.end(),
+            Some(begun) => begun.end()?,
+            None => begin(3)?.end()?,
         }
+        if !left.is_empty() {
+            self.remember(format!("{name}: a mesh added by itself is stored without the arrays on it, which are {}. Add those \
+                                   that you need with add_quantity or add_label", left.join(", ")));
+        }
+        Ok(())
     }
 
     /// A quantity for all rows: a value per row, or per row and node or cell; then

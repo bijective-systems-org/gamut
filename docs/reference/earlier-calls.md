@@ -49,7 +49,7 @@ now a kind of `GamutError`, so `except GamutError` placed before
 |---|---|
 | `exchange.open_study(path)` | `gamut.open(path)`, for either format |
 | `study.rows()`, `study.row_count()` | `study.row_ids`, `study.n_rows` |
-| `study.names(exchange.QUANTITIES)` | `study.names("inputs")`, `names("results")` and `names("other")`, whose producer said neither |
+| `study.names(exchange.QUANTITIES)` | `study.names("inputs")`, `names("results")`, `names("constants")` and `names("other")`, whose producer said neither input nor result |
 | `study.names(exchange.SUPPORTS)`, `ROW_LABELS`, `MESH_LABELS`, `AXES` | `study.names("meshes")`, `"labels"`, `"mesh_labels"`, `"axes"` |
 | `units, support, dims = study.describe(name)` | `study.describe(name)`, with `.units`, `.mesh`, `.at` and `.axes` |
 | `study.input(name)` | `study.describe(name).role` and `.bounds` |

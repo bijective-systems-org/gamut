@@ -1221,9 +1221,7 @@ class Mapper {
       q.relation.method = r.relation.method;
       q.relation.with_respect_to = r.relation.with_respect_to;
       if (r.rounding && plan_.round_widths.count(q.name)) q.round_bits = r.rounding->bits;
-      // gamut/1 had another place for a scalar that was set, and none for a
-      // field: a field there can hold what was imposed on a boundary.
-      q.result = kind == nullptr && study.version != Version::V3_0;
+      q.result = study.version != Version::V3_0;   // as reading the gamut/1 file says too
       study.quantities.push_back(std::move(q));
     }
     for (const auto& c : s_.constants) {

@@ -55,6 +55,9 @@ std::vector<unsigned char> converted(const Column& c, DType target, const std::s
 void need_present(const std::vector<unsigned char>& bytes, DType dtype, const std::string& name,
                   std::int64_t length);
 
+// Refuses a note that a file cannot hold.
+void need_note(const std::string& key, const AttrValue& value);
+
 // Only an append or a fresh prediction uses the declaration as an
 // instruction. Copying existing values always leaves it as metadata.
 void use_declared_rounding(Result& r);
@@ -149,11 +152,16 @@ class Writer {
   // makes every check and writes nothing (a copy checks all its batches
   // before the first is written).
   std::int64_t add_runs(const Batch& batch, bool check_only = false);
+  // For runs that a caller adds to an existing file: refuses a whole number that the type in the file would
+  // change, and tells once of what a new study would have refused and programs of Gamut 3.0 may give.
+  void need_as_given(const Batch& batch) const;
+  void tell_of(const Batch& batch);
 
   // Whether the group member `name` already has its geometry here.
   bool has_member(const std::string& name) const;
   // A rewrite of one file keeps its identity: file_id and created.
   void keep_identity(const std::string& file_id, const std::string& created);
+  void keep_unfinished();
 
   // Writes every staged partial chunk.  Reading through the same handle
   // flushes first.  When appending, the runs reach the file on close.
@@ -209,6 +217,8 @@ class Writer {
   template <class Step>
   std::int64_t writing(Step step);
   [[noreturn]] void give_up();
+  void need_room(const Batch& batch) const;
+  std::set<std::string> told_;   // by tell_of
   void need_no_runs(const std::string& what) const;
   void check_new_root_name(const std::string& name) const;
   void ensure_datasets(const Batch* first);
@@ -250,8 +260,6 @@ class Writer {
   std::unique_ptr<File> file_;
   std::string path_;
   std::unique_ptr<AppendSession> session_;   // appending: the copy written
-  std::chrono::steady_clock::time_point kept_;       // when keep last put the runs on the disk
-  std::chrono::steady_clock::duration keeping_{0};   // and how long that took
   bool unfinished_ = false;   // the file says so (spec section 11.6)
   bool added_ = false;   // appending: whether anything was, so that the copy is worth keeping
   bool finished_ = false;                    // appending: the copy is complete

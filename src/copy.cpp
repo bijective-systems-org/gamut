@@ -12,6 +12,7 @@
 
 #include "codec.hpp"
 #include "names.hpp"
+#include "notice.hpp"
 #include "reader.hpp"
 #include "validate.hpp"
 #include "writer.hpp"
@@ -879,6 +880,10 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
         const std::int64_t n = s->schema().rows;
         copy_rows(*s, *w, positions(Selection::all(), n), false, maps, false, &known);
         total += n;
+        if (!s->schema().source.empty() && s->schema().source != d->schema().source) {
+          tell(dst, "the runs of \"" + srcs[k] + "\" were added; its source, \"" + s->schema().source +
+                        "\", is not in \"" + dst + "\". Where it matters which runs came from where, say it in a label");
+        }
       });
     }
     d.reset();   // Windows replaces a file only while no one has it open
@@ -926,6 +931,8 @@ void write_copy_file(const std::string& src, const std::string& dst) {
     if (s->schema().kind == "data") {
       copy_rows(*s, *w, positions(Selection::all(), s->schema().rows), true, {}, false);
     }
+    // The copy misses what its source does, and says so too (spec section 11.6).
+    if (s->schema().unfinished) w->keep_unfinished();
     w->close();
   } catch (...) {
     w->abandon(true);

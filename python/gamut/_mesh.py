@@ -81,6 +81,7 @@ class _Data(MutableMapping):
         if a.ndim == 0 or len(a) != n:
             raise GamutError("", f"{name} needs one value per {self._what}, {n}, not an array of shape {a.shape}")
         self._held[name] = a
+        self._mesh._units.pop(name, None)         # those that it had in the study it came from
 
     def __getstate__(self) -> dict[str, Any]:     # a copy, or a pickle, has the arrays and no study
         return {**self.__dict__, "_held": dict(self), "_read": None}
@@ -178,13 +179,13 @@ class Mesh:
             raise GamutError("", "cells are three arrays, (celltypes, cell_offsets, cell_connectivity): a VTK type per "
                                  "cell; where each cell starts, with the total last; and the points of the cells")
         self.celltypes, self.cell_offsets, self.cell_connectivity = cells
+        self._units: dict[str, str] = {}          # of its values, where they came from a study
         self._point_data = _Data(point_data, mesh=self, what="point")
         self._cell_data = _Data(cell_data, mesh=self, what="cell")
         self.point_ids, self.cell_ids = point_ids, cell_ids
         self.units: str | None = None
         self.name: str | None = None
         self.shape_id: int | None = None
-        self._units: Mapping[str, str] = {}      # of its data, for to_pyvista
 
     celltypes = _whole("celltypes")
     cell_offsets = _whole("cell_offsets")
@@ -225,6 +226,14 @@ class Mesh:
     @cell_data.setter
     def cell_data(self, given: Mapping[str, Any]) -> None:
         self._cell_data = given if isinstance(given, _Data) else _Data(given, mesh=self, what="cell")
+
+    def outline(self) -> Mesh:
+        """Its points and cells as they are now, without the values on them."""
+        out = Mesh(self.points.copy(), [a.copy() for a in (self.celltypes, self.cell_offsets, self.cell_connectivity)],
+                   point_ids=None if self._point_ids is None else self._point_ids.copy(),
+                   cell_ids=None if self._cell_ids is None else self._cell_ids.copy())
+        out.units = self.units
+        return out
 
     def copy(self) -> Mesh:
         """A mesh of its own with the same points, cells and values."""
@@ -277,8 +286,10 @@ class Mesh:
                     continue
                 try:
                     theirs[name] = values
-                except ValueError:                # VTK has ASCII text alone
-                    warnings.warn(f"{name} is left out of the PyVista mesh, which holds no text beyond ASCII", stacklevel=2)
+                except ValueError as e:           # VTK has ASCII text alone
+                    text = np.asarray(values).dtype.kind in "UO"
+                    warnings.warn(f"{name} is left out of the PyVista mesh, " +
+                                  ("which holds no text beyond ASCII" if text else f"which does not take it: {e}"), stacklevel=2)
         if left:
             warnings.warn(f"left out of the PyVista mesh, which holds at most one axis beside the points or cells: "
                           f"{', '.join(left)}", stacklevel=2)

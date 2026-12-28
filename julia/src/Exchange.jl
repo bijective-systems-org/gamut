@@ -938,18 +938,23 @@ function create(s::Study, path::AbstractString; for_reader=nothing, compression=
 end
 
 """
-    Exchange.create_revision(base, batch, revision, path; for_reader=nothing, compression=nothing, shuffle=nothing)
+    Exchange.create_revision(base, batch, revision, path; title=nothing, license=nothing, references=nothing,
+                             source=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
 
 Publishes revision `revision` of `base` at a new path: its rows, then the
 rows of `batch`, a study of the same declarations without an identity.
 Returns `(appended, notice)`, the rows `batch` added and the core's notice
 after publication; a failure raises and publishes nothing. Neither study
 changes.
+
+The new file has one title, license, references and source. Where `batch` says another
+than `base`, give the text that holds for all rows, such as
+`source="solver A for runs 1 to 40, solver B for 41 to 60"`.
 """
-function create_revision(base::Study, batch::Study, revision, path::AbstractString; for_reader=nothing,
-                         compression=nothing, shuffle=nothing)
+function create_revision(base::Study, batch::Study, revision, path::AbstractString; title=nothing, license=nothing,
+                         references=nothing, source=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
     appended = Ref{Int64}(-1)
-    err = with_options(; for_reader, compression, shuffle) do o
+    err = with_options(; title, license, references, source, for_reader, compression, shuffle) do o
         @call gamut_exchange_create_revision_with (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Ptr{Cvoid}, Ref{Int64}) base batch int64(revision, "revision") cs(path) o appended
     end
     return (appended=appended[], notice=notice(err))
@@ -957,7 +962,8 @@ end
 
 """
     Exchange.add_results(base, results, revision, path; assume_same_study=false, missing=nothing, status=Dict(),
-                         for_reader=nothing, compression=nothing, shuffle=nothing)
+                         title=nothing, license=nothing, references=nothing, source=nothing, for_reader=nothing,
+                         compression=nothing, shuffle=nothing)
 
 Publishes revision `revision` of `base` at a new path with the results that
 another study, `results`, holds for some of its rows: quantities
@@ -965,7 +971,8 @@ another study, `results`, holds for some of its rows: quantities
 names the study it was computed from in the text "computed_from_version_id";
 without it, `assume_same_study=true` is your word for it. `missing`, a reason code such
 as `NOT_OBSERVED`, says why a new quantity misses the rows `results` lacks.
-`status` gives rows of `results` another category of the status label.
+`status` gives rows of `results` another category of the status label. The texts are those of
+the new file, as in [`create_revision`](@ref).
 
 Returns `(values, repeated, compared, status, notice)`: how many values `base` did
 not have, how many it had and was given again, how many inputs and row labels both
@@ -974,11 +981,12 @@ and the category of the status label for each row of `results`, or `nothing` wit
 that was filled in can still say that it failed.
 """
 function add_results(base::Study, results::Study, revision, path::AbstractString; assume_same_study=false, missing=nothing,
-                     status=Dict{Int64,String}(), for_reader=nothing, compression=nothing, shuffle=nothing)
+                     status=Dict{Int64,String}(), title=nothing, license=nothing, references=nothing, source=nothing,
+                     for_reader=nothing, compression=nothing, shuffle=nothing)
     changed = collect(Int64, keys(status))
     strs, ptrs = ordered([status[row] for row in changed], "status categories")
     added, repeated, compared = Ref{Int64}(0), Ref{Int64}(0), Ref{Int64}(0)
-    err = with_options(; for_reader, compression, shuffle) do o
+    err = with_options(; title, license, references, source, for_reader, compression, shuffle) do o
         GC.@preserve strs begin
             @call gamut_exchange_add_results (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ref{Int64}, Ref{Int64}) base results int64(revision, "revision") cs(path) assume_same_study something(missing, 0) changed ptrs length(changed) o added repeated compared
         end

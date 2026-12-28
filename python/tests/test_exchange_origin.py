@@ -598,7 +598,7 @@ def test_a_producer_can_say_what_is_a_result(tmp_path, capfd):
     exchange.repack(tmp_path / "a.gamut", tmp_path / "old.gamut", for_reader="3.0")
     old = exchange.open_study(tmp_path / "old.gamut")
     assert old.text("format_version") == "3.0" and not is_result(old, "cl")
-    # Files that say it and files that do not go together, and the revision says what both do.
+    # Files that say it and files that do not go together, and the revision says it.
     capfd.readouterr()
 
     def batch(row, said):
@@ -609,11 +609,11 @@ def test_a_producer_can_say_what_is_a_result(tmp_path, capfd):
     a.create_revision(batch(3, True), 2, tmp_path / "b.gamut")
     assert capfd.readouterr().err == ""
     a.create_revision(batch(3, False), 2, tmp_path / "c.gamut")
-    assert 'only the base says that these are results, so the revision does not: "cl", "u"' in capfd.readouterr().err
-    assert not is_result(exchange.open_study(tmp_path / "c.gamut"), "cl")
+    assert 'only the base says that these are results, and the revision says so of all rows: "cl", "u"' in capfd.readouterr().err
+    assert is_result(exchange.open_study(tmp_path / "c.gamut"), "cl")
     old.create_revision(batch(3, True), 2, tmp_path / "d.gamut")
-    assert 'only the batch says that these are results, so the revision does not: "cl", "u"' in capfd.readouterr().err
-    assert not is_result(exchange.open_study(tmp_path / "d.gamut"), "cl")
+    assert 'only the batch says that these are results, and the revision says so of all rows: "cl", "u"' in capfd.readouterr().err
+    assert is_result(exchange.open_study(tmp_path / "d.gamut"), "cl")
     wrong = exchange.new_study()
     wrong.set_rows(ids(3))
     for name in ("mach", "cl", "u"):
@@ -672,22 +672,20 @@ def test_a_category_that_was_set_or_found(tmp_path, capfd):
     assert role("a") == "condition"
     for k, (given, told) in enumerate((("condition", False), ("categorical", True))):
         a.create_revision(study(2, given), 2, tmp_path / f"b{k}.gamut")
-        assert role(f"b{k}") == given and ('the revision says only "categorical"' in capfd.readouterr().err) == told
+        assert role(f"b{k}") == "condition" and ('the revision has "condition"' in capfd.readouterr().err) == told
     for other in ("design", "result", "group"):
         assert refused(a.create_revision, study(2, other), 2, tmp_path / "no.gamut") == "R3"
     # Version 3.0 has only "categorical".
     exchange.repack(tmp_path / "a.gamut", tmp_path / "old.gamut", for_reader="3.0")
     assert role("old") == "categorical"
     exchange.open_study(tmp_path / "old.gamut").create_revision(study(2, "condition"), 2, tmp_path / "c.gamut")
-    assert role("c") == "categorical" and 'and "condition" in the batch' in capfd.readouterr().err
-    # What was found in one file and set in another is neither in a revision of both.
+    assert role("c") == "condition" and 'and "condition" in the batch' in capfd.readouterr().err
+    # What was found in one file and set in another contradict each other.
     b = exchange.open_study(tmp_path / "old.gamut")
     b.create_revision(study(2, "result"), 2, tmp_path / "found.gamut")
-    exchange.open_study(tmp_path / "found.gamut").create_revision(study(3, "condition"), 3, tmp_path / "both.gamut")
-    study(4, "condition").create(tmp_path / "set.gamut")
-    exchange.open_study(tmp_path / "set.gamut").create_revision(
-        exchange.open_study(tmp_path / "both.gamut"), 2, tmp_path / "all.gamut")
-    assert role("all") == "categorical"
+    assert role("found") == "result"
+    assert refused(exchange.open_study(tmp_path / "found.gamut").create_revision, study(3, "condition"), 3,
+                   tmp_path / "both.gamut") == "R3"
     capfd.readouterr()
 
     def contract(role):

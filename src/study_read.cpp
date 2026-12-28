@@ -153,6 +153,10 @@ Names names_two(const gamut_study& study, const std::string& kind) {
                                                                 : "other";
     if (kind == is) out.push_back(q.name);
   }
+  // An input can be a word, such as a turbulence model.  It is among the labels too.
+  for (const ex::RowLabel& l : s.labels) {
+    if (kind == "inputs" && (l.role == "design" || l.role == "condition")) out.push_back(l.name);
+  }
   return out;
 }
 
@@ -525,6 +529,7 @@ Dict describe_file(const gamut_study& s) {
   put("computed_from_version_id", m.computed_from.value_or(""));
   d["derived_from_version_ids"] = strings_value(m.derived_from);
   put("kind", study.attribution ? "prediction" : "study");
+  d["model"] = d["query"] = Value::null();
   if (study.attribution) {
     const ex::Attribution& a = *study.attribution;
     const auto source = [&](const char* key, const std::string& id, std::int64_t revision, const std::string& version) {
@@ -1473,7 +1478,7 @@ Names summary(const gamut_study& s) {
   std::vector<Line> origin;
   for (const char* key : {"model", "query"}) {
     const auto at = file.find(key);
-    if (at == file.end()) continue;
+    if (at == file.end() || at->second.kind() != Value::Kind::Dict) continue;
     const Dict& d = at->second.as_dict();
     origin.push_back({key, "", "", or_empty(d.at("file_id")) + " revision " + std::to_string(d.at("revision").as_int())});
   }
@@ -1492,17 +1497,21 @@ Names summary(const gamut_study& s) {
     }
   }
   if (one && s.schema().unfinished) {
-    origin.push_back({"unfinished", "", "", "the program that writes it has not closed it; the last runs can be missing"});
+    origin.push_back({"unfinished", "", "", "the program that writes it has not closed it, so more runs may have been planned"});
   }
   for (const char* key : {"title", "portion_marking"}) {
     if (or_empty(file.at(key)).empty()) continue;
     origin.push_back({key == std::string("title") ? key : "marking", "", "", or_empty(file.at(key))});
   }
+  std::size_t described = file.count("description") == 0 || or_empty(file.at("description")).empty() ? 0 : 1;
   for (const char* kind : {"inputs", "results", "other", "labels", "constants", "axes", "meshes", "mesh_labels",
                            "correspondences"}) {
     bool first = true;
+    const Names labels = std::strcmp(kind, "inputs") == 0 ? names(s, "labels") : Names();
     for (const std::string& name : names(s, kind)) {
+      if (std::find(labels.begin(), labels.end(), name) != labels.end()) continue;   // with the labels, by its role
       const Dict d = describe(s, name);
+      if (d.count("description") != 0 && !or_empty(d.at("description")).empty()) ++described;
       Line l{first ? kind : "", name, d.count("units") ? or_empty(d.at("units")) : "", ""};
       std::replace(l.kind.begin(), l.kind.end(), '_', ' ');
       first = false;
@@ -1557,12 +1566,35 @@ Names summary(const gamut_study& s) {
       lines.push_back(std::move(l));
     }
   }
+  // What the lines above leave out, so that nobody has to guess that it is there.
+  Names also;
+  const std::size_t noted = one ? s.one->reader->notes().size() : s.study().metadata.keyed_notes.size();
+  if (described > 0) also.push_back(std::to_string(described) + (described == 1 ? " description" : " descriptions"));
+  if (noted > 0) also.push_back(std::to_string(noted) + (noted == 1 ? " note" : " notes"));
+  Names missing;
+  if (!one) {
+    for (const ex::Quantity& q : s.study().quantities) {
+      if (!q.reasons.empty()) missing.push_back(q.name);
+    }
+  }
+  if (!missing.empty()) {
+    const std::size_t n = missing.size();
+    if (n > 6) missing.resize(5);
+    also.push_back("missing values in " + listed(missing, n > 6 ? "," : "and") +
+                   (n > 6 ? " and " + std::to_string(n - 5) + " more" : ""));
+  }
+  if (!also.empty()) {
+    std::string what;
+    for (const std::string& a : also) what += (what.empty() ? "" : ", ") + a;
+    origin.push_back({"also", "", "", what});
+  }
   std::size_t kinds = 8, wide = 0, units = 0;
   for (const Line& l : lines) {
     kinds = std::max(kinds, characters(l.kind));
     wide = std::max(wide, characters(l.name));
     units = std::max(units, characters(l.units));
   }
+  for (const Line& l : origin) kinds = std::max(kinds, characters(l.kind));
   Names out;
   const std::string is = or_empty(file.at("kind"));
   const std::string called = is == "prediction" ? "Prediction" : is == "model" ? "Model" : "Study";

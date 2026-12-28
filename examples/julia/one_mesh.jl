@@ -33,7 +33,7 @@ end
 
 cylinder = GamutFile.Mesh(points, cells; point_data=(; surface))
 GamutFile.create("cylinder.gamut"; source="example sweep",
-                 inputs=(gamma=(units="m2 s-1", role="design"),),
+                 inputs=(gamma=(units="m2 s-1", role="condition"),),
                  results=(cp=(units="1", at="node"),),
                  mesh_labels=(surface=(at="node", categories=["field", "wall"]),),
                  meshes=(mesh="m",)) do study
@@ -47,7 +47,7 @@ GamutFile.open("cylinder.gamut"; mode="a") do study
 end
 
 GamutFile.open("cylinder.gamut") do study
-    println(study.type, " mesh, ", study.n_rows, " runs, ", GamutFile.describe(study, "mesh").n_points, " nodes")
+    println(study.n_rows, " runs, ", GamutFile.describe(study, "mesh").n_points, " nodes")
     on_wall = GamutFile.values(study, "surface") .== "wall"          # true or false for each node
     lowest = minimum(GamutFile.values(study, "cp"; nodes=on_wall); dims=2)   # runs x wall nodes; each run's lowest
     println("lowest cp on the wall, by run: ", join((@sprintf("%.2f", v) for v in lowest), " "))

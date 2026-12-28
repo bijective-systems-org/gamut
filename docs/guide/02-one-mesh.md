@@ -23,7 +23,7 @@ The example writes eight runs and appends the ninth.
 ```python
 ring = gamut.Mesh(points, cells, point_data={"surface": surface})
 with gamut.create("cylinder.gamut", source="example sweep",
-                  inputs={"gamma": {"units": "m2 s-1", "role": "design"}},
+                  inputs={"gamma": {"units": "m2 s-1", "role": "condition"}},
                   results={"cp": {"units": "1", "at": "node"}},
                   mesh_labels={"surface": {"at": "node", "categories": ["field", "wall"]}},
                   meshes={"mesh": "m"}) as study:
@@ -38,7 +38,7 @@ with gamut.create("cylinder.gamut", source="example sweep",
 ```matlab
 ring = gamut.Mesh(points, cells, pointData=struct('surface', surface));
 study = gamut.create('cylinder.gamut', source="example sweep", ...
-    inputs=struct('gamma', struct('units', 'm2 s-1', 'role', 'design')), ...
+    inputs=struct('gamma', struct('units', 'm2 s-1', 'role', 'condition')), ...
     results=struct('cp', struct('units', '1', 'at', 'node')), ...
     meshLabels=struct('surface', struct('at', 'node', 'categories', ["field" "wall"])), ...
     meshes=struct('mesh', 'm'));
@@ -55,7 +55,7 @@ study.close();
 ```julia
 cylinder = GamutFile.Mesh(points, cells; point_data=(; surface))
 GamutFile.create("cylinder.gamut"; source="example sweep",
-                 inputs=(gamma=(units="m2 s-1", role="design"),),
+                 inputs=(gamma=(units="m2 s-1", role="condition"),),
                  results=(cp=(units="1", at="node"),),
                  mesh_labels=(surface=(at="node", categories=["field", "wall"]),),
                  meshes=(mesh="m",)) do study
@@ -73,7 +73,7 @@ end
 ring.point_data["surface"] = surface;
 auto sweep = gamut::create_study("cylinder.gamut");
 sweep.set("source", "example sweep");
-sweep.input("gamma", {{"units", "m2 s-1"}, {"role", "design"}});
+sweep.input("gamma", {{"units", "m2 s-1"}, {"role", "condition"}});
 sweep.result("cp", {{"units", "1"}, {"at", "node"}});
 sweep.mesh_label("surface", {{"at", "node"}, {"categories", {"field", "wall"}}});
 sweep.mesh("mesh", "m");
@@ -90,7 +90,7 @@ sweep.close();
 ring.point_data.insert("surface".into(), surface.into());
 let mut sweep = study::create("cylinder.gamut", "gamut/1")?;
 sweep.set("source", "example sweep")?;
-sweep.input("gamma", &[("units", "m2 s-1".into()), ("role", "design".into())])?;
+sweep.input("gamma", &[("units", "m2 s-1".into()), ("role", "condition".into())])?;
 sweep.result("cp", &[("units", "1".into()), ("at", "node".into())])?;
 sweep.mesh_label("surface", &[("at", "node".into()), ("categories", ["field", "wall"].into())])?;
 sweep.mesh("mesh", "m")?;
@@ -122,8 +122,11 @@ stands for the solver, returning `cp` at every node.
   ([Families](03-geometry-families.md) keep the cells and move the points;
   [changing meshes](04-changing-meshes.md) change both.) A `gamut/1` file has
   one mesh, called `mesh`.
-- Numbers are stored as float64, or as float32 where all of them are given so.
-  `"dtype"` in a declaration says otherwise.
+- Numbers are stored as float64, or as float32 where all of them are given so. A
+  `gamut/1` file takes the type of the first run. A later run of float64 is then refused, and
+  is rounded with a warning where the file was opened again to add runs. Declare `"dtype"` where
+  a solver may change it. An input of a `gamut/1` file is float64, or
+  int64 where `"dtype"` says so.
 - `at` says that a result has one value per `node` or per `cell`, and the
   length of every run's values is checked against it.
 - `cp` is given among the values of the run. It can also be on the mesh:
@@ -194,7 +197,7 @@ sweep.close()?;
 
 ```python
 with gamut.open("cylinder.gamut") as study:
-    print(f"{study.type} mesh, {study.n_rows} runs, {study.describe('mesh').n_points} nodes")
+    print(f"{study.n_rows} runs, {study.describe('mesh').n_points} nodes")
     on_wall = study.values("surface") == "wall"                # true or false for each node
     lowest = study.values("cp", nodes=on_wall).min(axis=1)     # runs x wall nodes; each run's lowest
     print("lowest cp on the wall, by run:", " ".join(f"{v:.2f}" for v in lowest))
@@ -208,7 +211,7 @@ with gamut.open("cylinder.gamut") as study:
 
 ```matlab
 study = gamut.open('cylinder.gamut');
-fprintf('%s mesh, %d runs, %d nodes\n', study.type(), study.nRows, study.describe('mesh').nPoints);
+fprintf('%d runs, %d nodes\n', study.nRows, study.describe('mesh').nPoints);
 onWall = study.values('surface') == "wall";                    % true or false for each node
 lowest = min(study.values('cp', nodes=onWall), [], 2);         % runs x wall nodes; each run's lowest
 fprintf('lowest cp on the wall, by run:%s\n', sprintf(' %.2f', lowest));
@@ -223,7 +226,7 @@ study.close();
 
 ```julia
 GamutFile.open("cylinder.gamut") do study
-    println(study.type, " mesh, ", study.n_rows, " runs, ", GamutFile.describe(study, "mesh").n_points, " nodes")
+    println(study.n_rows, " runs, ", GamutFile.describe(study, "mesh").n_points, " nodes")
     on_wall = GamutFile.values(study, "surface") .== "wall"          # true or false for each node
     lowest = minimum(GamutFile.values(study, "cp"; nodes=on_wall); dims=2)   # runs x wall nodes; each run's lowest
     println("lowest cp on the wall, by run: ", join((@sprintf("%.2f", v) for v in lowest), " "))
@@ -238,7 +241,7 @@ end
 
 ```cpp
 const auto study = gamut::open_study("cylinder.gamut");
-std::printf("%s mesh, %lld runs, %lld nodes\n", gamut::open("cylinder.gamut").type().c_str(),
+std::printf("%lld runs, %lld nodes\n",
             (long long)study.n_rows(), (long long)*study.describe("mesh").n_points);
 std::vector<int64_t> on_wall;
 const auto zone = study.values<std::string>("surface");
@@ -263,7 +266,7 @@ std::printf("\n");
 
 ```rust
 let study = study::open("cylinder.gamut")?;
-println!("{} mesh, {} runs, {} nodes", gamut::open("cylinder.gamut")?.type_()?, study.n_rows()?,
+println!("{} runs, {} nodes", study.n_rows()?,
          study.describe("mesh")?.n_points.unwrap_or(0));
 let zone = study.values::<String>("surface", ..)?;
 let on_wall: Vec<usize> = (0..zone.len()).filter(|&k| zone[k] == "wall").collect();
@@ -280,7 +283,7 @@ println!("cp at the top of the cylinder, run by run:{}",
 Each prints:
 
 ```text
-shared mesh, 9 runs, 576 nodes
+9 runs, 576 nodes
 lowest cp on the wall, by run: -3.00 -3.32 -3.66 -4.01 -4.37 -4.75 -5.14 -5.54 -5.95
 cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -1.32 -1.08 -0.86
 ```

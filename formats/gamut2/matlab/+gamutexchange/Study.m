@@ -354,6 +354,9 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
             %   gamutexchange.Study or gamut.OpenStudy of the same declarations
             %   and no identity: this study's rows, then batch's. appended is the
             %   number of rows batch added.
+            %   The new file has one title, license, references and source. Where
+            %   batch says another than this study, give the text that holds for all
+            %   rows, such as 'source', 'solver A for runs 1 to 40, solver B for 41 to 60'.
             batch = gamutexchange.internal.coupled(batch);
             [appended, notice] = gamutexchange.internal.publish('create_revision', s.Handle, batch.Handle, ...
                 revision, path, struct(varargin{:}));

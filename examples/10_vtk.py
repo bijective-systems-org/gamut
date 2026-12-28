@@ -30,7 +30,7 @@ for k, gamma in enumerate(gammas):                          # stands for the sol
     grid.save(f"{folder}/run_{k:03d}.vtu")
 
 with gamut.create("from_pyvista.gamut", source="example import",
-                  inputs={"gamma": {"units": "m2 s-1", "role": "design"}},
+                  inputs={"gamma": {"units": "m2 s-1", "role": "condition"}},
                   results={"cp": {"units": "1", "at": "node"}},
                   meshes={"mesh": "m"}) as study:
     for k, gamma in enumerate(gammas):

@@ -191,8 +191,8 @@ GAMUT_API int gamut_batch_geometry_for_member(gamut_file* f, const char* member,
 /* On success first_id, if non-NULL, receives the first assigned row id.
  * An empty batch assigns no ids. Ignore first_id in that case.
  * A new file has the runs on the disk afterwards, so that a program that is
- * stopped leaves a file with those it had; of batches that follow each other at
- * once the last can be missing then. */
+ * killed leaves a file with those it had, but for one that is killed in the moment
+ * in which the last bytes of a batch are put in place (SPEC.md section 11.6). */
 GAMUT_API int gamut_batch_commit(gamut_file* f, int64_t* first_id, gamut_error* err);
 GAMUT_API int gamut_flush(gamut_file* f, gamut_error* err);
 

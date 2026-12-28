@@ -847,9 +847,17 @@ scale before removing the old table and renaming the replacement.
 A writer that adds runs to a new file can put them on the disk as they come,
 so that a program that is killed leaves the runs it had. While it does, the root has
 the text attribute `unfinished`, whatever its text, and closing the file removes it. A finished file never has
-it. A reader reads a file that has it as any other, says that runs can be
-missing, and a validator reports W12. Opening such a file to add runs and closing it
+it. A reader reads a file that has it as any other, says that its program did
+not finish it, and a validator reports W12. Opening such a file to add runs and closing it
 finishes it. A reader that does not know the attribute ignores it (§17).
+
+A run changes several datasets, and HDF5 changes a file in many places for it. So that the file
+on the disk stays whole, this library writes the new data behind its end and holds back what replaces older
+bytes until all of the run is there. It writes those bytes in one go. In that moment the root's
+`format` is `gamut/~`, which every reader refuses (E1), and it is `gamut/1` again with the last
+of them. A program that is killed in that moment, a fraction of a millisecond for most runs, leaves a file
+that cannot be opened. One that is killed at any other time leaves every run whose addition was complete. The
+library asks nothing of the drive, so a power failure can cost more.
 
 ## 12. Model data codec
 

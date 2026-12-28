@@ -331,7 +331,7 @@ mktempdir() do folder
             m.cell_data["Normals"] = zeros(2, 3)
             @test_logs (:warn, r"not declared, so not stored: Normals") @test G.add_run!(study, given; mesh=m) == 2
             @test refused(() -> G.add_run!(study, (a=1.0, n=1, s="x"); mesh=m), "run 4: cl is missing")
-            @test refused(() -> G.add_run!(study, given; mesh=quad(moved(2); point_data=(p=fill(0.1, 4), u=ones(4, 2)), cell_data=(z=["wall", "inlet"],))), "run 4: p is stored as float32")
+            @test refused(() -> G.add_run!(study, given; mesh=quad(moved(2); point_data=(p=fill(2^24 + 1, 4), u=ones(4, 2)), cell_data=(z=["wall", "inlet"],))), "16777217 is none that float32 holds")
             @test refused(() -> G.add_run!(study, given; mesh=m, fields=(p=ones(4),)), "not both")
             given, m = run(3)
             if varies === nothing

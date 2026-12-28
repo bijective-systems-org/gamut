@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <initializer_list>
 #include <optional>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #include "file_state.hpp"
+#include "kept_state.hpp"
 #include "types.hpp"
 
 namespace gamut_core {
@@ -339,19 +341,21 @@ class File {
   // for a file with many objects (the cache holds up to 32 MB by default).
   // HDF5 offers no call that frees a cache it could not write out.
   bool failed() const { return failed_; }
-  // Whether a dataset was written or grown since the last flush: a program that is stopped
-  // now would leave some of it in the file and some not.
-  bool changed() const { return changed_; }
   // For a gamut/1 file whose runs are kept as they come (Writer::keep).  whole() puts all on
-  // the disk and says there that the file can be read; from then on, the first change after it
-  // first takes that back, so whatever a stopped program leaves half written is refused.
+  // the disk.  From then on the file there stays as it is until the next whole(), or close().
   void whole();
+  // Whether whole() put a state on the disk.  go_back() leaves a file that failed at the last one, and is
+  // false where the disk took neither the next state nor that one back.
+  bool has_whole_state() const { return kept_ != nullptr && kept_->any(); }
+  bool go_back();
   // Releases a file that `create` made at `path` and that cannot be finished,
   // and removes it, unless it is no longer the file there. Says which.
   std::string discard(const std::string& path);
   // That this file, open to be read, is the one `writer` made, so that
   // discard() may remove it.
   void made_by(const File& writer) { made_ = writer.made_; }
+  // Whether the file that `create` made is still the one at `path`, or that cannot be told.
+  bool is_at(const std::string& path) const;
   // Its size and when it was last written, as the system says now.
   FileState state() const;
   // A checksum of its first and last bytes as they are stored now, where a
@@ -542,12 +546,11 @@ class File {
   std::optional<Marked> creates_marked_;
   bool reads_marked_ = false;
 
+  std::shared_ptr<KeptState> kept_;   // of a file that `create` made
   Id id_;
   OwnDescriptor descriptor_;   // when open to write
   FileState made_;             // the file `create` made
-  void change();
   void set_format(const char* format);
-  bool changed_ = false, guarded_ = false;
   mutable bool failed_ = false;
   mutable ChunkStore chunks_;
   mutable std::set<std::string> inside_;   // datasets checked to hold their own values

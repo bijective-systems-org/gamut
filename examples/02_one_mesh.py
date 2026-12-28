@@ -36,7 +36,7 @@ def solve(gamma):
 
 ring = gamut.Mesh(points, cells, point_data={"surface": surface})
 with gamut.create("cylinder.gamut", source="example sweep",
-                  inputs={"gamma": {"units": "m2 s-1", "role": "design"}},
+                  inputs={"gamma": {"units": "m2 s-1", "role": "condition"}},
                   results={"cp": {"units": "1", "at": "node"}},
                   mesh_labels={"surface": {"at": "node", "categories": ["field", "wall"]}},
                   meshes={"mesh": "m"}) as study:
@@ -47,7 +47,7 @@ with gamut.open("cylinder.gamut", mode="a") as study:
     study.add_run({"gamma": 4.0, "cp": solve(4.0)})        # the mesh is there
 
 with gamut.open("cylinder.gamut") as study:
-    print(f"{study.type} mesh, {study.n_rows} runs, {study.describe('mesh').n_points} nodes")
+    print(f"{study.n_rows} runs, {study.describe('mesh').n_points} nodes")
     on_wall = study.values("surface") == "wall"                # true or false for each node
     lowest = study.values("cp", nodes=on_wall).min(axis=1)     # runs x wall nodes; each run's lowest
     print("lowest cp on the wall, by run:", " ".join(f"{v:.2f}" for v in lowest))

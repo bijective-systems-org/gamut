@@ -19,7 +19,7 @@ import numpy as np
 from . import _lib
 from ._lib import GamutError, Selection, b, call, file_path
 from ._new import More, new_study
-from ._open import Info, OpenStudy, _view
+from ._open import Info, OpenStudy
 
 
 def _one_row(row: Any) -> list[int]:
@@ -144,8 +144,11 @@ def _declare_array(handle: Any, name: str, value: Any, dtype: Any = None) -> Non
     with optional "role", "lower", "upper" and "dtype"."""
     spec = _spec(name, value, "array")
     has = "lower" in spec or "upper" in spec
+    length = spec.get("length", 0)
+    if isinstance(length, str) and length.isdecimal():     # as describe gives it
+        length = int(length)
     call("gamut_declare_array", handle, b(name), b(spec.get("role", "design")), b(spec.get("units")),
-         _lib.int64_value(spec.get("length", 0), f"{name}: length"),
+         _lib.int64_value(length, f"{name}: length"),
          _precision(dtype if dtype is not None else spec.get("dtype")), 1 if has else 0,
          float(_lib.real(spec.get("lower", math.nan), f"{name}: lower")),
          float(_lib.real(spec.get("upper", math.nan), f"{name}: upper")))
@@ -317,9 +320,14 @@ class Study(OpenStudy):
 
     def _view(self) -> ctypes.c_void_p:
         self._need_reader()
-        if self._core is None:
-            self._core = _view(self._handle(), None, os.fspath(self.path))
-        return self._core
+        core = self._core
+        if core is None or not core.value:
+            core = self._core = ctypes.c_void_p()     # held before it is filled, for a signal handler that closes the study
+            call("gamut_study_of", self._handle(), None, b(os.fspath(self.path)), ctypes.byref(core))
+            if self._core is not core:
+                _lib._lib.gamut_study_close(ctypes.c_void_p(core.value))
+                raise GamutError("", f"{self.path} is closed")
+        return core
 
     def __enter__(self) -> "Study":
         return self
@@ -505,6 +513,10 @@ class Study(OpenStudy):
                                  "inputs, results and meshes takes a mesh")
         if self._more is None:
             self._more = More(self._handle(), self.path, self._declared)
+        for name, value in (values or {}).items():
+            words = self._booleans(name) if isinstance(value, (bool, np.bool_)) and self._declared.get(name) == "label" else ()
+            if words:                             # those of its categories, "True" and "False"
+                values = {**values, name: words[bool(value)]}
         row = self._more.add_run(values, mesh=mesh)
         for name, value in (values or {}).items():
             if self._declared.get(name) == "label":
@@ -676,13 +688,18 @@ class Study(OpenStudy):
         return self._rows
 
     @_one_at_a_time
-    def names(self, group: str) -> list[str]:
+    def _coupled(self) -> Any:
+        raise GamutError("", f"{self.path} is a gamut/1 study, which has no revisions and takes no late results; "
+                             "gamut.append joins files of runs, and a gamut/2 study has both")
+
+    @_one_at_a_time
+    def names(self, group: str = "", *, kind: str = "") -> list[str]:
         """The names of one kind, as for every study: "inputs", "results",
         "labels", "constants", "meshes", "mesh_labels" or "vectors"; or in a group
         of gamut/1: "parameters", "arrays", "scalars", "node_fields",
         "cell_fields", "node_labels", "cell_labels", "tables" or "models"."""
         self._need_reader()
-        return OpenStudy.names(self, group)
+        return OpenStudy.names(self, kind or group)
 
     @_one_at_a_time
     def describe(self, name: str | None = None) -> Info:
@@ -1073,7 +1090,9 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
       several. One that describes another names it in "of", with "statistic", "std" or
       "quantile" with "q", and a "method"; or "with_respect_to" an input.
     - Of both: "dtype", "float32", "float64" or "int64". Without it numbers are stored as float64,
-      whole ones too, or as float32 where all of them are given so; a whole number that
+      whole ones too, or as float32 where all of them are given so (in gamut/1 where the first
+      run gives them so, and a later one of float64 is then refused; an input there is
+      float64 or int64); a whole number that
       would be rounded is refused. "vector", as `["x", "y", "z"]`, for one column per
       direction, stored as a field each; "axes", the names of others in `axes`;
       "long_name", a name for people, and "description". gamut/1 has no axes, long
@@ -1214,10 +1233,12 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
         precision = dict(precision or {})
         round_bits = dict(round_bits or {})
         if compression is not True:
-            level = 0 if compression is False else _lib.int64_value(compression, "compression")
-            if not 0 <= level <= 9:
-                raise GamutError("", f"compression is a level from 0 to 9, not {level}")
-            call("gamut_set_compression", handle, level, int(level > 0))
+            level = compression
+            if isinstance(level, (bool, np.bool_)) or not isinstance(level, (int, np.integer)) or not 0 <= level <= 9:
+                level = 1 if compression else 0   # as Gamut 3.0 took all of these
+                if compression is not False:
+                    _no_effect(f"compression is True, False or a level from 0 to 9, and {compression!r} is taken as {bool(compression)}")
+            call("gamut_set_compression", handle, int(level), int(level > 0))
         for key, value in (("title", title), ("license", license),
                            ("references", references), ("source", source),
                            ("portion_marking", portion_marking)):
@@ -1296,7 +1317,7 @@ def _open_two(path: str, threads: int, check: str | None, memory: int | None) ->
         # file is by this one.
         if e.rule.startswith("E") or e.rule == "X1" and not e.message.startswith("the file "):
             return None
-        raise
+        raise GamutError("E1", f"{path} is no file that Gamut reads: {e.message}") from None
     if kind == exchange.CONTRACT:
         raise GamutError("E1", f"{path} is a model of gamut/2, not a study; open it with gamut.exchange.open_contract")
     if threads != 1:
@@ -1337,12 +1358,12 @@ def open(path: str, mode: str = "r", threads: int = 1, *, check: str | None = No
         return study
     if mode == "a":
         if threads != 1:
-            raise GamutError("", "threads is for reading; leave it out with mode \"a\"")
+            _no_effect("threads is for reading, so it has no effect with mode \"a\"")
         reader = open(path, "r", check=check, memory=memory)
         if not isinstance(reader, Study):
             reader.close()
             raise GamutError("E1", f"{path} is a gamut/2 file, which is never changed in place; "
-                                 "gamut.exchange.open_study(path).create_revision writes a new file with the added runs")
+                                 "study.create_revision writes a new file with the added runs (guide, \"Add runs or results\")")
         kind, per = reader._mesh_kind, reader._per
         tables, declared = {}, None
         try:

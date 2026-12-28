@@ -924,7 +924,9 @@ class _Handle:
         """Release the handle once. Releasing a view leaves its owner open."""
         h, self._h = self._h, None
         if h is not None and self._owner is None:
-            self._lib._fn[self._release](h)
+            freed = C.c_void_p(h.value)
+            h.value = None                        # also where a call that a signal handler interrupted holds it
+            self._lib._fn[self._release](freed)
 
     def _live(self) -> C.c_void_p:
         if self._owner is not None:
@@ -936,11 +938,12 @@ class _Handle:
 
 def _study(value, what: str) -> C.c_void_p:
     """The handle of a study given to another call."""
-    value = getattr(value, "_exchange", value)    # that of a study from gamut.open
-    if not isinstance(value, Study):
-        raise TypeError(f"{what}: a study of gamut.exchange is required (new_study or open_study), "
-                        f"not a {type(value).__module__}.{type(value).__name__}")
-    return value.handle
+    given = getattr(value, "_exchange", value)    # that of a study from gamut.open
+    if not isinstance(given, Study):
+        kind = " (a gamut/1 study)" if getattr(value, "_exchange", value) is None else ""
+        raise TypeError(f"{what}: a study of gamut.exchange is required (new_study or open_study), or a gamut/2 one of "
+                        f"gamut.open, not a {type(value).__module__}.{type(value).__name__}{kind}")
+    return given.handle
 
 
 class Study(_Handle):
@@ -1135,6 +1138,12 @@ class Study(_Handle):
         node or cell, as `gamut.NewStudy.add_label` takes it, with the words role,
         categories, mesh, at, long_name and description. The rows are set first."""
         self._columns().add_label(name, values, **words)
+
+    def release(self) -> None:
+        """Release the handle once. Releasing a view leaves its owner open."""
+        if self._added is not None:
+            self._added.end()                     # it refers to this one
+        super().release()
 
     def _columns(self):
         from ._new import Added
@@ -1443,16 +1452,22 @@ class Study(_Handle):
         return err.message.decode("utf-8", "replace")
 
     def create_revision(self, batch: Study, revision: int,
-                        path: str | os.PathLike[str], *, for_reader: str | None = None,
+                        path: str | os.PathLike[str], *, title: str | None = None, license: str | None = None,
+                        references: str | None = None, source: str | None = None, for_reader: str | None = None,
                         compression: int | None = None,
                         shuffle: bool | None = None) -> tuple[int, str]:
         """Publishes revision `revision` of this study with batch's rows at a
         new path. Returns the rows added and the library's notice after
         publication ("" when it has none); a failure raises and publishes
-        nothing. The options are those of create."""
+        nothing.
+
+        The new file has one title, license, references and source. Where batch says
+        another than this study, give the text that holds for all rows, such as
+        source="solver A for runs 1 to 40, solver B for 41 to 60". The other options
+        are those of create."""
         appended = _I64(-1)
-        with _Options(self._lib, for_reader=for_reader, compression=compression,
-                      shuffle=shuffle) as options:
+        with _Options(self._lib, title=title, license=license, references=references, source=source,
+                      for_reader=for_reader, compression=compression, shuffle=shuffle) as options:
             err = self._call("gamut_exchange_create_revision_with", _study(batch, "batch"),
                              _int64(revision, "revision"), _path(path), options,
                              C.byref(appended))
@@ -1460,7 +1475,9 @@ class Study(_Handle):
 
     def add_results(self, results: Study, revision: int, path: str | os.PathLike[str], *,
                     assume_same_study: bool = False, missing: str | None = None,
-                    status: dict[int, str] | None = None, for_reader: str | None = None,
+                    status: dict[int, str] | None = None, title: str | None = None,
+                    license: str | None = None, references: str | None = None, source: str | None = None,
+                    for_reader: str | None = None,
                     compression: int | None = None, shuffle: bool | None = None) -> Added:
         """Publishes revision `revision` of this study at a new path with the
         results that another study, `results`, holds for some of
@@ -1476,7 +1493,10 @@ class Study(_Handle):
         `missing` is the reason, one of REASON_NAMES, why a new quantity
         misses the rows that `results` lacks. `status` gives rows of
         `results` another category of the status label. Look at the status
-        returned: a row that was filled in can still say it failed."""
+        returned: a row that was filled in can still say it failed.
+
+        `title`, `license`, `references` and `source` are those of the new file, needed
+        where `results` says another than this study, as in create_revision."""
         reason = 0
         if missing is not None:
             codes = {name: code for code, name in REASON_NAMES.items() if code != PRESENT}
@@ -1487,8 +1507,8 @@ class Study(_Handle):
         rows = np.array([_int64(r, "status row") for r in changed], dtype=np.int64)
         categories = _names(list(changed.values()), "status categories")
         added, repeated, compared = _I64(), _I64(), _I64()
-        with _Options(self._lib, for_reader=for_reader, compression=compression,
-                      shuffle=shuffle) as options:
+        with _Options(self._lib, title=title, license=license, references=references, source=source,
+                      for_reader=for_reader, compression=compression, shuffle=shuffle) as options:
             err = self._call("gamut_exchange_add_results", _study(results, "results"),
                              _int64(revision, "revision"), _path(path), int(assume_same_study), reason,
                              _i64p(rows), _strings(categories), rows.size, options,

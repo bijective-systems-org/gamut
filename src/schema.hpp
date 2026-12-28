@@ -133,7 +133,8 @@ struct Model {
 };
 
 // The root attribute of a file while runs are added to it (spec section 11.6).
-const char kUnfinished[] = "unfinished";
+const char kUnfinished[] = "unfinished";   // the root attribute, and the text that this library gives it
+const char kNotClosed[] = "the program that writes this file has not closed it";
 
 struct Schema {
   std::string kind = "data";      // data | model

@@ -15,7 +15,7 @@ examples (`polar.gamut`, `cylinder.gamut`) and the documents in
 $ gamut info cylinder.gamut
 Study 'cylinder.gamut' (gamut/1)
   rows         9, IDs 0, 1, 2, 3, ...
-  inputs       gamma    m2 s-1  one per row, design; values 0 to 4
+  inputs       gamma    m2 s-1  one per row, condition; values 0 to 4
   results      cp       1       at the nodes of the mesh
   meshes       mesh     m       the same in every row, 576 points, 528 cells
   mesh labels  surface          at the nodes of the mesh: field and wall

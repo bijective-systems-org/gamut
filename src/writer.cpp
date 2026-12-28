@@ -18,6 +18,7 @@
 #include "codec.hpp"
 #include "names.hpp"
 #include "nearest.hpp"
+#include "notice.hpp"
 #include "reader.hpp"
 #include "sha256.hpp"
 #include "units.hpp"
@@ -785,8 +786,7 @@ void Writer::set_attribute(const std::string& name, const std::string& value) {
   if (name == "evaluated_from") schema_.evaluated_from = value;
 }
 
-void Writer::set_note(const std::string& key, const AttrValue& value) {
-  need_open();
+void need_note(const std::string& key, const AttrValue& value) {
   const std::string problem = name_problem(key);
   need(problem.empty(), "E8", "the note key \"" + key + "\"" + problem, key);
   need(value.kind() != AttrValue::Kind::Str || valid_utf8(value.as_text()), "E3",
@@ -797,6 +797,11 @@ void Writer::set_note(const std::string& key, const AttrValue& value) {
              " bytes, and a note holds at most " + std::to_string(max_text_attribute_bytes(key)) +
              "; keep a longer text in a file of its own, or as a private record", key);
   }
+}
+
+void Writer::set_note(const std::string& key, const AttrValue& value) {
+  need_open();
+  need_note(key, value);
   writing([&] {
     file_->make_group("/notes");
     // A note is not a boolean (spec section 9.2): 1 or 0.
@@ -1752,7 +1757,12 @@ void Writer::give_up() {
   failure_ = "out of memory";   // stays when there is none for the rest
   pending_.clear();
   std::string left;   // of the file, for the message
-  if (created_) left = file_->discard(path_);
+  if (created_) {
+    const bool kept = file_->has_whole_state();
+    left = !kept                ? file_->discard(path_)
+           : file_->go_back() ? "\"" + path_ + "\" keeps the runs that were added before"
+                              : "\"" + path_ + "\" was left as the failed write left it, and may not open";
+  }
   file_.reset();
   session_.reset();   // an append's copy goes and the file stays as it was
   std::string rule, path, why = "cannot write the file (no space left on the device?)";
@@ -1790,6 +1800,46 @@ std::int64_t Writer::writing(Step step) {
   return result;
 }
 
+void Writer::need_as_given(const Batch& batch) const {
+  if (session_ == nullptr) return;
+  for (const Result& r : schema_.results) {
+    const auto given = batch.values.find(r.name);
+    if (given == batch.values.end() || r.dtype != DType::Float32 || !is_int(given->second.dtype)) continue;
+    for (std::int64_t i = 0; i < given->second.count; ++i) {
+      const std::int64_t x = int_at(given->second, static_cast<std::size_t>(i));
+      const float there = static_cast<float>(x);
+      if (there < 9223372036854775808.0f && static_cast<std::int64_t>(there) == x) continue;
+      throw Error("E4", r.name + ": the whole number " + std::to_string(x) + " is none that float32 holds, the type of " +
+                            r.name + " in the file; give it as a float32 that is near enough", r.name);
+    }
+  }
+}
+
+void Writer::tell_of(const Batch& batch) {
+  if (session_ == nullptr || batch.runs == 0) return;
+  const auto say = [&](const std::string& name, const std::string& what) {
+    if (told_.insert(name + what).second) tell(path_, "\"" + path_ + "\": " + name + " " + what);
+  };
+  for (const Result& r : schema_.results) {
+    const auto given = batch.values.find(r.name);
+    if (given == batch.values.end()) {
+      say(r.name, "was not given with a run, so its value there is NaN");
+      continue;
+    }
+    if (!is_float(given->second.dtype)) continue;
+    bool infinite = false, negative = false, rounded = false;
+    for (std::int64_t i = 0; i < given->second.count; ++i) {
+      const double v = float_at(given->second, static_cast<std::size_t>(i));
+      rounded = rounded || (r.dtype == DType::Float32 && !std::isnan(v) && static_cast<float>(v) != v);
+      infinite = infinite || std::isinf(v);
+      negative = negative || v < 0;
+    }
+    if (rounded) say(r.name, "is float32 in the file, so its float64 values are rounded");
+    if (infinite) say(r.name, "was given as infinity in a run, and is stored so");
+    if (negative && r.relation.statistic == "std") say(r.name, "is a standard deviation, and was given a negative value, which is stored");
+  }
+}
+
 std::int64_t Writer::add_runs(const Batch& batch, bool check_only) {
   const bool before = added_;
   const std::int64_t result = writing([&] { return commit(batch, check_only); });
@@ -1798,25 +1848,22 @@ std::int64_t Writer::add_runs(const Batch& batch, bool check_only) {
 }
 
 void Writer::keep() {
-  using Clock = std::chrono::steady_clock;
-  const Clock::time_point now = Clock::now();
   if (session_ != nullptr) return;
-  // What is in the file in part is put there whole.  Runs that are only in memory can wait.
-  if (!file_->changed() && keeping_ > std::chrono::milliseconds(2) && now - kept_ < 10 * keeping_) return;
   if (!unfinished_) {
     unfinished_ = true;
-    file_->write_attr("/", kUnfinished, AttrValue::text("the program that writes this file has not closed it"));
+    file_->write_attr("/", kUnfinished, AttrValue::text(kNotClosed));
   }
   flush();
-  file_->whole();
-  kept_ = Clock::now();
-  keeping_ = kept_ - now;
 }
 
 void Writer::flush() {
   need_own_process();
   const bool before = added_;
-  writing([&] { write_pending(); return 0; });
+  writing([&] {
+    write_pending();
+    if (created_ && unfinished_) file_->whole();
+    return 0;
+  });
   added_ = before;
 }
 
@@ -1824,6 +1871,27 @@ void Writer::close() {
   if (closed_ && failure_.empty()) return;
   need_own_process();
   writing([&] { finish(); return 0; });
+}
+
+// A write that fails partway spoils the file, so a disk without room is found before one starts.
+void Writer::need_room(const Batch& batch) const {
+  std::uintmax_t bytes = 0;
+  for (const auto& kv : batch.values) bytes += kv.second.bytes.size();
+  const auto of = [&](const Geometry& g) {
+    bytes += g.points.bytes.size() + g.types.size() + 8 * (g.offsets.size() + g.connectivity.size());
+    for (const auto& kv : g.labels) bytes += 8 * kv.second.size();
+  };
+  for (const Geometry& g : batch.run_geometry) of(g);
+  for (const auto& kv : batch.member_geometry) of(kv.second);
+  std::error_code ec;
+  const auto folder = std::filesystem::absolute(std::filesystem::u8path(path_), ec).parent_path();
+  const std::uintmax_t left = std::filesystem::space(folder, ec).available;
+  if (ec || left == static_cast<std::uintmax_t>(-1)) return;
+  // The chunks that the runs before did not fill are written again beside themselves.
+  const std::uintmax_t wanted = 2 * bytes + (std::uintmax_t(4) << 20);
+  need(left >= wanted, "",
+       "the disk of \"" + path_ + "\" has " + std::to_string(left >> 20) + " MB left, and adding this can take " +
+           std::to_string((wanted >> 20) + 1) + " MB; nothing was added. Make room and add it again");
 }
 
 std::int64_t Writer::commit(const Batch& batch, bool check_only) {
@@ -2147,6 +2215,10 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   }
   // the guard puts back what was resolved
   if (check_only) return new_ids ? static_cast<std::int64_t>(next_id_) : batch.ids.front();
+  need(!created_ || file_->is_at(path_), "",
+       "\"" + path_ + "\" is no longer there: something removed or replaced it while its runs were being added. They are "
+           "lost with it; write them to a new file");
+  need_room(batch);
   // --- write -----------------------------------------------------------------
   if (!datasets_ready_) {
     restore.active = false;
@@ -2361,6 +2433,11 @@ void Writer::keep_identity(const std::string& file_id, const std::string& create
   schema_.created = created;
 }
 
+void Writer::keep_unfinished() {
+  need_open();
+  file_->write_attr("/", kUnfinished, AttrValue::text(kNotClosed));
+}
+
 void Writer::add_model(const std::string& id, const std::string& type,
                        const std::vector<std::string>& inputs, const Dict& numbers,
                        const std::string& repr) {
@@ -2516,6 +2593,8 @@ void Writer::finish() {
     publish();
     return;
   }
+  need(!created_ || file_->is_at(path_), "",
+       "\"" + path_ + "\" is no longer there: something removed or replaced it while it was being written");
   // Checked before anything is written, so a refused close can be fixed
   // (add the model, set the mesh) and tried again.
   if (!datasets_ready_) {

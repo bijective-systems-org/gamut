@@ -5,7 +5,7 @@
 One set of calls now writes and reads studies of both formats. `gamut/2` files
 are compressed, carry checksums and have no size limits, and a study can be
 larger than the computer's memory. Results that arrive later can be added to a
-study. `gamut/1` stays the default, and its files do not change.
+study. `gamut/1` stays the default, and a finished file is as before.
 
 Calls released in 3.0 keep working through 3.x, without a warning.
 
@@ -31,7 +31,13 @@ Calls released in 3.0 keep working through 3.x, without a warning.
 - `gamut.open(path, "a")` adds runs to a `gamut/1` study with the same `add_run`, mesh and
   fields included.
 - A `gamut/1` file has each run on the disk when `add_run` returns, so a program that is
-  killed leaves the runs it had.
+  killed, or a disk that is full, leaves the runs it had. [Two formats](https://bijective-systems-org.github.io/gamut/concepts/formats.html)
+  names the one short moment in which a kill still costs the file.
+- `create_revision` and `add_results` take `title`, `license`, `references` and `source`
+  for the new file, which are needed where the two files say different things.
+- `study.names("inputs")` has the labels that are inputs too, such as a turbulence model.
+- Runs that bring shapes of their own give them the row IDs as shape IDs, unless
+  `shape_id` says otherwise, so that two such files can be joined.
 - A call that is refused leaves the study as it was, and a run that `add_run` accepts can
   be saved: what the file would refuse is refused with the run that brings it.
 - The units of a mesh that came from a study are compared with those declared.

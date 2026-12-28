@@ -2003,10 +2003,10 @@ int gamut_exchange_create_revision_with(const gamut_exchange* base, const gamut_
     const std::string target = text_in(path, kMaxPathBytes, "the path");
     need(!target.empty(), "the path is empty");
     const ex::Study& rows = own_study(batch);
-    const ex::WriteOptions how = write_options(options);
+    const ex::WriteOptions how = write_options(options, true);
     std::vector<std::string> told;
-    const ex::Study next =
-        ex::compose_revision(own_study(base), rows, revision, how.version, &told);
+    const ex::Study next = ex::compose_revision(own_study(base), rows, revision, how.version, &told,
+                                                options != nullptr ? options->texts : ex::Texts());
     // Once published, nothing here throws: what was left untidied goes
     // straight into the cleared message, and the count is set last.
     ex::publish_study(next, target, message_of(err), message_size(err), how);
@@ -2042,7 +2042,8 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
     const std::vector<std::string> categories =
         names_in(status_categories, n_status, kAnyCount, "status categories");
     for (std::size_t k = 0; k < rows.size(); ++k) how.status.emplace_back(rows[k], categories[k]);
-    const ex::WriteOptions how_written = write_options(options);
+    if (options != nullptr) how.texts = options->texts;
+    const ex::WriteOptions how_written = write_options(options, true);
     need(how_written.version != ex::Version::V3_0,
          "a file for Gamut 3.0 cannot say what results were added to; write it for 3.1, and repack "
          "that file for 3.0 where an older reader needs it");

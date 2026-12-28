@@ -281,7 +281,7 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "gamut_writer_value": (_I, [_P, _S, _I, _I, ctypes.POINTER(_L), _P, _E]),
     "gamut_writer_text": (_I, [_P, _S, _S, _E]),
     "gamut_writer_mesh": (_I, [_P, _S, _S, _L, _I, _I, _P, _P, _L, _P, _P, _L, _P, _P, _I, _L, _E]),
-    "gamut_writer_mesh_data": (_I, [_P, _S, _S, _S, _I, _I, ctypes.POINTER(_L), _P, _E]),
+    "gamut_writer_mesh_data": (_I, [_P, _S, _S, _S, _S, _I, _I, ctypes.POINTER(_L), _P, _E]),
     "gamut_writer_mesh_texts": (_I, [_P, _S, _S, _S, _SS, _L, _E]),
     "gamut_writer_add": (_I, [_P, _I, _L, ctypes.POINTER(_L), _E]),
     "gamut_writer_rows": (_I, [_P, _P, _L, _E]),

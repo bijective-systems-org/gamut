@@ -573,8 +573,8 @@ void Validator::root_attrs() {
     add("E1", "", "kind must be data or model, and is \"" + kind_ + "\"");
   }
   if (!root.text(kUnfinished).empty()) {
-    add("W12", "", "the program that writes the file has not closed it. If it stopped, the file has the runs added until "
-                   "then, and the last ones can be missing");
+    add("W12", "", "the program that writes the file has not closed it. If it stopped, the file has the runs that were added "
+                   "until then");
   }
   for (const char* req : {"writer", "created", "file_id"}) {
     if (!root.has(req)) add("E2", "", std::string("the file needs the attribute ") + req);

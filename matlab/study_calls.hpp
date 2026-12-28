@@ -75,23 +75,33 @@ inline std::string word_in(const std::string& given, const std::string& what) {
   return given;
 }
 
-// A message of the core with MATLAB's words in it: whole words, and none in
-// quotation marks, which hold what the caller gave.
-inline std::string message_out(std::string s) {
-  for (const auto& [here, core] : spellings()) {
-    const auto part = [&](std::size_t i) {
-      return i < s.size() && (std::isalnum(static_cast<unsigned char>(s[i])) || s[i] == '_' || s[i] == '"');
+// A message of the core with MATLAB's words in it: whole words, and none that is the caller's own,
+// which stand in quotation marks, in a path, or are the name that the message is about.
+inline std::string message_out(const std::string& s, const std::string& about = "") {
+  std::string out;
+  bool quoted = false;
+  for (std::size_t i = 0; i < s.size();) {
+    const auto of_word = [&](std::size_t k) {
+      return k < s.size() && (std::isalnum(static_cast<unsigned char>(s[k])) || s[k] == '_' || s[k] == '/' || s[k] == '\\');
     };
-    for (std::size_t at = s.find(core); at != std::string::npos; at = s.find(core, at)) {
-      if ((at > 0 && part(at - 1)) || part(at + core.size())) {
-        at += core.size();
-        continue;
-      }
-      s.replace(at, core.size(), here);
-      at += here.size();
+    if (!of_word(i)) {
+      if (s[i] == '"') quoted = !quoted;
+      out += s[i++];
+      continue;
     }
+    std::size_t end = i;
+    while (of_word(end)) ++end;
+    std::string word = s.substr(i, end - i);
+    for (const auto& [here, core] : spellings()) {
+      if (!quoted && word == core && word != about) {
+        word = here;
+        break;
+      }
+    }
+    out += word;
+    i = end;
   }
-  return s;
+  return out;
 }
 
 // A key of a description as a field: n_points is nPoints.
@@ -583,7 +593,7 @@ class Calls {
     } catch (const gamut::Error& e) {
       std::string m = e.what();
       if (!e.rule().empty()) m.erase(0, e.rule().size() + 2);   // the identifier has it
-      throw Refusal{"gamut:" + (e.rule().empty() ? std::string("error") : e.rule()), message_out(m)};
+      throw Refusal{"gamut:" + (e.rule().empty() ? std::string("error") : e.rule()), message_out(m, e.path())};
     }
   }
 
@@ -1088,7 +1098,7 @@ class Calls {
                         : known->second.mesh_label ? whole(whole_numbers(v, name))
                                                    : numbers(v, name, std::max<std::size_t>(known->second.rank, 1));
       call([&](gamut_error* e) {
-        return gamut_writer_mesh_data(w.study.get(), mesh.c_str(), where, name.c_str(), n.dtype,
+        return gamut_writer_mesh_data(w.study.get(), mesh.c_str(), where, name.c_str(), nullptr, n.dtype,
                                       static_cast<int>(n.shape.size()), address(n.shape), address(n.bytes), e);
       });
     }

@@ -23,7 +23,7 @@ solve = @(gamma) 1 - ((cos(t) .* (1 - 1 ./ r.^2)).^2 ...                 % stand
 
 ring = gamut.Mesh(points, cells, pointData=struct('surface', surface));
 study = gamut.create('cylinder.gamut', source="example sweep", ...
-    inputs=struct('gamma', struct('units', 'm2 s-1', 'role', 'design')), ...
+    inputs=struct('gamma', struct('units', 'm2 s-1', 'role', 'condition')), ...
     results=struct('cp', struct('units', '1', 'at', 'node')), ...
     meshLabels=struct('surface', struct('at', 'node', 'categories', ["field" "wall"])), ...
     meshes=struct('mesh', 'm'));
@@ -37,7 +37,7 @@ study.addRun(struct('gamma', 4, 'cp', solve(4)));     % on the mesh that the fil
 study.close();
 
 study = gamut.open('cylinder.gamut');
-fprintf('%s mesh, %d runs, %d nodes\n', study.type(), study.nRows, study.describe('mesh').nPoints);
+fprintf('%d runs, %d nodes\n', study.nRows, study.describe('mesh').nPoints);
 onWall = study.values('surface') == "wall";                    % true or false for each node
 lowest = min(study.values('cp', nodes=onWall), [], 2);         % runs x wall nodes; each run's lowest
 fprintf('lowest cp on the wall, by run:%s\n', sprintf(' %.2f', lowest));

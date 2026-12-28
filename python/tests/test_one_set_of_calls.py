@@ -958,15 +958,18 @@ def test_what_a_vector_is_as_a_whole(tmp_path):
         study.add_quantity("at", "m", np.ones((1, 9, 3)), mesh="w", vector=["x", "y", "z"])
     for more in ([], ["--json"]):
         assert cli.main(["info", str(tmp_path / "p"), *more]) == 0
-    # A name that the format lets a vector share with another thing hides none of its fields.
+    # A vector is read by its name, so nothing else in the study has it.
     with exchange.new_study() as built:
         built.set_rows(ids(0))
         built.add_mesh("w", grid(), units="m")
         built.add_quantity("u", "1", np.ones(1))
         for c in "xy":
             built.add_quantity(f"u_{c}", "1", np.ones((1, 9)), mesh="w")
-            built.set_component(f"u_{c}", "u", c)
-        assert list(built.mesh(row=0).point_data) == ["u_x", "u_y"]
+            refused("give one of them another name", built.set_component, f"u_{c}", "u", c)
+            built.set_component(f"u_{c}", "speed", c)
+        refused('"speed" already names a vector', built.add_quantity, "speed", "1", np.ones(1))
+        refused('"speed" already names a vector', built.add_label, "speed", ["a"])
+        assert list(built.mesh(row=0).point_data) == ["speed"]
 
 
 def test_ids_do_not_replace_a_field_in_pyvista():
@@ -1151,8 +1154,8 @@ def test_runs_are_added_to_a_file_with_the_same_call(tmp_path, varies):
         values, mesh = run(2.0)
         assert s.add_run(values, mesh=mesh) == 2
         refused("run 3: cl is missing", s.add_run, {k: v for k, v in values.items() if k != "cl"}, mesh=mesh)
-        refused("run 3: p is stored as float32", s.add_run, values, mesh=quad(
-            0 if varies is None else 2.0, point_data={"p": np.full(4, 0.1), "u": np.ones((4, 2))}, cell_data={"z": ["wall", "inlet"]}))
+        refused("16777217 is none that float32 holds", s.add_run, values, mesh=quad(
+            0 if varies is None else 2.0, point_data={"p": np.full(4, 2**24 + 1), "u": np.ones((4, 2))}, cell_data={"z": ["wall", "inlet"]}))
         if varies is None:
             refused("moved", s.add_run, values, mesh=quad(1.0, point_data=mesh.point_data, cell_data=mesh.cell_data))
             values, mesh = run(3.0)
@@ -1380,6 +1383,12 @@ def test_a_question_says_what_a_model_leaves_out(tmp_path):
     refused("how certain", ask, "std2", constants=area, results=std, role="result", strict=True)
     # What one model computed another can take, so this is told and not refused.
     assert "are results" in ask("chain", role="result", constants=area, strict=True).remarks()[0]
+    regime = exchange.new_study()
+    regime.set_rows(ids(0))
+    regime.set_text("file_id", "found"), regime.set_revision(1)
+    regime.add_quantity("mach", "1", np.ones(1), role="condition"), regime.add_constant("area", "m2", np.array(2.0))
+    regime.add_label("material", ["steel"], role="result")
+    assert model.prepare_request(regime, ids(0), "r", 1).remarks()[0].endswith('takes as inputs: "material"')
 
 
 def test_what_only_one_side_describes(tmp_path, capfd):
@@ -1414,3 +1423,393 @@ def test_a_call_that_is_elsewhere_says_where(tmp_path):
             m.cell_data["p"]
         with pytest.raises(KeyError, match="there are p"):
             m.point_data["q"]
+
+
+def test_a_joined_file_says_where_all_its_runs_come_from(tmp_path):
+    def study(name, row, **words):
+        with gamut.create(tmp_path / f"{name}.gamut", format="gamut/2", results={"cl": "1"}, **words) as s:
+            s.add_run({"cl": float(row)}, row_id=row)
+        return gamut.open(tmp_path / f"{name}.gamut")
+
+    a = study("a", 0, source="solver A", license="CC0")
+    a.create_revision(study("same", 1, source="solver A"), 2, tmp_path / "1.gamut")       # it says the same or nothing
+    with gamut.open(tmp_path / "1.gamut") as s:
+        assert (s.describe().source, s.describe().license) == ("solver A", "CC0")
+    b = study("b", 2, source="solver B", title="Night two")
+    refused('the title of the study is none and that of the file added to it "Night two"', a.create_revision, b, 2, tmp_path / "2.gamut")
+    says = refused('"solver A" and that of the file added to it "solver B"', a.create_revision, b, 2, tmp_path / "2.gamut",
+                   title="Two nights")
+    assert 'source="' in says and not (tmp_path / "2.gamut").exists()
+    a.create_revision(b, 2, tmp_path / "2.gamut", title="Two nights", source="solver A for run 0, solver B for 2")
+    with gamut.open(tmp_path / "2.gamut") as s:
+        d = s.describe()
+        assert (d.title, d.source, d.license) == ("Two nights", "solver A for run 0, solver B for 2", "CC0")
+    late = study("late", 0, source="solver C", computed_from_version_id=a.describe().version_id)
+    refused("solver C", a.add_results, late, 2, tmp_path / "3.gamut")
+    a.add_results(late, 2, tmp_path / "3.gamut", source="solver A, checked with C")
+    with gamut.open(tmp_path / "3.gamut") as s:
+        assert s.describe().source == "solver A, checked with C"
+
+
+def test_a_gamut_1_study_says_that_it_has_no_revisions(tmp_path, capfd):
+    def study(name, source):
+        with gamut.create(tmp_path / name, results={"cl": "1"}, source=source) as s:
+            s.add_run({"cl": 1.0})
+        return gamut.open(tmp_path / name)
+
+    a, b = study("a.gamut", "solver A"), study("b.gamut", "solver B")
+    refused("is a gamut/1 study, which has no revisions", a.create_revision, b, 2, tmp_path / "c.gamut")
+    with exchange.new_study() as s:
+        refused("(a gamut/1 study)", s.create_revision, b, 2, tmp_path / "c.gamut")
+    assert a.names(kind="results") == a.names("results") == ["cl"]
+    a.close(), b.close()
+    capfd.readouterr()
+    gamut.append(tmp_path / "a.gamut", tmp_path / "b.gamut")
+    assert 'its source, "solver B", is not in' in capfd.readouterr().err
+
+
+@BOTH
+def test_a_status_that_nobody_listed_is_said(tmp_path, fmt):
+    with gamut.create(tmp_path / "s.gamut", format=fmt, results={"cl": "1"},
+                      labels={"status": {"role": "status", "categories": ["converged", "failed"]}, "shape": {"categories": ["a"]}}) as s:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            s.add_run({"cl": 1.0, "status": "converged", "shape": "b"})
+        with pytest.warns(UserWarning, match='"convergd" was not among its categories, "converged" and "failed", and is one now'):
+            s.add_run({"cl": 1.0, "status": "convergd", "shape": "c"})
+    with gamut.open(tmp_path / "s.gamut") as s:
+        assert s.values("status").tolist() == ["converged", "convergd"]
+        with pytest.raises(TypeError, match=r"values\('cl'\)"):
+            s["cl"]
+        with pytest.raises(AttributeError, match=r"its values are values\('cl'\)"):
+            s.cl
+
+
+def test_a_mesh_that_moved_says_where(tmp_path):
+    s = gamut.create(tmp_path / "s.gamut", results={"cl": "1"}, meshes={"mesh": "m"})
+    s.add_run({"cl": 1.0}, mesh=quad())
+    other = quad()
+    other.points[2] += [3e-7, 4e-7]
+    assert "point 2 by 5" in refused("moved", s.add_run, {"cl": 1.0}, mesh=other)
+    s.close()
+    with gamut.open(tmp_path / "s.gamut") as s:
+        refused("mesh(row=0)", s.mesh, 0)
+
+
+def test_values_and_their_reasons_as_a_pair(tmp_path):
+    with gamut.create(tmp_path / "s.gamut", format="gamut/2", n_rows=2) as s:
+        s.add_quantity("cl", "1", (np.array([1.0, NAN]), ["", "failed"]), role="result")
+    with gamut.open(tmp_path / "s.gamut") as s:
+        assert s.reasons("cl").tolist() == ["", "failed"]
+
+
+def test_an_input_or_result_that_the_two_files_declare_differently(tmp_path):
+    def study(name, row, **alpha):
+        with gamut.create(tmp_path / f"{name}.gamut", format="gamut/2", inputs={"alpha": {"units": "1", **alpha}},
+                          results={"cl": "1"}) as s:
+            s.add_run({"alpha": 1.0, "cl": float(row)}, row_id=row)
+        return gamut.open(tmp_path / f"{name}.gamut")
+
+    a = study("a", 0, role="design")
+    says = refused("alpha", a.create_revision, study("b", 1, role="condition"), 2, tmp_path / "2.gamut")
+    assert 'has the input role "design" in the base and the input role "condition" in the batch' in says
+    says = refused("limits only in the batch", a.create_revision, study("c", 1, role="design", lower=0, upper=2), 2, tmp_path / "2.gamut")
+
+
+def test_late_results_with_another_status_say_that_the_old_one_stays(tmp_path, capfd):
+    def study(name, cl, status, **origin):
+        with gamut.create(tmp_path / f"{name}.gamut", format="gamut/2", results={"cl": "1"},
+                          labels={"st": {"role": "status", "categories": ["failed", "converged"]}}, **origin) as s:
+            s.add_run({"cl": cl, "st": status}, row_id=7)
+        return gamut.open(tmp_path / f"{name}.gamut")
+
+    a = study("a", "failed", "failed")
+    b = study("b", 0.5, "converged", computed_from_version_id=a.describe().version_id)
+    capfd.readouterr()
+    a.add_results(b, 2, tmp_path / "2.gamut")
+    assert 'row ID 7 is "converged" in the results and "failed" in the base, and stays so' in capfd.readouterr().err
+    a.add_results(b, 2, tmp_path / "3.gamut", status={7: "converged"})
+    assert "stays so" not in capfd.readouterr().err
+
+
+def test_a_type_that_changes_as_there_was_no_value_is_said(tmp_path, capfd):
+    def study(row, dtype, value):
+        with gamut.create(tmp_path / f"{row}.gamut", format="gamut/2", results={"r": {"units": "1", "dtype": dtype}}) as s:
+            s.add_run({"r": value}, row_id=row)
+        return gamut.open(tmp_path / f"{row}.gamut")
+
+    study(1, "float64", "failed").create_revision(study(2, "float32", 0.5), 2, tmp_path / "r.gamut")
+    assert "stores it as float64; the new file stores it as float32" in capfd.readouterr().err
+
+
+def test_what_would_be_changed_is_refused(tmp_path):
+    big = 2**53 + 1
+    refused("float64", gamut.create, tmp_path / "a", format="gamut/2", axes={"k": ([1, big], "1")}, results={"cl": "1"})
+    refused("upper", gamut.create, tmp_path / "a", format="gamut/2",
+            inputs={"n": {"units": "1", "dtype": "int64", "lower": 0, "upper": big}})
+    for fmt in ("gamut/1", "gamut/2"):
+        def notes():
+            with gamut.create(tmp_path / "n", format=fmt, notes={"converged": True}, results={"cl": "1"}) as s:
+                s.add_run({"cl": 1.0})
+        refused("a note is text or a number", notes)
+    s = gamut.create(tmp_path / "s", format="gamut/2", n_rows=6)
+    refused("one list", s.add_label, "case", np.array([["a", "b", "c"], ["d", "e", "f"]]))
+    refused("one list", s.add_label, "case", [True, 2, 3, 4, 5, 6])
+    s = gamut.create(tmp_path / "c", inputs={"a": "1"}, constants={"area": (2.0, "m2")})
+    refused("area is a constant of the study", s.add_run, {"a": 1.0, "area": 2.0})
+
+
+def test_add_mesh_names_the_arrays_that_it_leaves_out(tmp_path):
+    s = gamut.create(tmp_path / "s", format="gamut/2", n_rows=1)
+    with pytest.warns(UserWarning, match="not the arrays on it, which are p"):
+        s.add_mesh("mesh", quad(point_data={"p": np.ones(4)}), units="m")
+
+
+def test_a_study_that_is_released_while_a_quantity_is_added():
+    s = exchange.new_study()
+    s.set_rows(ids(0, 1, 2))
+
+    def parts():
+        yield np.zeros(1)
+        s.release()
+        yield np.zeros(2)
+
+    with pytest.raises(ValueError, match="released"):
+        s.add_quantity("f", "1", parts(), role="result")
+
+
+def test_a_gamut_1_file_that_is_removed_or_has_many_categories(tmp_path):
+    p = tmp_path / "a.gamut"
+    s = gamut.create(p, inputs={"a": "1"})
+    s.add_run({"a": 1.0})
+    if sys.platform != "win32":
+        os.remove(p)
+        refused("no longer there", s.add_run, {"a": 2.0})
+        with pytest.raises(gamut.GamutError, match="no longer there"):
+            s.close()
+    # The points of a mesh that the file rounds are those of the same mesh again.
+    m = gamut.Mesh(np.array([[0.0, 0.1], [0.2, 0.3]]))
+    with gamut.create(tmp_path / "m", inputs={"a": "1"}, meshes={"mesh": {"units": "m", "dtype": "float32"}}) as s:
+        s.add_run({"a": 1}, mesh=m)
+    with gamut.open(tmp_path / "m", "a") as s:
+        s.add_run({"a": 2}, mesh=m)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="limits a process's file size")
+def test_a_write_that_fails_leaves_the_runs_before(tmp_path):
+    p = tmp_path / "full.gamut"
+    script = f"""
+import resource, signal, numpy as np, gamut
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+s = gamut.create({str(p)!r}, results={{"p": {{"units": "1", "axes": ["k"]}}}}, axes={{"k": 20000}})
+s.add_run({{"p": np.random.rand(20000)}})
+resource.setrlimit(resource.RLIMIT_FSIZE, (300_000, 300_000))
+for _ in range(9): s.add_run({{"p": np.random.rand(20000)}})
+"""
+    script = script.replace(', "axes": ["k"]', ', "at": "node"').replace(', axes={"k": 20000}', ', meshes={"mesh": "m"}').replace(
+        's.add_run({"p"', 's.add_run(mesh=gamut.Mesh(np.arange(60000.0).reshape(-1, 3)), values={"p"', 1)
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    assert "keeps the runs that were added before" in done.stderr, done.stderr
+    with gamut.open(p) as s:
+        n = s.n_rows
+        assert 1 <= n < 9 and s.values("p").shape == (n, 20000)
+        assert not [f for f in gamut.validate(p).findings if f.rule != "W12"]
+    with gamut.open(p, "a") as s:
+        s.add_run({"p": np.ones(20000)})
+    with gamut.open(p) as s:
+        assert s.n_rows == n + 1
+    assert not gamut.validate(p).findings
+
+
+def test_what_printing_leaves_out_is_named(tmp_path):
+    with gamut.create(tmp_path / "s.gamut", format="gamut/2", notes={"tunnel": "A"},
+                      inputs={"alpha": {"units": "degree", "role": "condition", "description": "geometric"}},
+                      labels={"model": {"role": "condition"}, "kind": {"role": "result"}},
+                      results={"cl": {"units": "1", "description": "wind axes"}, "cd": "1"}) as s:
+        s.add_run({"alpha": 1.0, "model": "sa", "kind": "steady", "cl": "failed", "cd": 1.0})
+    with gamut.open(tmp_path / "s.gamut") as s:
+        assert str(s).splitlines()[-1].split(maxsplit=1) == ["also", "2 descriptions, 1 note, missing values in cl"]
+        assert s.names("inputs") == ["alpha", "model"] and s.names("labels") == ["model", "kind"]
+        assert str(s).count("model ") == 1
+
+
+def test_shapes_have_the_ids_of_their_runs(tmp_path):
+    def study(name, rows):
+        with gamut.create(tmp_path / f"{name}.gamut", format="gamut/2", meshes={"mesh": {"units": "m", "varies": "points"}}) as s:
+            for k in rows:
+                s.add_run(mesh=quad(k), row_id=k)
+        return gamut.open(tmp_path / f"{name}.gamut")
+
+    a = study("a", (1, 2))
+    a.create_revision(study("b", (7, 9)), 2, tmp_path / "c.gamut")
+    with gamut.open(tmp_path / "c.gamut") as s:
+        assert [s.mesh(row=k).shape_id for k in range(4)] == [1, 2, 7, 9]
+        assert (s.mesh(row=3).points == quad(9).points).all()
+
+
+def test_adding_with_a_mesh_or_without_one_has_the_same_rules(tmp_path, capfd):
+    p = tmp_path / "s.gamut"
+    with gamut.create(p, results={"cl": {"units": "1", "dtype": "float32"}, "cd": "1", "e": {"units": "1", "of": "cd", "statistic": "std"}},
+                      labels={"ok": {"categories": ["True", "False"]}}, meshes={"mesh": "m"}) as s:
+        s.add_run({"cl": 1.0, "cd": 1.0, "e": 0.0, "ok": "True"}, mesh=quad())
+    given = {"cd": 1.0, "e": 0.0, "ok": False}
+    with gamut.open(p, "a") as s:
+        for more in ({}, {"mesh": quad()}):
+            refused("16777217 is none that float32 holds", s.add_run, {**given, "cl": 2**24 + 1}, **more)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                s.add_run({**given, "cl": 0.1}, **more)       # rounded, and said
+        assert "cl is float32 in the file, so its float64 values are rounded" in capfd.readouterr().err
+        s.add_run({"cl": 1.0, "e": -1.0, "ok": True})
+        s.add_run({"cl": 1.0, "e": -1.0, "ok": True})
+        said = capfd.readouterr().err
+        assert said.count("cd was not given") == said.count("given a negative value") == 1
+    with gamut.open(p) as s:
+        assert s.values("cl")[1] == s.values("cl")[2] == np.float32(0.1)
+        assert s.values("ok").tolist() == ["True", "False", "False", "True", "True"] and s.categories("ok") == ["True", "False"]
+
+
+def test_runs_added_to_a_file_with_a_mesh_and_no_runs(tmp_path):
+    p = tmp_path / "e.gamut"
+    with gamut.create(p, writer="t", scalars={"cl": "1"}, mesh="shared", per="fixed", coordinates={"units": "m", "axes": 2}) as s:
+        s.set_mesh(quad().points, ([5, 5], [0, 3, 6], [0, 1, 2, 1, 3, 2]))
+    with gamut.open(p, "a") as s:
+        refused("moved", s.add_run, {"cl": 1.0}, mesh=quad(7))
+        s.add_run({"cl": 1.0}, mesh=quad())
+    p = tmp_path / "f.gamut"
+    with gamut.create(p, writer="t", scalars={"cl": "1"}, mesh="shared", per="run", coordinates={"units": "m", "axes": 2}) as s:
+        s.set_mesh(cells=([5, 5], [0, 3, 6], [0, 1, 2, 1, 3, 2]), n_nodes=4)
+    with gamut.open(p, "a") as s:
+        refused("other points or cells", s.add_run, {"cl": 1.0}, mesh=gamut.Mesh(quad().points, ([5], [0, 3], [0, 1, 2])))
+        s.add_run({"cl": 1.0}, mesh=quad(7))
+    with gamut.open(p) as s:
+        assert (s.mesh(row=0).points == quad(7).points).all()
+
+
+def test_a_generator_that_moves_one_mesh(tmp_path):
+    def shapes():
+        m = quad(point_data={"p": np.ones(4)})
+        for x in (0.0, 1.0, 2.0):
+            m.points = quad(x).points
+            yield m
+
+    for varies in ("mesh", "points"):
+        with gamut.create(tmp_path / varies, format="gamut/2", n_rows=3) as s, pytest.warns(UserWarning, match="which are p"):
+            s.add_mesh("w", shapes(), units="m", varies=varies)
+        with gamut.open(tmp_path / varies) as s:
+            assert [s.mesh(row=k).points[0, 0] for k in range(3)] == [0, 1, 2]
+
+
+def test_two_meshes_of_which_one_has_its_labels_once(tmp_path):
+    zones = {"z": ["wall", "wall"]}
+    with gamut.create(tmp_path / "s", format="gamut/2", meshes={"a": {"units": "m", "varies": "mesh"}, "b": {"units": "m", "varies": "points"}},
+                      mesh_labels={"z": {"mesh": "b", "at": "cell", "categories": ["wall"]}}) as s:
+        s.add_run(meshes={"a": quad(), "b": quad(cell_data=zones)}, shape_id={"a": 7, "b": 0})
+        s.add_run(meshes={"a": quad(1), "b": quad(1)}, shape_id={"a": 8, "b": 1})
+        s.add_run(meshes={"a": quad(), "b": quad(2)}, shape_id={"a": 7, "b": 2})         # a shape again beside another mesh
+    with gamut.open(tmp_path / "s") as s:
+        assert [s.mesh("a", row=k).points[0, 0] for k in range(3)] == [0, 1, 0] and s.values("z").tolist() == ["wall", "wall"]
+
+
+def test_closing_in_the_middle_of_a_run_writes_those_before(tmp_path):
+    s = gamut.create(tmp_path / "s", format="gamut/2", results={"cl": "1", "cd": "1"})
+    s.add_run({"cl": 1.0, "cd": 1.0})
+
+    class Closes(dict):                          # as a handler of SIGTERM would, between two calls of the core
+        def items(self):
+            yield "cl", 2.0
+            s.close()
+            yield "cd", 2.0
+
+    with pytest.raises(gamut.GamutError, match="is closed"):
+        s.add_run(Closes(cl=2.0, cd=2.0))
+    with gamut.open(tmp_path / "s") as r:
+        assert r.values("cl").tolist() == [1.0]
+
+
+def test_a_note_that_is_refused_is_refused_alone(tmp_path):
+    s = gamut.create(tmp_path / "s", results={"cl": "1"})
+    refused("mesh/size", s.notes.__setitem__, "mesh/size", 1)
+    s.add_run({"cl": 1.0})
+    s.close()
+    with gamut.open(tmp_path / "s") as r:
+        assert r.notes == {} and r.n_rows == 1
+
+
+def test_the_units_of_an_array_on_a_mesh_of_a_study(tmp_path):
+    def study(name, units, mesh):
+        with gamut.create(tmp_path / name, format="gamut/2", results={"p": {"units": units, "at": "node"}}, meshes={"w": "m"}) as s:
+            s.add_run(mesh=mesh)
+        with gamut.open(tmp_path / name) as s:
+            m = s.mesh(row=0)
+            m.point_data["p"]
+            return m
+
+    m = study("a", "kPa", quad(point_data={"p": np.ones(4)}))
+    refused("p is in kPa on the mesh, and is declared in Pa", study, "b", "Pa", m)
+    m.point_data["p"] = 1000 * m.point_data["p"]
+    assert study("c", "Pa", m).point_data["p"].tolist() == [1000.0] * 4
+
+
+def test_adding_to_a_study_while_a_mesh_is_begun():
+    from gamut import _lib, _new
+    s = exchange.new_study()
+    s.set_rows(ids(0))
+    adder = _new.Added(s)
+    with pytest.raises(ZeroDivisionError):
+        def shapes():
+            s.add_constant("area", "m2", np.array(2.0))
+            yield quad()
+            1 / 0
+        adder.add_mesh("w", shapes(), units="m", varies="points", shape_of_row=[0], shape_ids=[0, 1])
+    assert s.names(exchange.QUANTITIES) == ["area"]
+
+
+def test_what_the_earlier_form_took_goes_on(tmp_path):
+    for k, compression in enumerate((None, "6", 10)):
+        with pytest.warns(UserWarning, match="compression"):
+            gamut.create(tmp_path / str(k), writer="t", scalars={"cl": "1"}, compression=compression).close()
+    gamut.create(tmp_path / "l", writer="t", arrays={"t": {"units": "K", "length": "2"}}).close()
+    with pytest.warns(UserWarning, match="threads"):
+        gamut.open(tmp_path / "l", "a", threads=4).close()
+
+
+def test_a_vector_whose_fields_have_names_of_their_own(tmp_path):
+    p = tmp_path / "s.gamut"
+    with gamut.create(p, writer="t", fields={c: {"units": "m s-1", "at": "node", "vector": "velocity", "axis": c[1]} for c in ("ux", "uy")},
+                      mesh="shared", per="fixed", coordinates={"units": "m", "axes": 2}) as s:
+        s.set_mesh(quad().points, ([5, 5], [0, 3, 6], [0, 1, 2, 1, 3, 2]))
+        s.add_run({}, fields={"ux": np.ones(4), "uy": np.zeros(4)})
+    with gamut.open(p, "a") as s:
+        s.add_run({"velocity": np.c_[np.full(4, 2.0), np.full(4, 3.0)]})
+        s.add_run({}, mesh=quad(point_data={"velocity": np.c_[np.full(4, 4.0), np.full(4, 5.0)]}))
+        s.add_run({"ux": np.full(4, 6.0), "uy": np.full(4, 7.0)})
+        s.add_run({}, mesh=quad(point_data={"ux": np.full(4, 8.0), "uy": np.full(4, 9.0)}))
+        refused("ux, which is given twice", s.add_run, {"ux": np.ones(4), "velocity": np.ones((4, 2))})
+        refused("a last axis of 2", s.add_run, {"velocity": np.ones((4, 3))})
+    with gamut.open(p) as s:
+        assert s.values("velocity")[1:, 0].tolist() == [[2, 3], [4, 5], [6, 7], [8, 9]] and s.values("uy", rows=1)[0] == 3.0
+
+
+def test_a_study_that_ends_without_being_closed_keeps_its_runs(tmp_path):
+    p = tmp_path / "s.gamut"
+    s = gamut.create(p, results={"cl": "1"})
+    s.add_run({"cl": 1.0})
+    s._free()                                    # as where an interrupt stops close
+    with gamut.open(p) as r:
+        assert r.values("cl").tolist() == [1.0]
+    q = tmp_path / "t.gamut"
+    gamut.create(q, results={"cl": "1"})._free()
+    assert not q.exists()
+
+
+def test_a_warning_that_is_an_error_says_that_the_run_is_there(tmp_path):
+    s = gamut.create(tmp_path / "s", results={"cl": "1"}, meshes={"mesh": "m"})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(UserWarning) as told:
+            s.add_run({"cl": 1.0}, mesh=quad(point_data={"p": np.ones(4)}))
+    assert "already added" in told.value.__notes__[0]
+    s.close()
+    with gamut.open(tmp_path / "s") as r:
+        assert r.n_rows == 1

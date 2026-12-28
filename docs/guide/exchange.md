@@ -99,6 +99,16 @@ revision 3 has the runs [101 102 103]
 A revision keeps the `file_id` of the study and gets a `version_id` of its own.
 Writing one takes as long as writing the whole study.
 
+New runs often come from a colleague or another program. Two things then need a word:
+
+- **Row IDs.** A file that was written without `row_id` counts its rows from 0, as the
+  study may do too. Ask for a file whose rows have numbers of their own.
+- **Where the numbers come from.** The new file has one `source`, `title`,
+  `license` and `references` for all its rows. Where the batch says another than the
+  study, `create_revision` refuses until you say what holds for both, for example
+  `source="solver A for runs 101 and 102, solver B for 103"`. The same goes for
+  `add_results`.
+
 A study that corrects a wrong value is a new study. Create it with the same
 `file_id`, a later `revision` with its `parent_revision`, and the version that it
 corrects in `derived_from_version_ids`. A study made from another file, such
@@ -204,6 +214,8 @@ What a query says is never passed over in silence.
 - If an input lies outside the model's bounds, or a description differs, the
   request is made and says so on standard error. `request.remarks()` has the
   same sentences, and `strict=True` refuses such a request.
+- If the study calls an input of the model a result, as when one model takes what another
+  gives, `request.remarks()` says so. `strict=True` does not refuse that.
 
 The prediction itself does not repeat these remarks. Say in it what a reader
 should know before you publish: `request.set_text("source", ...)` names the

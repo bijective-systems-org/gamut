@@ -140,6 +140,9 @@ struct Options {
   std::optional<int64_t> memory{};
   bool strict = false;
   bool use_model_constants = false;
+  // Of the file that create_revision or add_results writes, needed where the added
+  // study has another than the study it is added to.
+  std::optional<std::string> title{}, license{}, references{}, source{};
 };
 
 namespace detail {
@@ -155,6 +158,10 @@ class Given {
       if (o.shuffle) set("shuffle", *o.shuffle ? "1" : "0");
       if (o.check) set("check", *o.check);
       if (o.memory) set("memory", std::to_string(*o.memory));
+      if (o.title) set("title", *o.title);
+      if (o.license) set("license", *o.license);
+      if (o.references) set("references", *o.references);
+      if (o.source) set("source", *o.source);
       if (o.strict) set("strict", "1");
       if (o.use_model_constants) set("use_model_constants", "1");
     } catch (...) {

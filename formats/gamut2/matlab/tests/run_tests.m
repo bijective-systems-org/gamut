@@ -1101,7 +1101,7 @@ g = view.mesh('mesh', 'shapeId', 30);
 ok(isequal(g.points, [5 5; 6 6]) && g.nCells == 0, 'one stored shape');
 g = view.mesh('floor');
 ok(isempty(g.shapeId) && isequal(g.points, [0 0; 1 0]), 'a fixed support has one shape');
-g = view.mesh('wing', 'shapeId', 1);
+g = view.mesh('wing', 'shapeId', view.rowIds(2));
 ok(isequal(g.points, [0.5; 2.5]) && g.nCells == 0, 'one shape of a moving support');
 refused(@() view.mesh('mesh'), 'gamut:error', 'a row or a shape');
 refused(@() view.mesh('mesh', 'shapeId', 1), 'gamut:', 'an unknown shape');

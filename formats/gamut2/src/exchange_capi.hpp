@@ -170,6 +170,7 @@ struct gamut_exchange_options {
   std::optional<bool> as_read;
   bool strict = false;
   bool use_model_constants = false;
+  gamut_core::exchange::Texts texts;   // of the file that joins two studies
 };
 
 // A study handle. `opened` marks one read by gamut_exchange_open: a snapshot
@@ -361,15 +362,20 @@ inline void set_option(gamut_exchange_options& o, const std::string& key,
     o.strict = option_number(key, value, 0, 1) == 1;
   } else if (key == "use_model_constants") {
     o.use_model_constants = option_number(key, value, 0, 1) == 1;
+  } else if (key == "title" || key == "license" || key == "references" || key == "source") {
+    o.texts[key] = value;
   } else {
     throw Error("", "\"" + key + "\" is not an option; the options are for_reader, compression, "
-                    "shuffle, check, memory, use_model_constants and strict");
+                    "shuffle, check, memory, use_model_constants and strict, and where two studies are "
+                    "joined title, license, references and source");
   }
 }
 
-inline WriteOptions write_options(const gamut_exchange_options* o) {
+inline WriteOptions write_options(const gamut_exchange_options* o, bool joins = false) {
   WriteOptions out;
   if (o == nullptr) return out;
+  need(joins || o->texts.empty(), "title, license, references and source are options of a call that joins two "
+                                  "studies; elsewhere they are texts of the study");
   if (o->version) out.version = *o->version;
   if (o->level) out.level = *o->level;
   if (o->shuffle) out.shuffle = *o->shuffle;

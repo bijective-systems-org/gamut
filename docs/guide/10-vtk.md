@@ -12,7 +12,7 @@ A declared result is taken from the arrays on the mesh by its name.
 
 ```python
 with gamut.create("from_pyvista.gamut", source="example import",
-                  inputs={"gamma": {"units": "m2 s-1", "role": "design"}},
+                  inputs={"gamma": {"units": "m2 s-1", "role": "condition"}},
                   results={"cp": {"units": "1", "at": "node"}},
                   meshes={"mesh": "m"}) as study:
     for k, gamma in enumerate(gammas):

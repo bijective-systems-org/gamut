@@ -185,11 +185,6 @@ Schema load_root(const File& f, const std::string& path) {
   // below for its structure (E22, say) still shows its marking.
   marking_opened(s, path);
   s.unfinished = !root.text(kUnfinished).empty();
-  if (s.unfinished) {
-    tell(path, "\"" + path + "\" is not finished: the program that writes it has not closed it. If that program is still "
-               "running, read the file when it is done. If it stopped, the file has the runs added until then, and the last "
-               "ones can be missing");
-  }
   return s;
 }
 
@@ -430,6 +425,10 @@ std::unique_ptr<Reader> Reader::open(const std::string& path) {
   r->schema_ = load_schema(*r->file_, path);
   need(r->schema_.kind == "data" || r->schema_.kind == "model", "E1",
        "kind must be data or model");
+  if (r->schema_.unfinished) {
+    tell(path, "\"" + path + "\" is not finished: the program that writes it has not closed it. If that program is still "
+               "running, read the file when it is done. If it stopped, the file has the runs that were added until then");
+  }
   return r;
 }
 

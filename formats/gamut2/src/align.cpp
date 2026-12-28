@@ -397,12 +397,17 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds) {
        path);
   // The batch states the base's declaration: the same role and run group, and
   // limits or none in both.
-  need(batch.role == base.role && batch.run_group == base.run_group &&
-           batch.lower.has_value() == base.lower.has_value(),
-       "R3",
-       path + " declares another input role or another run group in the batch than in the base, or "
-              "limits in only one of them",
+  const auto role = [](const Quantity& q) {
+    return !q.role.empty() ? "the input role " + quoted(q.role) : std::string(q.result ? "the role \"result\"" : "no role");
+  };
+  need(batch.role == base.role, "R3",
+       path + " has " + role(base) + " in the base and " + role(batch) + " in the batch", path);
+  need(batch.run_group == base.run_group, "R3",
+       path + " has " + (base.run_group ? "the run group " + quoted(*base.run_group) : std::string("no run group")) +
+           " in the base and " + (batch.run_group ? quoted(*batch.run_group) : std::string("none")) + " in the batch",
        path);
+  need(batch.lower.has_value() == base.lower.has_value(), "R3",
+       path + " has limits only in the " + (base.lower ? "base" : "batch"), path);
   need(!base.lower || bounds == Bounds::Both ||
            (*base.lower <= *batch.lower && *batch.upper <= *base.upper),
        "R3",
@@ -495,7 +500,7 @@ RowLabel in_terms_of(const RowLabel& base, RowLabel other) {
   return other;
 }
 
-void reconcile(Study& base, Study& batch) {
+void reconcile(Study& base, Study& batch, std::vector<std::string>* told) {
   for (RowLabel& l : batch.labels) {
     if (const RowLabel* mine = named(base.labels, l.name)) l = in_terms_of(*mine, std::move(l));
   }
@@ -515,7 +520,14 @@ void reconcile(Study& base, Study& batch) {
       continue;
     }
     if (without_values(q)) retype(q, mine->values.dtype());
-    else if (without_values(*mine)) retype(*mine, q.values.dtype());
+    else if (without_values(*mine)) {
+      if (told != nullptr) {
+        told->push_back(quantity_path(q.name) + " has no value in the base, which stores it as " +
+                        dtype_name(mine->values.dtype()) + "; the new file stores it as " + dtype_name(q.values.dtype()) +
+                        ", like the values that are added");
+      }
+      retype(*mine, q.values.dtype());
+    }
   }
 }
 

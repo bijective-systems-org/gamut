@@ -57,7 +57,7 @@ extern "C" {
     pub fn gamut_writer_value(w: *mut gamut_writer, name: *const c_char, dtype: c_int, rank: c_int, shape: *const i64, values: *const c_void, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_text(w: *mut gamut_writer, name: *const c_char, text: *const c_char, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_mesh(w: *mut gamut_writer, mesh: *const c_char, units: *const c_char, n_points: i64, dimensions: c_int, dtype: c_int, points: *const c_void, point_ids: *const i64, n_cells: i64, cell_types: *const u8, cell_offsets: *const i64, n_corners: i64, cell_connectivity: *const i64, cell_ids: *const i64, has_shape_id: c_int, shape_id: i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_writer_mesh_data(w: *mut gamut_writer, mesh: *const c_char, where_: *const c_char, name: *const c_char, dtype: c_int, rank: c_int, shape: *const i64, values: *const c_void, err: *mut gamut_error) -> c_int;
+    pub fn gamut_writer_mesh_data(w: *mut gamut_writer, mesh: *const c_char, where_: *const c_char, name: *const c_char, units: *const c_char, dtype: c_int, rank: c_int, shape: *const i64, values: *const c_void, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_mesh_texts(w: *mut gamut_writer, mesh: *const c_char, where_: *const c_char, name: *const c_char, texts: *const *const c_char, n: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_add(w: *mut gamut_writer, has_row_id: c_int, row_id: i64, id: *mut i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_rows(w: *mut gamut_writer, ids: *const i64, n: i64, err: *mut gamut_error) -> c_int;

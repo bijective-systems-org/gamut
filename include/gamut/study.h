@@ -57,7 +57,8 @@ GAMUT_API int gamut_study_row_ids(const gamut_study* s, int64_t* ids, int64_t ca
 GAMUT_API int gamut_study_find_rows(const gamut_study* s, const int64_t* ids, int64_t n,
                                     int64_t* rows, gamut_error* err);
 /* The names of one kind: "inputs", "results", "other" (quantities whose
- * producer said neither), "labels", "constants", "meshes", "mesh_labels",
+ * producer said neither), "labels" (with those that are inputs, of the role
+ * "design" or "condition"), "constants", "meshes", "mesh_labels",
  * "axes", "vectors" (fields that are the components of one) or
  * "correspondences".  A gamut/1 study has one mesh at most, called "mesh", and
  * also the groups of gamut_names. */
@@ -248,17 +249,18 @@ GAMUT_API int gamut_writer_mesh(gamut_writer* w, const char* mesh, const char* u
                                 const int64_t* cell_connectivity, const int64_t* cell_ids,
                                 int has_shape_id, int64_t shape_id, gamut_error* err);
 /* An array on that mesh, at "node" or "cell".  One that is declared is the
- * run's value; others are left out, and the first time each is remarked on. */
+ * run's value; others are left out, and the first time each is remarked on.
+ * units, where the caller knows them and else NULL, have to be those declared. */
 GAMUT_API int gamut_writer_mesh_data(gamut_writer* w, const char* mesh, const char* where,
-                                     const char* name, int dtype, int rank, const int64_t* shape,
-                                     const void* values, gamut_error* err);
+                                     const char* name, const char* units, int dtype, int rank,
+                                     const int64_t* shape, const void* values, gamut_error* err);
 GAMUT_API int gamut_writer_mesh_texts(gamut_writer* w, const char* mesh, const char* where,
                                       const char* name, const char* const* texts, int64_t n,
                                       gamut_error* err);
 /* row_id, with has_row_id nonzero, numbers the row (gamut/2); give it for every
  * run or for none.  *id is the ID the run got.  gamut/1 has the run in its file
- * after this, on the disk, so that a program that is stopped leaves the runs it had;
- * of runs that follow each other at once the last can be missing then.  gamut/2 keeps
+ * after this, on the disk, so that a program that is killed leaves the runs it had, but for a
+ * kill in the moment in which the last bytes of a run are put in place.  gamut/2 keeps
  * the runs in memory until gamut_writer_finish. */
 GAMUT_API int gamut_writer_add(gamut_writer* w, int has_row_id, int64_t row_id, int64_t* id,
                                gamut_error* err);

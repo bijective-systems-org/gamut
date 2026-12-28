@@ -60,6 +60,7 @@ Study 'tunnel.gamut' (gamut/2, version 3.1)
   meshes    wing         m       the same in every row, 3 points, 1 cell
             probes       m       the same in every row, 2 points
   marking   Example data for the design team
+  also      missing values in cl
   identity  ... revision 1
   made      ... with Gamut ...
   checked   what the file declares; gamut validate checks every value

@@ -562,6 +562,14 @@ gx::Options options_in(const mxArray* a) {
       out.check = text(v, name);
     } else if (name == "memory") {
       out.memory = whole(v, name);
+    } else if (name == "title") {
+      out.title = text(v, name);
+    } else if (name == "license") {
+      out.license = text(v, name);
+    } else if (name == "references") {
+      out.references = text(v, name);
+    } else if (name == "source") {
+      out.source = text(v, name);
     } else if (name == "strict") {
       out.strict = yes();
     } else if (name == "useModelConstants") {

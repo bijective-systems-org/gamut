@@ -752,7 +752,9 @@ function is_exchange(path)
     catch e
         # What cannot be opened at all is told by the reader of gamut/1, and what the file is by
         # this one.
-        e isa GamutError && (startswith(e.rule, "E") || e.rule == "X1" && !startswith(e.message, "the file ")) || rethrow()
+        e isa GamutError || rethrow()
+        startswith(e.rule, "E") || e.rule == "X1" && !startswith(e.message, "the file ") ||
+            throw(GamutError("E1", "$path is no file that Gamut reads: $(e.message)"))
         return false
     end
 end
@@ -778,7 +780,7 @@ function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1
     out = Ref{Ptr{Cvoid}}(C_NULL)
     if is_exchange(path)
         mode == "a" && throw(GamutError("E1", "$path is a gamut/2 file, which is never changed in place; " *
-                                              "GamutFile.Exchange.create_revision writes a new file with the added runs"))
+                                              "GamutFile.create_revision writes a new file with the added runs"))
         Exchange.identify(path) == Exchange.CONTRACT &&
             throw(GamutError("E1", "$path is a model of gamut/2, not a study; open it with GamutFile.Exchange.open_contract"))
         threads == 1 || throw(GamutError("", "$path is a gamut/2 file, which is read in one thread; leave threads out"))

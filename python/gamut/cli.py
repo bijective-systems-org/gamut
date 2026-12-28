@@ -704,8 +704,9 @@ def _check_document(doc: dict, base: str, appending: bool) -> list[tuple[str, st
             for word in spec if isinstance(spec, dict) else ():
                 if word not in _WORDS[kind]:
                     meant = _MEANT.get((kind, word))
-                    problems.append((f"{group}.{name}.{word}", f"is no word of a {kind}; " + (
-                        f"its type is its \"{meant}\"" if meant else f"it has {', '.join(_WORDS[kind])}")))
+                    # Gamut 3.0 left it out without a word, so a document that has one goes on.
+                    print(f"warning: {group}.{name}.{word} is no word of a {kind}, so it has no effect; " + (
+                        f"its type is its \"{meant}\"" if meant else f"it has {', '.join(_WORDS[kind])}"), file=sys.stderr)
     for name, spec in (doc.get("labels") or {}).items() if "labels" not in wrong else ():
         role = spec.get("role") if isinstance(spec, dict) else spec
         if isinstance(role, bool) or role in ("bool", "boolean"):
@@ -717,7 +718,9 @@ def _check_document(doc: dict, base: str, appending: bool) -> list[tuple[str, st
     mesh = doc.get("mesh") if "mesh" not in wrong else None
     if mesh:
         words = ("kind", "per", "units", "axes", "precision", "file")
-        problems += [(f"mesh.{k}", f"is no word of the mesh; it has {', '.join(words)}") for k in mesh if k not in words]
+        for k in mesh:
+            if k not in words:
+                print(f"warning: mesh.{k} is no word of the mesh, so it has no effect; it has {', '.join(words)}", file=sys.stderr)
         for k in ("kind", "per", "units", "file"):
             if mesh.get(k) is not None and not isinstance(mesh[k], str):
                 problems.append((f"mesh.{k}", f"is {_json_kind(mesh[k])}; it is text"))

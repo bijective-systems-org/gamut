@@ -295,6 +295,8 @@ const T* or_null(const std::vector<T>& v) { return v.empty() ? nullptr : v.data(
 template <class T>
 using if_whole = std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool>, int>;
 template <class T>
+using if_bool = std::enable_if_t<std::is_same_v<T, bool>, int>;
+template <class T>
 int64_t whole(T v) {
   if constexpr (std::is_unsigned_v<T> && sizeof(T) >= sizeof(int64_t)) {
     if (v > static_cast<T>(INT64_MAX)) throw Error("", std::to_string(v) + " is above the largest int64");
@@ -356,7 +358,7 @@ class OpenStudy {
     return ids;
   }
   // kind: "inputs", "results", "other" (quantities whose producer said neither),
-  // "labels", "constants", "meshes", "mesh_labels", "axes", "vectors" (fields that
+  // "labels" (with those that are inputs, of the role "design" or "condition"), "constants", "meshes", "mesh_labels", "axes", "vectors" (fields that
   // are the components of one) or "correspondences".
   std::vector<std::string> names(const std::string& kind) const {
     return strings([&](gamut_strings** out, gamut_error* e) {
@@ -644,7 +646,8 @@ class Entry {
   Entry(float v) : v_(v) {}
   template <class T, detail::if_whole<T> = 0>
   Entry(T v) : v_(detail::whole(v)) {}
-  Entry(bool v) : v_(v) {}
+  template <class T, detail::if_bool<T> = 0>       // and no pointer, which C++ would take as true
+  Entry(T v) : v_(v) {}
   Entry(std::vector<std::string> v) : v_(std::move(v)) {}
   Entry(std::initializer_list<const char*> v) {
     std::vector<std::string> texts;
@@ -681,7 +684,8 @@ class RunValue {
   RunValue(float v) : data_(std::vector<int64_t>{}, std::vector<float>{v}) {}
   template <class T, detail::if_whole<T> = 0>
   RunValue(T v) : data_(std::vector<int64_t>{}, std::vector<int64_t>{detail::whole(v)}) {}
-  RunValue(bool v) : RunValue(std::string(v ? "true" : "false")) {}
+  template <class T, detail::if_bool<T> = 0>
+  RunValue(T v) : RunValue(std::string(v ? "true" : "false")) {}
   RunValue(const char* text) : RunValue(detail::words(text)) {}
   RunValue(std::string text) : data_(std::vector<int64_t>{}, std::vector<std::string>{std::move(text)}) {}
   template <class T>
@@ -1053,7 +1057,7 @@ class NewStudy {
         continue;
       }
       numbers(name, d, [&](int dtype, int rank, const int64_t* shape, const void* v, gamut_error* e) {
-        return gamut_writer_mesh_data(w_, detail::text(mesh), where, n, dtype, rank, shape, v, e);
+        return gamut_writer_mesh_data(w_, detail::text(mesh), where, n, nullptr, dtype, rank, shape, v, e);
       });
     }
   }
@@ -1095,6 +1099,12 @@ class NewStudy {
     const Turn turn(turn_);
     const detail::Tree t = tree(entries);
     const Mesh* first = n > 0 ? &next(0) : nullptr;
+    std::string left;                                  // the arrays on the first, which are not stored
+    if (first != nullptr) {
+      for (const auto* on : {&first->point_data, &first->cell_data}) {
+        for (const auto& kv : *on) left += (left.empty() ? "" : ", ") + kv.first;
+      }
+    }
     const auto size = [](const std::vector<int64_t>& v) { return static_cast<int64_t>(v.size()); };
     if ((!which.shape_ids.empty() && size(which.shape_ids) != n) ||
         (!counts.n_points.empty() && (size(counts.n_points) != n || size(counts.n_cells) != n)))
@@ -1117,6 +1127,10 @@ class NewStudy {
         });
       }
     });
+    if (!left.empty()) {
+      remember(name + ": a mesh added by itself is stored without the arrays on it, which are " + left +
+               ". Add those that you need with add_quantity or add_label");
+    }
   }
   template <class Parts>
   void column(const std::string& name, const Entries& entries, int dtype, Parts parts) {
