@@ -677,7 +677,7 @@ class Entries : public Named<Entry> {
 };
 
 // What a run has under one name: a number, an array, the category of a label, or
-// for a result that is missing its reason, such as "failed".
+// for a result that is missing in gamut/2 its reason, such as "failed", and in gamut/1 NaN.
 class RunValue {
  public:
   RunValue(double v) : data_(std::vector<int64_t>{}, std::vector<double>{v}) {}

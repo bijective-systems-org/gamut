@@ -141,6 +141,11 @@ classdef Study < gamut.internal.Opened
             for k = 1:numel(names)
                 v = values.(names{k});
                 if ischar(v), v = {v}; end
+                % A number of MATLAB is a double, also a whole one for an input of int64.
+                if isa(v, 'double') && ~isempty(s.Declared) && any(strcmp(names{k}, s.Declared.names(s.Declared.whole > 0))) ...
+                        && all(v == fix(v) & abs(v) < 2^53, 'all')
+                    v = int64(v);
+                end
                 columns.(names{k}) = v;
             end
             fields = p.Results.fields;
@@ -512,12 +517,13 @@ classdef Study < gamut.internal.Opened
             %extents its values have in one run. [] for a model file.
             d = [];
             if ~strcmp(s.kind(), 'data'), return; end
-            d = struct('names', {{}}, 'kinds', {{}}, 'extents', []);
+            d = struct('names', {{}}, 'kinds', {{}}, 'extents', [], 'whole', []);
             for kind = {'inputs', 'labels', 'mesh_labels', 'results', 'vectors'}
                 for name = reshape(s.names(kind{1}), 1, [])
                     is = s.ask('study_describe', name{1});
                     d.names{end + 1} = name{1};
                     d.kinds{end + 1} = kind{1};
+                    d.whole(end + 1) = strcmp(kind{1}, 'inputs') && strcmp(is.dtype, 'int64');
                     d.extents(end + 1) = any(strcmp(is.at, {'node', 'cell'})) + ...
                         ~isempty(gamut.internal.field(is, 'length', [])) + ~isempty(gamut.internal.field(is, 'components', []));
                 end

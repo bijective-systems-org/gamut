@@ -855,7 +855,7 @@ A run changes several datasets, and HDF5 changes a file in many places for it. S
 on the disk stays whole, this library writes the new data behind its end and holds back what replaces older
 bytes until all of the run is there. It writes those bytes in one go. In that moment the root's
 `format` is `gamut/~`, which every reader refuses (E1), and it is `gamut/1` again with the last
-of them. A program that is killed in that moment, a fraction of a millisecond for most runs, leaves a file
+of them. A program that is killed in that moment, under a millisecond for most studies, leaves a file
 that cannot be opened. One that is killed at any other time leaves every run whose addition was complete. The
 library asks nothing of the drive, so a power failure can cost more.
 

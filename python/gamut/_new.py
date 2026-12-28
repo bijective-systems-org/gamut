@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import itertools
 import os
@@ -172,6 +173,11 @@ class Columns:
     def _call(self, name: str, *args: Any) -> str:
         raise NotImplementedError
 
+    def _drop(self) -> None:
+        """Takes back what was begun, for an error that is raised on: also the exit of a signal handler that closed the study."""
+        with contextlib.suppress(GamutError):
+            self._call("gamut_writer_drop")
+
     def _row_count(self) -> int:
         raise NotImplementedError
 
@@ -188,7 +194,7 @@ class Columns:
         `mesh` is one mesh, the same in every row. With `varies`, "points" or "mesh",
         it is one for each row in order, as a list or a generator; or one for each
         shape, where `shape_of_row` says which shape each row has, as a position from
-        0. `shape_ids` are your numbers for the shapes. Or `group` names a label of the
+        0. `shape_ids` are your numbers for the shapes, those of the rows unless given. Or `group` names a label of the
         rows, of the role "group", and there is one shape for each of its
         categories, in their order.
 
@@ -247,12 +253,14 @@ class Columns:
             if sizes[0].size != n_shapes or sizes[1].size != n_shapes:
                 raise GamutError("", f"{name}: counts has {sizes[0].size} numbers of points and {sizes[1].size} of cells "
                                      f"for {n_shapes} shapes")
-        with _Tree(entries) as tree:
-            self._call("gamut_writer_begin_mesh", b(name), tree, first.points.shape[1] if first is not None else 3,
-                       n_shapes, _pointer(ids), _pointer(rows), 0 if rows is None else rows.size, _pointer(sizes[0]),
-                       _pointer(sizes[1]), sizes[2])
         left = arrays or ([] if first is None else [*first.point_data, *first.cell_data])
+        begun = False
         try:
+            with _Tree(entries) as tree:
+                self._call("gamut_writer_begin_mesh", b(name), tree, first.points.shape[1] if first is not None else 3,
+                           n_shapes, _pointer(ids), _pointer(rows), 0 if rows is None else rows.size, _pointer(sizes[0]),
+                           _pointer(sizes[1]), sizes[2])
+            begun = True
             while first is not None:
                 points, own = _points(first)
                 self._call("gamut_writer_shape", b(first.units), first.n_points, points.shape[1], _lib.dtype_code(points),
@@ -260,8 +268,9 @@ class Columns:
                 following = next(rest, None)
                 first = None if following is None else _mesh(following, name)
             self._call("gamut_writer_end")
-        except BaseException:
-            self._call("gamut_writer_drop")
+        except BaseException as e:
+            if begun or isinstance(e, KeyboardInterrupt):     # and not what another call had begun
+                self._drop()
             raise
         if varies == "mesh":
             self._varying.add(name)
@@ -302,7 +311,7 @@ class Columns:
                    "statistic": statistic, "q": q, "method": method, "with_respect_to": with_respect_to,
                    "run_group": run_group, "long_name": long_name, "description": description}
         entries = _entries(name, {k: v for k, v in entries.items() if v is not None})
-        if isinstance(values, tuple) and len(values) == 2 and reasons is None and not isinstance(values[1], str) and \
+        if isinstance(values, tuple) and len(values) == 2 and reasons is None and not isinstance(values[1], (str, tuple)) and \
                 np.ndim(values[1]) and _is_text(values[1]):
             values, reasons = values
         # A list is a table of numbers, and one of arrays, or of arrays with their reasons, is parts.
@@ -316,10 +325,11 @@ class Columns:
         if dtype is None and (part := next(parts, None)) is not None:
             first = self._part(name, part)        # its type is that of the quantity
             code = _lib.dtype_code(first[0])
-        with _Tree(entries) as tree:
-            self._call("gamut_writer_begin_quantity", b(name), tree, code)
-        ended = False
+        begun = ended = False
         try:
+            with _Tree(entries) as tree:
+                self._call("gamut_writer_begin_quantity", b(name), tree, code)
+            begun = True
             for a, codes in itertools.chain([first] * (first is not None), (self._part(name, part) for part in parts)):
                 self._call("gamut_writer_part", _lib.dtype_code(a), a.ndim, _extents(a), _pointer(a), _pointer(codes))
             ended = True
@@ -328,8 +338,8 @@ class Columns:
             # An interrupt is raised once the core has done what it was called for.
             if ended and isinstance(e, KeyboardInterrupt):
                 e.add_note(f"{name} was already added; do not add it again")
-            else:
-                self._call("gamut_writer_drop")
+            elif begun or isinstance(e, KeyboardInterrupt):   # and not what another call had begun
+                self._drop()
             raise
 
     @staticmethod
@@ -401,6 +411,11 @@ class Runs:
     def _call(self, name: str, *args: Any) -> str:
         raise NotImplementedError
 
+    def _drop(self) -> None:
+        """Takes back what was begun, for an error that is raised on: also the exit of a signal handler that closed the study."""
+        with contextlib.suppress(GamutError):
+            self._call("gamut_writer_drop")
+
     @_alone
     def add_run(self, values: Mapping[str, Any] | None = None, *, mesh: Any = None,
                 meshes: Mapping[str, Any] | None = None, row_id: int | None = None, shape_id: Any = None) -> int:
@@ -418,7 +433,7 @@ class Runs:
 
         In gamut/2, `row_id` numbers the run, 0, 1, 2 and so on unless given, and
         `shape_id` names the shape that several runs have, so that it is stored once:
-        a number, or one by mesh name.
+        a number, or one by mesh name. A shape without one gets the number of its run.
 
         A run that is refused leaves nothing behind. gamut/1 has each run in its
         file at once; gamut/2 keeps them in memory until `close`."""
@@ -449,7 +464,7 @@ class Runs:
                 warnings.warn(f"{self.path}: {remark}", stacklevel=3)
         except BaseException as e:
             if got.value < 0:
-                self._call("gamut_writer_drop")
+                self._drop()
                 raise
             # An interrupt, or a warning that is raised as an error, once the core had added it.
             self._runs += 1
@@ -525,7 +540,9 @@ class NewStudy(Runs, Columns):
     def _free(self) -> None:
         h, self._h = self._h, None
         if h is not None:
-            _lib._lib.gamut_writer_free(h)
+            freed = ctypes.c_void_p(h.value)
+            h.value = None                        # also where a call that a signal handler interrupted holds it
+            _lib._lib.gamut_writer_free(freed)
 
     @_alone
     def close(self, path: Any = None) -> None:
@@ -572,9 +589,10 @@ class NewStudy(Runs, Columns):
         lost = self._runs if self.format == "gamut/2" and not self._columns else 0
         self._give_up()
         if lost:
-            warnings.warn(f"{self.path} was not written: an error ended the block, and with it the {lost} "
-                          f"run{'s' * (lost != 1)} added so far. gamut/2 writes them when the study is closed; "
-                          "gamut/1 has each on the disk at once", stacklevel=2)
+            with contextlib.suppress(UserWarning):    # one that is raised must not hide the error that ended the block
+                warnings.warn(f"{self.path} was not written: an error ended the block, and with it the {lost} "
+                              f"run{'s' * (lost != 1)} added so far. gamut/2 writes them when the study is closed; "
+                              "gamut/1 has each on the disk at once", stacklevel=2)
 
     def __del__(self) -> None:
         if getattr(self, "_h", None) is None:
@@ -655,10 +673,15 @@ class More(Runs):
         call(name, self._h, *args, err=err)
         return err.message.decode("utf-8", "replace")
 
-    def __del__(self) -> None:
-        h, self._h = getattr(self, "_h", None), None
+    def end(self) -> None:
+        """Frees what adds the runs, before its file is."""
+        h = getattr(self, "_h", None)
         if h:
-            _lib._lib.gamut_writer_free(h)
+            freed = ctypes.c_void_p(h.value)
+            h.value = None                        # also where a call that a signal handler interrupted holds it
+            _lib._lib.gamut_writer_free(freed)
+
+    __del__ = end
 
 
 class Added(Columns):

@@ -194,7 +194,7 @@ def replaced_by_its_twin(p):
     was = os.stat(p)
     shutil.copy2(p, p + ".new")
     with h5py.File(p + ".new", "r+") as f:
-        f["cl"][0] = 41.0
+        h5py.h5a.open(f.id, b"writer").write(np.array(b"u", h5py.string_dtype("utf-8", 1)))
     os.utime(p + ".new", ns=(was.st_atime_ns, was.st_mtime_ns))
     assert os.stat(p + ".new").st_size == was.st_size
     os.replace(p + ".new", p)
@@ -205,7 +205,7 @@ def changed_in_place(p):
     size = os.path.getsize(p)
     time.sleep(0.05)                              # longer than a step of the file's clock
     with h5py.File(p, "r+", locking=False) as f:
-        f["cl"][0] = 42.0
+        h5py.h5a.open(f.id, b"writer").write(np.array(b"u", h5py.string_dtype("utf-8", 1)))
     assert os.path.getsize(p) == size
 
 

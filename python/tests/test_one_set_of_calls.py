@@ -958,18 +958,22 @@ def test_what_a_vector_is_as_a_whole(tmp_path):
         study.add_quantity("at", "m", np.ones((1, 9, 3)), mesh="w", vector=["x", "y", "z"])
     for more in ([], ["--json"]):
         assert cli.main(["info", str(tmp_path / "p"), *more]) == 0
-    # A vector is read by its name, so nothing else in the study has it.
+    # A name that the format lets a vector share with another thing hides none of its fields. Programs of 3.0
+    # wrote the magnitude of velocity so; a study of gamut.create refuses it.
     with exchange.new_study() as built:
         built.set_rows(ids(0))
         built.add_mesh("w", grid(), units="m")
         built.add_quantity("u", "1", np.ones(1))
         for c in "xy":
             built.add_quantity(f"u_{c}", "1", np.ones((1, 9)), mesh="w")
-            refused("give one of them another name", built.set_component, f"u_{c}", "u", c)
-            built.set_component(f"u_{c}", "speed", c)
-        refused('"speed" already names a vector', built.add_quantity, "speed", "1", np.ones(1))
-        refused('"speed" already names a vector', built.add_label, "speed", ["a"])
-        assert list(built.mesh(row=0).point_data) == ["speed"]
+            built.set_component(f"u_{c}", "u", c)
+        assert list(built.mesh(row=0).point_data) == ["u_x", "u_y"]
+    with gamut.create(tmp_path / "v", format="gamut/2", n_rows=1) as study:
+        study.add_mesh("w", grid(), units="m")
+        study.add_quantity("u", "m", np.ones((1, 9, 2)), mesh="w", vector=["x", "y"])
+        refused('"u" is a vector of the study', study.add_quantity, "u", "1", np.ones(1))
+        refused('"u" is a vector of the study', study.add_label, "u", ["a"])
+        refused('"u" is a vector of the study', study.add_mesh, "u", grid(), units="m")
 
 
 def test_ids_do_not_replace_a_field_in_pyvista():
@@ -1813,3 +1817,102 @@ def test_a_warning_that_is_an_error_says_that_the_run_is_there(tmp_path):
     s.close()
     with gamut.open(tmp_path / "s") as r:
         assert r.n_rows == 1
+
+
+def test_long_texts_of_a_joined_file(tmp_path):
+    def study(name, row):
+        with gamut.create(tmp_path / name, format="gamut/2", results={"cl": "1"}, references=name * 200) as s:
+            s.add_run({"cl": 1.0}, row_id=row)
+        return gamut.open(tmp_path / name)
+
+    study("a", 0).create_revision(study("b", 1), 2, tmp_path / "c", references="r" * 5000)
+    with gamut.open(tmp_path / "c") as s:
+        assert s.describe().references == "r" * 5000
+    refused("references is longer than", study("d", 0).create_revision, study("e", 1), 2, tmp_path / "f", references="r" * 70000)
+
+
+def test_a_note_that_is_true_in_a_program_of_3_0(tmp_path):
+    with gamut.create(tmp_path / "s", writer="t", scalars={"cl": "1"}) as s:
+        with pytest.warns(UserWarning, match="converged is stored as 1"):
+            s.notes["converged"] = True
+    with gamut.open(tmp_path / "s") as s:
+        assert s.notes == {"converged": 1}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no open file moves there")
+def test_a_file_that_is_moved_while_it_is_written(tmp_path, capfd):
+    (tmp_path / "d").mkdir()
+    s = gamut.create(tmp_path / "d" / "s.gamut", results={"cl": "1"})
+    s.add_run({"cl": 1.0})
+    os.rename(tmp_path / "d", tmp_path / "e")
+    capfd.readouterr()
+    s.add_run({"cl": 2.0}), s.add_run({"cl": 3.0})
+    s.close()
+    assert capfd.readouterr().err.count("was moved or renamed") == 1
+    with gamut.open(tmp_path / "e" / "s.gamut") as r:
+        assert r.values("cl").tolist() == [1, 2, 3]
+    assert not gamut.validate(tmp_path / "e" / "s.gamut").findings
+
+
+def test_a_path_that_was_taken_says_how_to_save_the_runs(tmp_path):
+    s = gamut.create(tmp_path / "s", format="gamut/2", results={"cl": "1"})
+    s.add_run({"cl": 1.0})
+    (tmp_path / "s").write_text("another")
+    refused("close the study with another path", s.close)
+    s.close(tmp_path / "t")
+    s.close()
+    with gamut.open(tmp_path / "t") as r:
+        assert r.n_rows == 1
+
+
+def test_a_handler_that_closes_and_exits_ends_the_program(tmp_path):
+    script = f"""
+import gamut, signal, sys, os
+s = gamut.create({str(tmp_path / "s")!r}, results={{"cl": "1"}})
+class Exits(dict):
+    def items(self):
+        s.close()
+        sys.exit(3)
+for run in ({{"cl": 1.0}}, Exits(cl=2.0), {{"cl": 3.0}}):
+    try: s.add_run(run)
+    except gamut.GamutError: pass
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))
+    assert done.returncode == 3, done.stderr
+    with gamut.open(tmp_path / "s") as r:
+        assert r.values("cl").tolist() == [1.0]
+
+
+def test_two_parts_with_reasons_in_a_tuple(tmp_path):
+    with gamut.create(tmp_path / "s", format="gamut/2", n_rows=2) as s:
+        s.add_quantity("cl", "1", ((np.array([1.0]), np.array([""])), (np.array([NAN]), np.array(["failed"]))), role="result")
+    with gamut.open(tmp_path / "s") as r:
+        assert r.reasons("cl").tolist() == ["", "failed"]
+
+
+def test_a_column_that_another_has_begun_is_left_alone(tmp_path):
+    with gamut.create(tmp_path / "s", format="gamut/2", n_rows=2) as s:
+        def parts():
+            yield np.array([1.0])
+            refused("was begun", s.add_quantity, "b", "1", np.ones(2))
+            yield np.array([2.0])
+        s.add_quantity("a", "1", parts())
+    with gamut.open(tmp_path / "s") as r:
+        assert r.values("a").tolist() == [1.0, 2.0]
+
+
+@pytest.mark.parametrize("compression", [True, 0, 9])
+def test_small_runs_leave_a_file_as_small_as_a_table(tmp_path, compression):
+    n, rows = 200, 700
+    v = np.random.default_rng(0).random(n)
+    declared = dict(results={f"q{i}": {"units": "1", "at": "node"} for i in range(3)} | {"cl": "1"}, meshes={"mesh": "m"}, compression=compression)
+    with gamut.create(tmp_path / "s", **declared) as s:
+        for k in range(rows):
+            s.add_run({"cl": k + 0.5, **{f"q{i}": v + k * i for i in range(3)}}, mesh=gamut.Mesh(np.ones((n, 3))) if k == 0 else None)
+    with gamut.open(tmp_path / "s") as r:
+        assert (r.values("q2") == v + 2.0 * np.arange(rows)[:, None]).all() and (r.values("cl") == np.arange(rows) + 0.5).all()
+        with gamut.create(tmp_path / "t", writer="t", scalars={"cl": "1"}, fields={f"q{i}": {"units": "1", "at": "node"} for i in range(3)},
+                          mesh="shared", per="fixed", coordinates={"units": "m", "axes": 3}, compression=compression) as t:
+            t.set_mesh(np.ones((n, 3)))
+            t.add_runs({"cl": r.values("cl")}, fields={f"q{i}": r.values(f"q{i}") for i in range(3)})
+    assert (tmp_path / "s").stat().st_size < 1.2 * (tmp_path / "t").stat().st_size + 100_000

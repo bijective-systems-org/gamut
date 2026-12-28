@@ -142,6 +142,9 @@ stands for the solver, returning `cp` at every node.
 Reopening a `gamut/1` file adds a ninth run in place, with the same `add_run`. The mesh is
 in the file already, so the run needs none where every run has the same:
 
+Give a result that a run lacks as NaN. A run without fields and mesh, as in a table, may also leave the
+result out: it is then stored as NaN, with a message.
+
 /// tab | Python
 
 ```python

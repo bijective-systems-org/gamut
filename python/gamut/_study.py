@@ -290,6 +290,9 @@ class Study(OpenStudy):
         if self._closing is not None and not self._closing.message:
             self._release()
             return
+        if self._more is not None:                # it holds the file that the core frees now
+            self._more.end()
+            self._more = None
         err = self._closing = _lib._Error(message=b"not called")
         try:
             call("gamut_close", self._h, err=err)
@@ -474,7 +477,9 @@ class Study(OpenStudy):
 
         In a study that `gamut.open(path, "a")` opened, give the run as to
         `gamut.NewStudy.add_run` instead: the fields among the values or as arrays on `mesh`, a
-        `gamut.Mesh` or a PyVista mesh."""
+        `gamut.Mesh` or a PyVista mesh. A run without fields and mesh follows the rules of Gamut
+        3.0: a result that is left out is stored as NaN, and infinity is stored, each with
+        a message, where a run with them is refused."""
         earlier = not (fields is None and points is None and cells is None and mesh_labels is None)
         if mesh is not None or not earlier and self._as_new(values):
             if earlier:
@@ -951,7 +956,10 @@ class Study(OpenStudy):
     @_one_at_a_time
     def _set_note(self, key: str, value: Any) -> None:
         h = self._handle()
-        if isinstance(value, bool) or isinstance(value, (int, np.integer)):
+        if isinstance(value, (bool, np.bool_)):
+            _no_effect(f"a note is text or a number, so {key} is stored as {int(value)}, not {bool(value)}")
+            value = int(value)
+        if isinstance(value, (int, np.integer)):
             call("gamut_set_note_int", h, b(key), _lib.int64_value(value, key))
         elif isinstance(value, (float, np.floating)):
             call("gamut_set_note_float", h, b(key), float(value))
@@ -1363,7 +1371,7 @@ def open(path: str, mode: str = "r", threads: int = 1, *, check: str | None = No
         if not isinstance(reader, Study):
             reader.close()
             raise GamutError("E1", f"{path} is a gamut/2 file, which is never changed in place; "
-                                 "study.create_revision writes a new file with the added runs (guide, \"Add runs or results\")")
+                                 "study.create_revision writes a new file with the added runs (guide, \"Add runs\")")
         kind, per = reader._mesh_kind, reader._per
         tables, declared = {}, None
         try:

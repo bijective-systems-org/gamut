@@ -3,7 +3,7 @@
 // between is broken.  This driver lies between HDF5 and the drive.  What HDF5 writes past the
 // last whole state goes to the drive at once, where that state knows nothing of it; what it
 // writes over the state is held in memory until the next one is complete, and then written in one
-// go.  That takes a fraction of a millisecond, in which the file says that it is half written.
+// go.  That takes under a millisecond for most studies, in which the file says that it is half written.
 #ifndef GAMUT_CORE_KEPT_STATE_HPP
 #define GAMUT_CORE_KEPT_STATE_HPP
 

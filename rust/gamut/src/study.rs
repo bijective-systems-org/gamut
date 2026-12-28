@@ -1307,8 +1307,8 @@ impl<'a> NewStudy<'a> {
     /// One run, and the ID of its row.
     ///
     /// `values` has every input, result and label by name: a number, an array, the
-    /// category of a label, or for a result that the run does not have its reason,
-    /// such as "failed". `meshes` has those of the run by name, or by "" where the
+    /// category of a label, or for a result that the run does not have NaN in gamut/1
+    /// and in gamut/2 its reason, such as "failed". `meshes` has those of the run by name, or by "" where the
     /// study has one. A declared result that is an array on a mesh is taken from
     /// there; others are left out, and [`NewStudy::remarks`] names them. A mesh that is the
     /// same in every run is needed once. A run that is refused leaves nothing behind.

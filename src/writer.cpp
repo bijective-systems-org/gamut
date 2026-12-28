@@ -369,6 +369,16 @@ struct Writer::Pending {
   std::int64_t on_disk = 0;
   std::vector<unsigned char> buffer;
   std::int64_t buffered = 0;
+  // Of the buffered rows, those that write_pending put in the file and kept here too, in a chunk with
+  // room for so many.
+  std::int64_t shown = 0, room = 0;
+  // The room that `rows` of them need: twice as much each time, so that the chunk seldom moves.
+  std::int64_t room_for(std::int64_t rows) const {
+    const auto most = static_cast<std::int64_t>(chunk_rows) - static_cast<std::int64_t>(512 / entry_bytes) - 1;
+    std::int64_t r = 1;
+    while (r < rows) r *= 2;
+    return std::min(r, std::max(most, rows));
+  }
   std::int64_t total() const { return on_disk + buffered; }
 };
 
@@ -1520,6 +1530,7 @@ void Writer::append_rows(const std::string& path, const unsigned char* data,
       chunk = p.buffer.data();
     }
     if (!whole) return;
+    if (p.shown > 0) take_back_unfilled();
     data += bytes;
     rows -= take;
     std::vector<hsize_t> shape = {static_cast<hsize_t>(p.on_disk + want)};
@@ -1533,7 +1544,7 @@ void Writer::append_rows(const std::string& path, const unsigned char* data,
     f.set_extent(p.path, shape);
     f.write(p.path, p.dtype, start, count, chunk);
     p.buffer.clear();
-    p.buffered = 0;
+    p.buffered = p.shown = 0;
     p.on_disk += want;
   }
 }
@@ -1820,6 +1831,12 @@ void Writer::tell_of(const Batch& batch) {
   const auto say = [&](const std::string& name, const std::string& what) {
     if (told_.insert(name + what).second) tell(path_, "\"" + path_ + "\": " + name + " " + what);
   };
+  for (const Parameter& p : schema_.parameters) {
+    const auto given = batch.values.find(p.name);
+    for (std::int64_t i = 0; given != batch.values.end() && is_float(given->second.dtype) && i < given->second.count; ++i) {
+      if (std::isinf(float_at(given->second, static_cast<std::size_t>(i)))) say(p.name, "is an input, and was given as infinity in a run, which is stored");
+    }
+  }
   for (const Result& r : schema_.results) {
     const auto given = batch.values.find(r.name);
     if (given == batch.values.end()) {
@@ -1873,7 +1890,17 @@ void Writer::close() {
   writing([&] { finish(); return 0; });
 }
 
-// A write that fails partway spoils the file, so a disk without room is found before one starts.
+// Runs that are added to a file that was removed would be lost without a word.  One that was moved is written where it is.
+void Writer::need_file() {
+  if (!created_ || moved_ || file_->is_at(path_)) return;
+  need(file_->state().named, "",
+       "\"" + path_ + "\" is no longer there: something removed or replaced it while it was being written. Its runs are "
+           "lost with it; write them to a new file");
+  moved_ = true;
+  tell(path_, "\"" + path_ + "\" was moved or renamed while it was being written. It is written on where it is now");
+}
+
+// A write that fails partway leaves the study unfinished, so a disk without room is found before one starts.
 void Writer::need_room(const Batch& batch) const {
   std::uintmax_t bytes = 0;
   for (const auto& kv : batch.values) bytes += kv.second.bytes.size();
@@ -1885,10 +1912,10 @@ void Writer::need_room(const Batch& batch) const {
   for (const auto& kv : batch.member_geometry) of(kv.second);
   std::error_code ec;
   const auto folder = std::filesystem::absolute(std::filesystem::u8path(path_), ec).parent_path();
-  const std::uintmax_t left = std::filesystem::space(folder, ec).available;
-  if (ec || left == static_cast<std::uintmax_t>(-1)) return;
-  // The chunks that the runs before did not fill are written again beside themselves.
-  const std::uintmax_t wanted = 2 * bytes + (std::uintmax_t(4) << 20);
+  const std::filesystem::space_info disk = std::filesystem::space(folder, ec);
+  const std::uintmax_t left = disk.available;
+  if (ec || left == static_cast<std::uintmax_t>(-1) || disk.capacity == 0) return;   // some do not say
+  const std::uintmax_t wanted = bytes + (std::uintmax_t(1) << 20);
   need(left >= wanted, "",
        "the disk of \"" + path_ + "\" has " + std::to_string(left >> 20) + " MB left, and adding this can take " +
            std::to_string((wanted >> 20) + 1) + " MB; nothing was added. Make room and add it again");
@@ -2215,9 +2242,7 @@ std::int64_t Writer::commit(const Batch& batch, bool check_only) {
   }
   // the guard puts back what was resolved
   if (check_only) return new_ids ? static_cast<std::int64_t>(next_id_) : batch.ids.front();
-  need(!created_ || file_->is_at(path_), "",
-       "\"" + path_ + "\" is no longer there: something removed or replaced it while its runs were being added. They are "
-           "lost with it; write them to a new file");
+  need_file();
   need_room(batch);
   // --- write -----------------------------------------------------------------
   if (!datasets_ready_) {
@@ -2503,13 +2528,31 @@ void Writer::store_model(const std::string& id, const std::string& type,
   halfway_ = false;
 }
 
+// Takes the chunks that are not full out of the file.  All of them go before one of them moves or is
+// written as it stays, so that they are always behind the rest and leave no holes.
+void Writer::take_back_unfilled() {
+  for (auto& kv : pending_) {
+    Pending& p = *kv.second;
+    if (p.shown == 0) continue;
+    std::vector<hsize_t> shape = {static_cast<hsize_t>(p.on_disk)};
+    shape.insert(shape.end(), p.trailing.begin(), p.trailing.end());
+    file_->set_extent(p.path, shape);
+    p.shown = 0;
+  }
+}
+
 void Writer::write_pending() {
   if (closed_ || !file_) return;
   File& f = *file_;
   halfway_ = true;
+  if (closing_ || std::any_of(pending_.begin(), pending_.end(), [](const auto& kv) {
+        return kv.second->shown > 0 && kv.second->room_for(kv.second->buffered) != kv.second->room;
+      })) {
+    take_back_unfilled();
+  }
   for (auto& kv : pending_) {
     Pending& p = *kv.second;
-    if (p.buffered == 0) continue;
+    if (p.buffered == 0 || (p.shown == p.buffered && !closing_)) continue;
     std::vector<hsize_t> shape = {static_cast<hsize_t>(p.total())};
     std::vector<hsize_t> start = {static_cast<hsize_t>(p.on_disk)};
     std::vector<hsize_t> count = {static_cast<hsize_t>(p.buffered)};
@@ -2518,10 +2561,18 @@ void Writer::write_pending() {
       start.push_back(0);
       count.push_back(t);
     }
+    // Compressing a chunk again for every run until it is full would take most of the time of a small
+    // run, so it waits until then, or until the file is closed.
+    if (created_ && unfinished_ && !closing_ && p.chunk_rows > 1 && p.on_disk % static_cast<std::int64_t>(p.chunk_rows) == 0 &&
+        f.write_unfilled(p.path, p.dtype, start[0], count[0], static_cast<hsize_t>(p.room_for(p.buffered)), p.buffer.data())) {
+      p.shown = p.buffered;
+      p.room = p.room_for(p.buffered);
+      continue;
+    }
     f.set_extent(p.path, shape);
     f.write(p.path, p.dtype, start, count, p.buffer.data());
     p.on_disk += p.buffered;
-    p.buffered = 0;
+    p.buffered = p.shown = 0;
     p.buffer.clear();
   }
   // Scales whose lengths follow the data (spec section 9.4).
@@ -2593,8 +2644,7 @@ void Writer::finish() {
     publish();
     return;
   }
-  need(!created_ || file_->is_at(path_), "",
-       "\"" + path_ + "\" is no longer there: something removed or replaced it while it was being written");
+  need_file();
   // Checked before anything is written, so a refused close can be fixed
   // (add the model, set the mesh) and tried again.
   if (!datasets_ready_) {
@@ -2638,6 +2688,7 @@ void Writer::finish() {
     }
   }
   ensure_datasets(nullptr);
+  closing_ = true;
   flush();
   halfway_ = true;
   write_cf_coordinates();

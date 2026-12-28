@@ -40,7 +40,7 @@ moves a whole `gamut/1` file and reports what it cannot move.
   ends the `with` block, the file is finished with the runs it has. If the
   program is killed, the file opens with every run that `add_run` returned for. A run
   that was being added is not in it. Only a kill in the moment in which the last bytes of
-  a run are put in place, less than a fifth of a millisecond on a laptop, leaves a file that cannot be
+  a run are put in place, under a millisecond for most studies, leaves a file that cannot be
   opened. A power failure can cost more, since the system writes to the drive when it
   suits it. If the disk is full, the run is refused and the file keeps the others. Memory
   use does not grow with the number of runs.

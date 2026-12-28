@@ -354,7 +354,8 @@ class File {
   // That this file, open to be read, is the one `writer` made, so that
   // discard() may remove it.
   void made_by(const File& writer) { made_ = writer.made_; }
-  // Whether the file that `create` made is still the one at `path`, or that cannot be told.
+  // Whether the file that `create` made is still the one at `path`, or that cannot be told.  One that is not
+  // can have been moved, or be gone: state().named.
   bool is_at(const std::string& path) const;
   // Its size and when it was last written, as the system says now.
   FileState state() const;
@@ -469,6 +470,10 @@ class File {
   void write_chunks(const std::string& path, DType mem, const std::vector<hsize_t>& start,
                     const std::vector<hsize_t>& count, const void* data, int threads);
   // Writes strings into a one-dimensional string dataset from `start`.
+  // The rows of the last chunk from its first, `row`, on, while more will come: the dataset ends with them,
+  // and they are stored without compressing them (stored_quickly), with room for `room` rows.  False, and
+  // nothing is written, for a dataset that is stored in another way or where that takes too much.
+  bool write_unfilled(const std::string& path, DType mem, hsize_t row, hsize_t rows, hsize_t room, const void* data);
   void write_strings(const std::string& path, hsize_t start,
                      const std::vector<std::string>& values);
   void set_extent(const std::string& path, const std::vector<hsize_t>& shape);
@@ -537,6 +542,14 @@ class File {
     if (status < 0) failed_ = true;
     return status >= 0;
   }
+
+  struct Unfilled {           // what write_unfilled needs to know of a dataset
+    bool fits = false, shuffle = false;
+    std::size_t entry = 0;    // bytes of a row
+    hsize_t rows = 0;         // of a chunk
+    std::vector<hsize_t> shape;
+  };
+  std::map<std::string, Unfilled> unfilled_;
 
   // How datasets are created in a marked file, set by create_marked.
   struct Marked {

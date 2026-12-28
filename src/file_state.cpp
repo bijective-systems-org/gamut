@@ -62,6 +62,7 @@ namespace {
 FileState state_from(const struct stat& st) {
   FileState state;
   state.exists = true;
+  state.named = st.st_nlink > 0;
   state.device = static_cast<std::uint64_t>(st.st_dev);
   state.id = static_cast<std::uint64_t>(st.st_ino);
   state.size = static_cast<std::uint64_t>(st.st_size);

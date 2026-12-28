@@ -54,7 +54,12 @@ try
     h = gamut_mex('open', path);
 catch err
     if ~strcmp(err.identifier, 'gamut:E1'), rethrow(err); end
-    s = openTwo(path, o);
+    try
+        s = openTwo(path, o);
+    catch two
+        if ~any(strcmp(two.identifier, {'gamut:X1', 'gamut:X2', 'gamut:X4', 'gamut:V1', 'gamut:V2'})), rethrow(two); end
+        error('gamut:E1', '%s is no file that Gamut reads: %s', path, two.message);
+    end
     if isempty(s), rethrow(err); end
     return
 end

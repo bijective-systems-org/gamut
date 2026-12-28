@@ -780,7 +780,7 @@ function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1
     out = Ref{Ptr{Cvoid}}(C_NULL)
     if is_exchange(path)
         mode == "a" && throw(GamutError("E1", "$path is a gamut/2 file, which is never changed in place; " *
-                                              "GamutFile.create_revision writes a new file with the added runs"))
+                                              "GamutFile.Exchange.create_revision writes a new file with the added runs"))
         Exchange.identify(path) == Exchange.CONTRACT &&
             throw(GamutError("E1", "$path is a model of gamut/2, not a study; open it with GamutFile.Exchange.open_contract"))
         threads == 1 || throw(GamutError("", "$path is a gamut/2 file, which is read in one thread; leave threads out"))

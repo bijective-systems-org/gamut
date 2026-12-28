@@ -252,7 +252,8 @@ void plan_moving(const Support& base, SupportWindows& a, const Support& batch, S
         if (theirs[j * d + c] == mine[i * d + c]) continue;
         throw Error("R3",
                     path + ", instance ID " + format_i64(id) + ": site ID " +
-                        format_i64(base.site_ids[i]) + " is at another position in the batch",
+                        format_i64(base.site_ids[i]) + " is at another position in the batch. A shape of its own needs an ID "
+                        "that the base does not have",
                     path);
       }
     }

@@ -210,6 +210,7 @@ class Writer {
   void store_constant(const Constant& c);
   void store_private(const std::string& name, const std::vector<unsigned char>& bytes);
   void write_pending();
+  void take_back_unfilled();
   void finish();
   void publish();   // an append's copy replaces the file, and the writer is closed
   // Runs a step that writes to the disk, and gives the file up if HDF5
@@ -218,6 +219,8 @@ class Writer {
   std::int64_t writing(Step step);
   [[noreturn]] void give_up();
   void need_room(const Batch& batch) const;
+  void need_file();
+  bool moved_ = false;     // need_file found the file elsewhere, and said so
   std::set<std::string> told_;   // by tell_of
   void need_no_runs(const std::string& what) const;
   void check_new_root_name(const std::string& name) const;
@@ -261,6 +264,7 @@ class Writer {
   std::string path_;
   std::unique_ptr<AppendSession> session_;   // appending: the copy written
   bool unfinished_ = false;   // the file says so (spec section 11.6)
+  bool closing_ = false;      // finish() writes what is left as it stays
   bool added_ = false;   // appending: whether anything was, so that the copy is worth keeping
   bool finished_ = false;                    // appending: the copy is complete
   Schema schema_;

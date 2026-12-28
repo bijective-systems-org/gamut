@@ -2169,6 +2169,44 @@ void File::write_chunks(const std::string& path, DType mem, const std::vector<hs
   }
 }
 
+bool File::write_unfilled(const std::string& path, DType mem, hsize_t row, hsize_t rows, hsize_t room, const void* data) {
+  Id dset(open_dataset(path));
+  auto known = unfilled_.find(path);
+  if (known == unfilled_.end()) {
+    const DsetInfo info = described(dset.get(), false);
+    const std::size_t n = info.filters.size();
+    Unfilled u;
+    u.shuffle = n == 2 && info.filters[0].first == H5Z_FILTER_SHUFFLE;
+    u.fits = info.chunked && (n == 1 || u.shuffle) && info.filters[n - 1].first == H5Z_FILTER_DEFLATE &&
+             H5Tequal(memory_type(mem), file_type(mem)) > 0;
+    u.entry = dtype_size(mem);
+    for (std::size_t a = 1; a < info.shape.size(); ++a) {
+      u.fits = u.fits && info.chunk[a] == info.shape[a];
+      u.entry *= static_cast<std::size_t>(info.shape[a]);
+    }
+    u.shape = info.shape;
+    u.rows = info.chunked ? info.chunk[0] : 0;
+    known = unfilled_.emplace(path, std::move(u)).first;
+  }
+  Unfilled& u = known->second;
+  if (!u.fits || row % u.rows != 0 || rows > room || room >= u.rows) return false;
+  const std::size_t whole = static_cast<std::size_t>(u.rows) * u.entry;
+  const std::vector<unsigned char> c = stored_quickly(static_cast<const unsigned char*>(data), static_cast<std::size_t>(rows) * u.entry,
+                                                      static_cast<std::size_t>(room) * u.entry, whole, dtype_size(mem), u.shuffle);
+  // One that is almost full is as large as its values, or larger, which readers refuse.
+  if (c.size() >= whole) return false;
+  u.shape[0] = row + rows;
+  need(H5Dset_extent(dset.get(), u.shape.data()) >= 0, "cannot resize \"" + path + "\"");
+  chunks_.resized(path, u.shape);
+  std::vector<hsize_t> start(u.shape.size(), 0), count = u.shape;
+  start[0] = row;
+  count[0] = rows;
+  need(written(H5Dwrite_chunk(dset.get(), H5P_DEFAULT, 0, start.data(), c.size(), c.data())),
+       "cannot write \"" + path + "\"");
+  chunks_.after_write(path, start, count);
+  return true;
+}
+
 void File::write_strings(const std::string& path, hsize_t start,
                          const std::vector<std::string>& values) {
   if (values.empty()) return;

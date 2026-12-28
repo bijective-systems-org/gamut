@@ -2,11 +2,13 @@
 and files whose form an append meets for the first time."""
 
 import os
+import random
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -523,11 +525,10 @@ def stopped(path, kind="table", runs=1):
 @pytest.mark.parametrize("kind", ["table", "mesh"])
 @pytest.mark.parametrize("runs", [1, 300, 5000])
 def test_a_file_whose_program_was_stopped_has_its_runs(tmp_path, capfd, kind, runs):
-    """A job that ran out of time leaves the runs it had. Whoever opens the file is told, since runs
-    can be missing, until it is finished by adding more."""
+    """A job that ran out of time leaves the runs it had. Whoever opens the file is told, until it is finished by adding more."""
     p = stopped(str(tmp_path / "s.gamut"), kind, runs)
     with gamut.open(p) as s:
-        assert runs - 1000 < s.n_rows <= runs and s.values("a").tolist() == list(range(s.n_rows))
+        assert s.n_rows == runs and s.values("a").tolist() == list(range(s.n_rows))
         assert "unfinished" in str(s) and "is not finished: the program" in capfd.readouterr().err
         n = s.n_rows
         more = {"p": np.ones(500)} if kind == "mesh" else {}
@@ -655,3 +656,50 @@ def test_a_note_of_a_form_gamut_does_not_replace_says_what_to_do(tmp_path):
         s.notes["mesh"] = "new"
     with gamut.open(p) as s:
         assert s.notes == {"solver": "v1", "mesh": "new"}
+
+
+SWEEP = """
+import sys, time, gamut, numpy as np
+path, varies, n, pause, compression = sys.argv[1], sys.argv[2] or None, int(sys.argv[3]), float(sys.argv[4]), sys.argv[5] == "True"
+s = gamut.create(path, inputs={"a": "1"}, results={"q": {"units": "1", "at": "node"}},
+                 labels={"case": "group"}, meshes={"mesh": {"units": "m", "varies": varies}}, compression=compression)
+points = np.arange(3.0 * n).reshape(-1, 3)
+for k in range(100000):
+    s.add_run({"a": float(k), "case": f"c{k // 3}", "q": points[:, 0] + k}, mesh=gamut.Mesh(points + (k if varies else 0)))
+    print(k, flush=True)
+    time.sleep(pause)
+"""
+
+
+@pytest.mark.parametrize("varies", ["", "points", "mesh"])
+@pytest.mark.parametrize("compression", [True, False])
+def test_a_program_killed_at_any_time_leaves_every_run_it_added(tmp_path, varies, compression, capfd):
+    chance, unread = random.Random(varies + str(compression)), 0
+    for i in range(5):
+        p = str(tmp_path / f"{i}.gamut")
+        n = chance.choice([4, 300, 20000])
+        child = subprocess.Popen([sys.executable, "-c", SWEEP, p, varies, str(n), "0.005", str(compression)],
+                                 stdout=subprocess.PIPE, text=True)
+        child.stdout.readline()
+        time.sleep(chance.random() * 0.5)
+        child.kill()
+        added = 1 + len(child.stdout.read().split())
+        child.wait()
+        try:
+            r = gamut.open(p)
+        except gamut.GamutError as e:            # killed in the one moment that the format names
+            assert "in the instant in which it stored a run" in str(e)
+            unread += 1
+            continue
+        with r:
+            assert added <= r.n_rows <= added + 1
+            assert r.values("a").tolist() == list(range(r.n_rows))
+            assert r.values("case").tolist() == [f"c{k // 3}" for k in range(r.n_rows)]
+            for k in {0, r.n_rows // 2, r.n_rows - 1}:
+                m = r.mesh(row=k)
+                assert m.points[1, 0] == 3 + (k if varies else 0) and (m.point_data["q"] == 3.0 * np.arange(n) + k).all()
+        assert {f.rule for f in gamut.validate(p).findings} == {"W12"}
+        with gamut.open(p, "a") as s:
+            s.add_run({"a": -1.0, "case": "last", "q": np.ones(n)}, mesh=gamut.Mesh(np.arange(3.0 * n).reshape(-1, 3)))
+        assert not gamut.validate(p).findings
+    assert unread <= 1

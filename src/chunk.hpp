@@ -32,6 +32,13 @@ std::vector<hsize_t> leading_chunk(std::size_t item,
 std::vector<hsize_t> end_to_end_chunk(std::size_t item,
                                       const std::vector<hsize_t>& trailing);
 
+// A chunk that is not full yet, as the shuffle (if any) and gzip filters of its dataset would
+// store it, made without compressing: the `used` bytes as they are, zeros up to `room` bytes, and
+// the rest, zeros too, as one repeat.  `whole` are the bytes of the chunk and `item` those of an element.
+// Its size depends on `room` and not on `used`, so that a chunk that gets more rows can stay where it is.
+std::vector<unsigned char> stored_quickly(const unsigned char* data, std::size_t used, std::size_t room,
+                                          std::size_t whole, std::size_t item, bool shuffle);
+
 // True when `chunk` holds more than the default along any axis, which
 // is W6; smaller chunks are what appends leave and draw nothing.
 bool chunk_larger_than_default(const std::vector<hsize_t>& chunk,

@@ -713,8 +713,8 @@ int gamut_exchange_options_set(gamut_exchange_options* o, const char* key, const
   try {
     clear(err);
     need(o != nullptr, "the options are NULL");
-    set_option(*o, text_in(key, ex::kMaxNameBytes, "the option"),
-               text_in(value, ex::kMaxNameBytes, "its value"));
+    const std::string name = text_in(key, ex::kMaxNameBytes, "the option");
+    set_option(*o, name, text_in(value, ex::kMaxTextBytes, name.c_str()));
     return 0;
   } catch (...) {
     return fail(err);

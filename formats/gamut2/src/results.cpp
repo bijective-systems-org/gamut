@@ -487,7 +487,7 @@ void Adding::check_labels() {
                                          [&](const auto& change) { return change.first == id; });
         if (was == now || changed) continue;
         out_.told.push_back(path + ": row ID " + format_i64(id) + " is " + quoted(now) + " in the results and " + quoted(was) +
-                            " in the base, and stays so; give its new status with the results to change it");
+                            " in the base, and stays so. To change it, give status={" + format_i64(id) + ": " + quoted(now) + "} with the call");
         break;
       }
       continue;

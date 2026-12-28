@@ -122,7 +122,7 @@ herr_t write(H5FD_t* f, H5FD_mem_t type, hid_t, haddr_t from, size_t n, const vo
       if (p == pages.end()) {
         std::vector<unsigned char> now(KeptState::kPage);
         const haddr_t end = H5FDget_eoa(h.under, type);
-        if (at < end && read(f, type, H5P_DEFAULT, at, static_cast<size_t>(std::min<std::uint64_t>(KeptState::kPage, end - at)),
+        if (count < KeptState::kPage && at < end && read(f, type, H5P_DEFAULT, at, static_cast<size_t>(std::min<std::uint64_t>(KeptState::kPage, end - at)),
                              now.data()) < 0) {
           return -1;
         }
@@ -227,18 +227,26 @@ bool KeptState::write_held() {
   // With the mark, the rest, and then those pages as they are without it.  Before: what they replace.
   Pages last, before;
   std::vector<unsigned char> there(kPage);
+  for (const auto& marked : marked_) {
+    if (held_.count(marked.first) != 0) last.insert(held_.extract(marked.first));
+  }
+  // A page that is as it was is not written again.
+  constexpr std::uint64_t kAtOnce = 64;
+  std::vector<unsigned char> disk(kAtOnce * kPage);
+  std::uint64_t from = 0, to = 0;      // the pages that `disk` has
   for (auto p = held_.begin(); p != held_.end();) {
-    if (marked_.count(p->first) != 0) {
-      last.insert(held_.extract(p++));
-      continue;
+    if (p->first >= to) {
+      from = to = p->first;
+      std::size_t bytes = 0;
+      for (auto q = p; q != held_.end() && q->first == to && to - from < kAtOnce; ++q, ++to) bytes += length(to);
+      if (bytes > 0 && H5FDread(under, H5FD_MEM_DEFAULT, H5P_DEFAULT, from * kPage, bytes, disk.data()) < 0) return false;
     }
-    const size_t n = length(p->first);
-    if (n > 0 && H5FDread(under, H5FD_MEM_DEFAULT, H5P_DEFAULT, p->first * kPage, n, there.data()) < 0) return false;
-    if (std::memcmp(there.data(), p->second.data(), n) == 0) {
+    const unsigned char* was = disk.data() + (p->first - from) * kPage;
+    if (std::memcmp(was, p->second.data(), length(p->first)) == 0) {
       p = held_.erase(p);
       continue;
     }
-    before.emplace(p->first, there);
+    before.emplace(p->first, std::vector<unsigned char>(was, was + kPage));
     ++p;
   }
   for (const auto& marked : marked_) {

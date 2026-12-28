@@ -7,7 +7,8 @@ are compressed, carry checksums and have no size limits, and a study can be
 larger than the computer's memory. Results that arrive later can be added to a
 study. `gamut/1` stays the default, and a finished file is as before.
 
-Calls released in 3.0 keep working through 3.x, without a warning.
+Calls released in 3.0 keep working through 3.x. Where they did something that a program
+can hardly want, they now say so; the list is under "What changed for existing programs".
 
 ### One set of calls for both formats
 
@@ -58,6 +59,14 @@ has a table of each call and what it is now. The calls of `gamut.exchange` that
 
 What changed for existing programs:
 
+- Adding runs to a `gamut/1` file with `gamut.open(path, "a")` says once when a result is left out, infinity or
+  a negative standard deviation is stored, or float64 values are rounded to the float32 of the file. A
+  whole number that float32 cannot hold is refused.
+- `compression` takes a gzip level from 0 to 9, where 3.0 took any true value as level 1. A
+  value that is neither a level nor true or false is taken as before, with a warning.
+- A run is refused when the disk has no room for it. The file keeps the runs before.
+- Each run of a new `gamut/1` file is written to the disk when it is added. A run of a few numbers takes some
+  tenths of a millisecond more than in 3.0, and one of 1,000 results about 20 ms.
 - `gamut.open` opens a `gamut/2` study, where 3.0 refused it. A program that relied
   on the refusal should look at `study.format`.
 - `gamut.exchange.ExchangeError` is a kind of `GamutError`. An `except GamutError`

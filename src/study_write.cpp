@@ -136,7 +136,7 @@ bool exact_as(std::int64_t x) {
 // Refuses what `t` would not hold: a fraction or a large number in int64, a
 // whole number that a floating-point type would round. A float64 asked for as
 // float32 is rounded, which is what was asked.
-void need_fits(const Numbers& v, DType t, const std::string& what, bool int64 = true) {
+void need_fits(const Numbers& v, DType t, const std::string& what, bool int64 = true, bool in_file = false) {
   if (v.dtype == t || (v.dtype == DType::Float32 && t == DType::Float64)) return;
   v.visit([&](const auto* p, std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) {
@@ -144,7 +144,8 @@ void need_fits(const Numbers& v, DType t, const std::string& what, bool int64 = 
       if constexpr (std::is_same_v<decltype(x), const std::int64_t>) {
         require(t == DType::Float32 ? exact_as<float>(x) : exact_as<double>(x), [&] {
           return what + ": the whole number " + std::to_string(x) + " is none that " + dtype_name(t) +
-                 " holds. " + (t == DType::Float32 && exact_as<double>(x) ? "Give its dtype as float64"
+                 " holds. " + (in_file ? "That is its type in the file, so give a number that it holds"
+                                : t == DType::Float32 && exact_as<double>(x) ? "Give its dtype as float64"
                                 : int64 ? "Give its dtype as int64"
                                         : "gamut/1 has no results of int64; use format gamut/2 and give its dtype as int64");
         }, what);
@@ -1403,13 +1404,17 @@ std::string publish(const gamut_writer& w, gamut_exchange* x) {
   if (for_older(w)) set_options(w, o);
   gamut_error e;
   if (gamut_exchange_create_with(x, w.target.c_str(), o.o, &e) != 0) {
-    const std::string why = plain(e.message);
-    FileState there;
-    const bool taken = state_of(w.target, there).empty() && there.exists;
-    throw Error(e.rule, why + (taken ? ". Something else took the path meanwhile. The runs are kept: close the study with "
-                                       "another path to write them there" : ""), e.path);
+    throw Error(e.rule, plain(e.message), e.path);
   }
   return e.message;
+}
+
+// Where another program took the path meanwhile, says how to save what is there.
+void need_path(const gamut_writer& w, const Error& e) {
+  FileState there;
+  if (!state_of(w.target, there).empty() || !there.exists) return;
+  throw Error(e.rule(), std::string(e.what()) + ". Something else took the path meanwhile. What was added is kept: close the study "
+                        "with another path to write it there", e.path());
 }
 
 // --- gamut/1: into its file --------------------------------------------------------------
@@ -1881,6 +1886,14 @@ void piece(gamut_writer* w, F f) {
   }
 }
 
+// A vector of a study written by column is read by its name, so nothing after it has that name.  Programs that
+// use gamut/exchange.h can have both.
+void need_no_vector(const gamut_writer& w, const std::string& name) {
+  const auto& all = w.columns->study.quantities;
+  require(w.borrowed || std::none_of(all.begin(), all.end(), [&](const ex::Quantity& q) { return q.component.vector == name; }),
+          "\"" + name + "\" is a vector of the study; every name is of one thing", name);
+}
+
 // The fields of a vector of the file, by their names there, from one array with a column for each.
 std::vector<std::pair<std::string, Numbers>> by_field(const gamut_writer& w, const std::string& vector, const Numbers& all) {
   const auto& fields = w.vectors.at(vector);
@@ -1910,7 +1923,7 @@ std::string known_names(const gamut_writer& w) {
   for (const LabelGiven& l : w.labels) {
     if (!l.on_mesh()) all.push_back(l.name);
   }
-  return all.empty() ? "nothing is" : listed(all) + (all.size() == 1 ? " is" : " are");
+  return all.empty() ? "nothing is" : quoted(all) + (all.size() == 1 ? " is" : " are");
 }
 
 
@@ -1948,7 +1961,9 @@ std::string moved(const Shaped& m, const Shaped& before, const std::string& name
     double square = 0;
     for (int c = 0; c < m.dimensions; ++c) {
       const auto i = static_cast<std::size_t>(p * m.dimensions + c);
-      const double by = m.points.real(i) - before.points.real(i);
+      const bool same = before.stored == DType::Float32 &&      // as the file has it
+                        static_cast<float>(m.points.real(i)) == static_cast<float>(before.points.real(i));
+      const double by = same ? 0 : m.points.real(i) - before.points.real(i);
       square += by * by;
     }
     if (square > 0) {
@@ -2120,7 +2135,7 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
       }
       throw Error("", q.name + " needs " + shape_words(want) + per + ", not " + shape_words(v.values.shape), q.name);
     }
-    need_fits(v.values, q.dtype.value_or(DType::Float64), q.name, !w.gamut1 || q.input());
+    need_fits(v.values, q.dtype.value_or(DType::Float64), q.name, !w.gamut1 || q.input(), w.added_to);
     const bool nan_allowed = w.gamut1 && !q.input();
     const Where where = [&](std::size_t i) {
       if (m == nullptr) return std::string();
@@ -2875,6 +2890,7 @@ int gamut_writer_begin_mesh(gamut_writer* w, const char* name, const gamut_tree*
     const std::string n = given(name);
     Entries e(entries_in(entries), n);
     c.mesh = mesh_declared(*w, n, e);
+    need_no_vector(*w, n);
     c.positions = e.text("positions");
     if (const Value* v = e.find("reference")) {
       require(v->kind() == Value::Kind::Bool && !c.positions.empty(),
@@ -2995,6 +3011,7 @@ int gamut_writer_begin_quantity(gamut_writer* w, const char* name, const gamut_t
       require(q.place != "cell" || m->cells, n + ": " + q.mesh + " has no cells", n);
     }
     for (const std::string& a : q.axes) c.row.push_back(n64(study.find_axis(a)->size()));
+    need_no_vector(*w, n);
     if (!q.directions.empty()) {
       const ex::Study& s = w->columns->study;
       require(!s.find_quantity(n) && !s.find_support(n) && !s.find_axis(n) && !s.find_label(n) && !s.find_mesh_label(n),
@@ -3040,6 +3057,7 @@ int gamut_writer_label(gamut_writer* w, const char* name, const gamut_tree* entr
       require(all.size() == 1, called + (all.empty() ? " needs a mesh; add it first" : ": say which mesh"), called);
       l.mesh = all.front().name;
     }
+    need_no_vector(*w, called);
     require(l.name != text_of(*w, "generalisation_group") || l.role == "group",
             called + " is the generalisation_group, so its role is \"group\", not \"" + l.role + "\"", called);
     require((texts != nullptr) != (codes != nullptr) || n == 0, called + ": give texts or numbers", called);
@@ -3096,6 +3114,7 @@ int gamut_writer_finish(gamut_writer* w, gamut_error* err) {
   const DeliverNotices notices;
   std::string remark;
   const int status = guarded(err, [&] {
+    if (of(w).state == State::Finished) return;      // as where an interrupt came once it was
     start(of(w));
     require(!w->borrowed && !w->lent, "the study is the caller's, who finishes it");
     require(!w->run, "a run was begun and not added; add it, or drop it with gamut_writer_drop");
@@ -3113,13 +3132,23 @@ int gamut_writer_finish(gamut_writer* w, gamut_error* err) {
       if (!group.empty()) {
         with(w->columns, [&](auto* s, auto* e) { return gamut_exchange_set_generalisation_group(s, group.c_str(), e); });
       }
-      remark = publish(*w, w->columns);
+      try {
+        remark = publish(*w, w->columns);
+      } catch (const Error& e) {
+        need_path(*w, e);
+        throw;
+      }
       w->release_columns();
     } else {
-      Builder b;
-      begin(*w, b, true);
-      assemble(*w, b.x, w->runs, w->known, false);
-      remark = publish(*w, b.x);
+      try {
+        Builder b;
+        begin(*w, b, true);
+        assemble(*w, b.x, w->runs, w->known, false);
+        remark = publish(*w, b.x);
+      } catch (const Error& e) {
+        need_path(*w, e);
+        throw;
+      }
       w->runs.clear();
     }
     w->run.reset();

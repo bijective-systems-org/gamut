@@ -70,7 +70,7 @@ inline std::string given(const char* s) { return s == nullptr ? std::string() : 
 inline std::string listed(const std::vector<std::string>& items, const char* last = "and") {
   std::string out;
   for (std::size_t i = 0; i < items.size(); ++i) {
-    if (i > 0) out += i + 1 == items.size() ? std::string(" ") + last + " " : ", ";
+    if (i > 0) out += i + 1 == items.size() && last[0] != ',' ? std::string(" ") + last + " " : ", ";
     out += items[i];
   }
   return out;

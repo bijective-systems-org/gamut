@@ -181,7 +181,8 @@ Names names(const gamut_study& s, const std::string& kind) {
   Names all;
   for (const char* kind : kKinds) {
     for (const std::string& n : names(s, kind)) {
-      if (all.size() < 12) all.push_back(n);
+      if (std::find(all.begin(), all.end(), "\"" + n + "\"") != all.end()) continue;   // an input that is a label
+      if (all.size() < 12) all.push_back("\"" + n + "\"");
       else if (all.size() == 12) all.push_back("more");
     }
   }
