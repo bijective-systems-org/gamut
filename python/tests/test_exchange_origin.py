@@ -823,7 +823,7 @@ def test_the_limits_of_a_dictionary_of_model_data(tmp_path):
     create(65535)
     assert refused(create, 65536) == "X11"
     create(1)
-    with h5py.File(tmp_path / "1.gamut", "r+") as f:
+    with h5py.File(tmp_path / "1.gamut", "r+", libver=("v110", "v110")) as f:
         data = f["gamut_operators/o/data"]
         attrs, scale = dict(data["words"].attrs), data["gamut_words_d0"]
         del data["words"]
