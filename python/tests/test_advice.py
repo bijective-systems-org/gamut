@@ -57,6 +57,7 @@ def test_a_result_that_is_no_number(tmp_path, format):
     with gamut.create(tmp_path / "s", format=format, results={"cl": "1"}, labels={"state": "categorical"}) as s:
         run = {"cl": 1.0, "state": "good"}
         refused('cl is given as the text "0.3"; give the number', s.add_run, {**run, "cl": "0.3"})
+        refused("give the number", s.add_run, {**run, "cl": "0.3 "})
         said = refused('"diverged"', s.add_run, {**run, "cl": "diverged"})
         if format == "gamut/1":
             assert "Give NaN where the run has none; gamut/1 has no place for why a value is missing, so say it in a label" in said
@@ -165,6 +166,7 @@ def test_a_status_of_late_results(tmp_path, capfd):
     capfd.readouterr()
     base.add_results(late, 2, tmp_path / "c", assume_same_study=True)
     status = re.search(r"give status=(\{.*?\}) with the call", capfd.readouterr().err)[1]
+    assert status == '{1: "converged"}'
     assert base.add_results(late, 2, tmp_path / "d", assume_same_study=True, status=eval(status)).status == {1: "converged"}
     base.add_results(runs("e", 1.0, "repeated", "converged", "repeated"), 2, tmp_path / "f", assume_same_study=True)
     said = capfd.readouterr().err
@@ -193,6 +195,17 @@ def test_a_row_that_has_nothing_of_a_field(tmp_path, capfd):
         assert got == {"a": [[""], [], ["not observed"]], "b": [[], ["withheld"], [""]], "c": [[], [], []]}[name]
     assert capfd.readouterr().err == ""
     assert gamut.validate(tmp_path / "c").ok
+
+
+def test_a_list_with_a_reason_in_place_of_a_number(tmp_path, capfd):
+    with gamut.create(tmp_path / "s", format="gamut/2", n_rows=3) as s:
+        s.add_quantity("q", "1", [1.0, "failed", 3.0], role="result")
+        s.add_quantity("n", "1", ["failed", "withheld", "failed"], role="result")
+        refused("the reason 'lost' is none of", s.add_quantity, "z", "1", [1.0, "lost", 2.0])
+        s.add_quantity("m", "1", [1.0, NAN, 2.0], role="result")
+    assert "1 value of m is NaN without a reason, and stored" in (said := capfd.readouterr().err) and "give reasons beside the values" in said
+    with gamut.open(tmp_path / "s") as s:
+        assert s.reasons("q").tolist() == ["", "failed", ""] and s.values("q", rows=2) == 3.0 and s.reasons("n").tolist() == ["failed", "withheld", "failed"]
 
 
 def test_reasons_of_what_is_no_result(tmp_path):

@@ -104,7 +104,7 @@ template <class T>
 struct Sides {
   Array<T> mine, theirs;                          // `mine` empty for a new quantity
   Array<std::uint8_t> my_codes, their_codes;      // empty: all present
-  std::uint8_t missing = kPresent;                // of a new quantity's rows without results
+  std::uint8_t missing = kPresent;                // what the caller says of rows without results
 };
 
 // Reads the merged values and codes of a quantity: a value the base has, or
@@ -176,7 +176,7 @@ class Merge {
                                                         : their_codes[k];
     if (mine == nullptr) return there;
     const std::uint8_t here = my_codes == nullptr ? kPresent : my_codes[k];
-    if (here == kPresent || theirs == nullptr) return here;
+    if (here == kPresent || (theirs == nullptr && there == kPresent)) return here;
     return there == kPresent || says_more(there, here) ? there : here;
   }
 
@@ -267,7 +267,10 @@ class Adding {
   void check_together() const;
   // Whether the base has any value of `q` in the row `r`.
   bool has_values(const Quantity& q, std::size_t r) const;
+  // Whether the results leave out a value of `q` that the base has in the row `r`.
+  bool leaves(const Quantity& q, std::size_t r) const;
   void tell_reasons();
+  std::string lost() const;
   // The shared supports' rows select the same instances.
   void check_instances(const Support& mine, const Support& theirs) const;
   // A moving or changing support that the base lacks, its rows in the base's
@@ -302,8 +305,9 @@ class Adding {
   };
   std::map<std::string, Given> given_;
   // Reasons that took the place of the base's, and reasons where its values stay: how many, and the first.
-  std::size_t reasons_ = 0, kept_ = 0;
-  std::string first_reason_, first_kept_;
+  // And reasons of the results that say less than the base's, and values that the base withheld.
+  std::size_t reasons_ = 0, kept_ = 0, lost_ = 0, released_ = 0;
+  std::string first_reason_, first_kept_, first_lost_, first_released_;
   // Of a support whose positions are fields: the rows in which the results give
   // a value of a field there that the base lacks.
   std::map<std::string, std::set<std::size_t>> on_shape_;
@@ -509,19 +513,24 @@ void Adding::check_labels() {
     // What a run has become can differ from what it was when it was handed
     // out; the base's status stands unless the caller changes it.
     if (mine->role == kStatusRole) {
+      std::string first, change;
+      std::size_t n = 0, unknown = 0;
       for (std::size_t r = 0; r < row_of_.size(); ++r) {
         const std::int64_t a = mine->codes[row_of_[r]], b = theirs.codes[r], id = results_.rows[r];
         const std::string &was = mine->categories[static_cast<std::size_t>(a)],
                           &now = theirs.categories[static_cast<std::size_t>(b)];
         const bool changed = std::any_of(options_.status.begin(), options_.status.end(),
-                                         [&](const auto& change) { return change.first == id; });
+                                         [&](const auto& given) { return given.first == id; });
         if (was == now || changed) continue;
-        out_.told.push_back(path + ": row ID " + format_i64(id) + " is " + quoted(now) + " in the results and " + quoted(was) +
-                            " in the base, and stays so" +
-                            (std::find(mine->categories.begin(), mine->categories.end(), now) == mine->categories.end()
-                                 ? "; the base has no such status"
-                                 : ". To change it, give status={" + format_i64(id) + ": " + quoted(now) + "} with the call"));
-        break;
+        if (n++ == 0) first = "row ID " + format_i64(id) + " is " + quoted(now) + " in the results and " + quoted(was) + " in the base, and stays so";
+        const bool known = std::find(mine->categories.begin(), mine->categories.end(), now) != mine->categories.end();
+        if (!known) ++unknown;
+        else if (n - unknown <= 5) change += (change.empty() ? "" : ", ") + format_i64(id) + ": " + quoted(now);
+      }
+      if (n > 0) {
+        out_.told.push_back(path + ": " + first + (n == 1 ? "" : ", and " + std::to_string(n - 1) + " more differ") +
+                            (change.empty() ? "; the base has no such status"
+                                            : ". To change it, give status={" + change + (n - unknown > 5 ? ", and so on" : "") + "} with the call"));
       }
       continue;
     }
@@ -616,6 +625,7 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
   }
   sides.theirs = aligned(*q.values.as<T>(), map, block);
   sides.their_codes = aligned(q.reasons, map, block);
+  if (mine != nullptr && options_.missing && q.role.empty() && q.values.dtype() != DType::Int64) sides.missing = *options_.missing;
   if (mine == nullptr && !all_rows()) {
     need(q.values.dtype() != DType::Int64, "R5",
          path + " is a new int64 quantity, which misses no value; the results need every row of "
@@ -651,9 +661,11 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
       for (std::size_t k = 0; k < part; ++k) {
         missing = missing || merge->code(a, a_codes, b, b_codes, k) != kPresent;
         const bool have = a != nullptr && (a_codes == nullptr || a_codes[k] == kPresent);
-        const std::uint8_t why = b_codes == nullptr ? kPresent : b_codes[k];
+        const std::uint8_t why = b == nullptr ? sides.missing : b_codes == nullptr ? kPresent : b_codes[k];
         const std::uint8_t had = a_codes == nullptr ? kPresent : a_codes[k];
-        if (a != nullptr && b != nullptr && (why == kNotApplicable) != (had == kNotApplicable)) {
+        // What the caller says of the rows that the results lack is said of missing values alone.
+        const bool both = a != nullptr && (b != nullptr || (why != kPresent && !have));
+        if (both && (why == kNotApplicable) != (had == kNotApplicable)) {
           // A place that can have no value has none in either file.
           const auto says = [](std::uint8_t code, T value) {
             return code == kPresent ? shown(value) : std::string("a value that is withheld");
@@ -669,7 +681,7 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
         }
         if (b == nullptr || why != kPresent) {
           leaves = leaves || have;
-          if (b == nullptr || a == nullptr) continue;
+          if (!both) continue;
           const auto place = [&] { return quoted(q.name) + " in row ID " + format_i64(base_.rows[r]); };
           if (have && (why == kFailed || why == kWithheld)) {
             if (kept_++ == 0) first_kept_ = place() + " (" + quoted(reason_name(why)) + ")";
@@ -677,9 +689,12 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
             if (reasons_++ == 0) {
               first_reason_ = place() + ", which was " + quoted(reason_name(had)) + " and is now " + quoted(reason_name(why));
             }
+          } else if (!have && b != nullptr && why != had && why != kUnspecified) {
+            if (lost_++ == 0) first_lost_ = place() + " stays " + quoted(reason_name(had)) + ", where the results say " + quoted(reason_name(why));
           }
           continue;
         }
+        if (had == kWithheld && released_++ == 0) first_released_ = quoted(q.name) + " in row ID " + format_i64(base_.rows[r]);
         if (!have) {
           ++out_.added;
           fills = true;
@@ -722,7 +737,7 @@ void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
   if (mine != nullptr) {
     // A results file that was handed out before the bounds grew has the old.
     of_results([&] { same_quantity(*mine, q, Bounds::Within); });
-    if (q.result && !mine->result) only_results_ += (only_results_.empty() ? "" : ", ") + quoted(q.name);
+    if (q.result != mine->result) only_results_ += (only_results_.empty() ? "" : ", ") + quoted(q.name);
   } else {
     need(q.role.empty(), "R5",
          path + " is an input that the base lacks; results add results. Where the same shapes or "
@@ -734,7 +749,10 @@ void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
                 "results add results", path);
   }
   Quantity out = mine != nullptr ? *mine : q;
-  if (mine != nullptr) keep_shown(out.shown, q.shown, path);
+  if (mine != nullptr) {
+    keep_shown(out.shown, q.shown, path);
+    out.result = mine->result || q.result;
+  }
   if (q.association != Association::Constant) {
     // The base's rows on the quantity's own dimensions.
     const Support* support = q.support.empty() ? nullptr : named(out_.next.supports, q.support);
@@ -818,6 +836,11 @@ void Adding::check_shapes() const {
   }
 }
 
+bool Adding::leaves(const Quantity& q, std::size_t r) const {
+  const auto theirs = given_.find(q.name);
+  return theirs != given_.end() ? std::binary_search(theirs->second.leaves.begin(), theirs->second.leaves.end(), r) : has_values(q, r);
+}
+
 bool Adding::has_values(const Quantity& q, std::size_t r) const {
   if (q.association == Association::Constant) return false;
   const QuantityShape shape = shape_of(base_, q);
@@ -852,21 +875,28 @@ void Adding::check_together() const {
     if (with == together.end()) continue;
     for (const Quantity* other : with->second) {
       if (other->name == name) continue;
-      const auto theirs = given_.find(other->name);
+      // Two that describe one value need that value alone: where both files have it, it shows that they are of one result.
+      const bool siblings = !q.relation.empty() && !other->relation.empty();
+      const Quantity* of = siblings ? base_.find_quantity(q.relation.of) : nullptr;
       for (const std::size_t r : given.fills) {
-        const bool leaves = theirs != given_.end()
-                                ? std::binary_search(theirs->second.leaves.begin(), theirs->second.leaves.end(), r)
-                                : has_values(*other, r);
-        need(!leaves, "R5",
+        if (!leaves(*other, r) || (of != nullptr && has_values(*of, r) && !leaves(*of, r))) continue;
+        need(false, "R5",
              quantity_path(name) + ": the results give it in row ID " + format_i64(base_.rows[r]) + " and leave out values of " +
                  quantity_path(other->name) + " that the base has there. " +
                  (q.relation.empty() && other->relation.empty() ? "The two are components of one vector"
-                                                                : "One of the two describes the other") +
+                  : siblings ? "Both describe " + quantity_path(q.relation.of) + ", which is not in both files"
+                             : "One of the two describes the other") +
                  ", so give both, and the values that both files have show that it is the same result",
              quantity_path(name));
       }
     }
   }
+}
+
+std::string Adding::lost() const {
+  return (lost_ == 1 ? std::string("1 value keeps the reason of the base, which says more: ")
+                     : std::to_string(lost_) + " values keep the reasons of the base, which say more, such as ") +
+         first_lost_;
 }
 
 void Adding::tell_reasons() {
@@ -878,7 +908,13 @@ void Adding::tell_reasons() {
   if (kept_ > 0) {
     out_.told.push_back((kept_ == 1 ? std::string("the base has a value that the results have not, and keeps it: ")
                                     : "the base has " + std::to_string(kept_) + " values that the results have not, and keeps them, such as ") +
-                        first_kept_);
+                        first_kept_ + ". To take a value back, write a corrected study");
+  }
+  if (lost_ > 0) out_.told.push_back(lost());
+  if (released_ > 0) {
+    out_.told.push_back((released_ == 1 ? std::string("1 value that the base withholds is given now: ")
+                                        : std::to_string(released_) + " values that the base withholds are given now, such as ") +
+                        first_released_);
   }
 }
 
@@ -894,15 +930,14 @@ void Adding::add_quantities() {
   }
   tell_undescribed(base_, results_, &filled, out_.told);
   if (!only_results_.empty()) {
-    out_.told.push_back("only the file of results says that these are results, so the revision does not: " +
-                        only_results_);
+    out_.told.push_back("only one of the two files says that these are results, and the revision says so: " + only_results_);
   }
   if (!undescribed_.empty()) {
     out_.told.push_back("the results do not describe " + undescribed_ +
                         "; the base's descriptions now cover them too");
   }
-  need(any_, "R5", "the results hold no result for the base's rows: no value that is present, no new "
-                   "quantity or row label, and no status is changed", "the results");
+  need(any_, "R5", "the results hold no result for the base's rows: no value that is present, no reason that says more, no new "
+                   "quantity or row label, and no status is changed" + (lost_ > 0 ? ". " + lost() : std::string()), "the results");
 }
 
 // Whether the inputs that both files hold would show it if two rows of the results were exchanged.

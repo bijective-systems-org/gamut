@@ -601,7 +601,10 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
 
     # First pass: the same arrays everywhere; one mesh or a mesh per run;
     # is the geometry fixed?
-    notes: list[str] = []
+    silent = [c for c in param_cols if not roles.get(c)]
+    notes: list[str] = [] if not silent else [
+        f"{', '.join(silent)}: {parameters} gives no role, so it is design, for what is built. A line that starts with role, under the "
+        "units, says condition for what is set for the run otherwise"]
     first = _read(folder, files[0], notes)
     types0, offsets0, conn0 = first["cells"]
     if (types0 == 42).any():

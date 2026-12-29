@@ -271,8 +271,8 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
     portion_marking), except:
 
     - `parameters`: each needs "lower" and "upper", the range the model
-      was fitted on, as
-      `{"alpha": {"units": "degree", "lower": 0.0, "upper": 10.0}}`.
+      was fitted on, and a "role", "design" unless given, "condition" or "time", as
+      `{"alpha": {"units": "degree", "role": "condition", "lower": 0.0, "upper": 10.0}}`.
       `evaluate` warns (W4) of an input outside it, and evaluates it.
     - `arrays`: likewise, with "lower" and "upper" holding for every value,
       as `{"wall_temperature": {"units": "K", "length": 200, "lower": 250.0,

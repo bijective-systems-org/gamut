@@ -356,9 +356,10 @@ class Columns:
         if isinstance(values, tuple) and len(values) == 2 and reasons is None and not isinstance(values[1], (str, tuple)) and \
                 np.ndim(values[1]) and _is_text(values[1]):
             values, reasons = values
-        # A list is a table of numbers, and one of arrays, or of arrays with their reasons, is parts.
+        # A list is a table of numbers, and one of arrays, of arrays with their reasons, or with a reason
+        # in place of a row, is parts.
         in_parts = isinstance(values, Iterator) or isinstance(values, (list, tuple)) and any(
-            isinstance(v, np.ndarray) and v.ndim > 0 or isinstance(v, tuple) and len(v) == 2 and
+            isinstance(v, np.ndarray) and v.ndim > 0 or isinstance(v, str) or isinstance(v, tuple) and len(v) == 2 and
             isinstance(v[0], (np.ndarray, list, tuple)) for v in values)
         every = reasons if isinstance(reasons, str) else None
         if in_parts and reasons is not None and every is None:

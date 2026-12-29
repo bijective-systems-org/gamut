@@ -80,9 +80,9 @@ own run names go in a label (§3.4).
 A parameter is a per-row number that locates a run in the sampled space.
 It has:
 
-- `role`: `design` (the shape of the thing: a geometry or design
-  variable), `time` (§3.3) or `condition` (everything else that was set for the
-  run: how the thing was operated, as Mach, incidence, altitude or load, and how it was
+- `role`: `design` (what is built: a geometry, a material or another design
+  variable), `time` (that within a run, §3.3) or `condition` (everything else that was set for the
+  run or that it was found under: how the thing was operated, as Mach, incidence, altitude or load, and how it was
   computed or measured, as a mesh size, a tolerance or a seed). Roles exist because each changes a
   tool's default: a geometry model takes the design parameters; time
   animates and groups rows; a trainer holds out by group.

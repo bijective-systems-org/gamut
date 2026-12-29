@@ -19,7 +19,8 @@ result is missing. There, give NaN and
 These are the only words. Another one, such as `"diverged"`, is refused.
 Results that [arrive later](exchange.md#add-results-that-arrive-later) can fill
 the gaps of every reason but `"not applicable"`, where they are refused. Where they have no value
-either, the reason that says more is kept, so `"failed"` takes the place of `"not observed"`.
+either, the reason that says more is kept, so `"failed"` takes the place of `"not observed"`. To take
+back a reason or a value, write a [corrected study](exchange.md#add-runs).
 
 A value that you do not trust can also stay, with a [label](01-run-tables.md#one-failed-run) that says so.
 
@@ -343,9 +344,9 @@ This suits irregular data that is at hand in arrays or tables. It is also the
 way to write [studies larger than memory](large-studies.md). Where a row has no
 mesh, its values on that mesh are an empty array, or in Python the reason itself, such as `"failed"`.
 
-A number that a fit should not take goes the same way. In a wind tunnel study
-where the measured Mach number is the input, add the set Mach number without a
-role.
+An input is not by that alone something that a model is fitted on. In a wind tunnel study both the
+measured and the set Mach number have the role `condition`. Their descriptions say which is which, and
+a fit names the inputs that it takes.
 
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/12_missing_values.py),
 [MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/missing.m),

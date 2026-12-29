@@ -55,7 +55,8 @@ can hardly want, they now say so; the list is under "What changed for existing p
 - Joining files says what nobody checked or wrote down: late results whose rows no input confirms,
   results that neither file describes, runs that share a name, and notes that now cover both.
 - Where the study and late results both lack a value, `add_results` keeps the reason that says more,
-  whichever file has it. It refuses `"not applicable"` against a value, and a standard deviation that
+  whichever file has it, and names what it does not take. `missing=` counts in the same way for the runs that the results
+  lack. It refuses `"not applicable"` against a value, and a standard deviation that
   comes without the value of the study that it describes.
 - `study.names("inputs")` has the labels that are inputs too, such as a turbulence model.
 - Runs that bring shapes of their own give them the row IDs as shape IDs, unless
@@ -84,7 +85,8 @@ What changed for existing programs:
 - `create_revision` refuses a batch without a `source` where the study has one, since its runs would stand
   under a source that nobody stated for them. Give the source of the new file with the call, as
   `create_revision(batch, 2, path, source="solver A")`, which can be the study's own. From C that is
-  `gamut_exchange_create_revision_with`. In 3.0 the study's source covered them without a word.
+  `gamut_exchange_create_revision_with`. In 3.0 the study's source covered them without a word. A program for
+  both versions has to look at `gamut.__version__`, since 3.0 refuses a batch with a source and does not know `source=`.
 - `gamut append` says once the runs are in the file which `source`, title, license, references and notes of the
   other file or document it does not take, and whose source the runs now stand under.
 - A label with listed `categories` says when a run brings another one, which is stored as before.

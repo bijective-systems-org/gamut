@@ -50,7 +50,7 @@ never missing.
 | Word | Means |
 |---|---|
 | run | one simulation; a row of the run table (a transient run has a row per saved step) |
-| input | what places a run in the study: a design variable, an operating condition, a time |
+| input | what places a run in the study: what is built, a condition that is set for it, a time |
 | result | what a run gave: one number, or one per node or cell of a mesh |
 | field | a result on a mesh |
 | label | a value that names rather than measures: a status, a geometry's name, a solver |

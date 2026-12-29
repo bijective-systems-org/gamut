@@ -36,7 +36,7 @@ with gamut.open("training_sweep.gamut") as study:
     sweep_id = study.describe().file_id
 
 with gamut.create_model("lift_model.gamut", writer="example fit", trained_on=[sweep_id],
-                        parameters={"alpha": {"units": "degree", "lower": 0.0, "upper": 10.0}},
+                        parameters={"alpha": {"units": "degree", "role": "condition", "lower": 0.0, "upper": 10.0}},
                         scalars={"cl": {"units": "1", "model": "fit", "output": "cl"}}) as model:
     model.add_model("fit", Polynomial(np.polyfit(alpha, cl, 2)), inputs=["alpha"])
 
@@ -61,7 +61,7 @@ sweepId = study.describe().fileId;
 study.close();
 
 model = gamut.createModel('lift_model.gamut', 'writer', 'example fit', 'trainedOn', {sweepId}, ...
-    'parameters', struct('alpha', struct('units', 'degree', 'lower', 0, 'upper', 10)), ...
+    'parameters', struct('alpha', struct('units', 'degree', 'role', 'condition', 'lower', 0, 'upper', 10)), ...
     'scalars', struct('cl', struct('units', '1', 'model', 'fit', 'output', 'cl')));
 model.addModel('fit', Polynomial(polyfit(alpha, cl, 2)), {'alpha'});
 model.close();
@@ -115,7 +115,7 @@ of the model's software installed:
 $ gamut info lift_model.gamut
 Model 'lift_model.gamut' (gamut/1)
   rows        none; evaluate computes the results for the inputs given
-  inputs      alpha  degree  one per row, design from 0 to 10
+  inputs      alpha  degree  one per row, condition from 0 to 10
   results     cl     1       one per row
   model       fit: example.polynomial reading alpha
   trained on...

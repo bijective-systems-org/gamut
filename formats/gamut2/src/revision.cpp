@@ -258,15 +258,25 @@ void tell_taken_as_one(const Study& base, const Study& batch, const std::map<std
     if (s.reasons.empty() || s.group) continue;
     const SupportPlan& plan = plans.at(s.name);
     const std::size_t known = base.find_support(s.name)->instance_ids.size();
-    std::string both;
+    const Support& mine = *base.find_support(s.name);
+    const auto row_of = [](const Study& of, const Support& in, std::size_t k) {   // the first row that has the shape
+      for (std::size_t r = 0; r < in.selectors.size(); ++r) {
+        if (static_cast<std::size_t>(in.selectors[r]) == k) return format_i64(of.rows[r]);
+      }
+      return std::string();
+    };
+    std::string first;
     std::size_t n = 0;
     for (std::size_t k = 0; k < s.instance_ids.size(); ++k) {
       if (s.reasons[k] == kPresent || plan.target[k] >= known) continue;
-      if (++n <= 3) both += (both.empty() ? "" : ", ") + format_i64(s.instance_ids[k]);
+      const std::string here = row_of(base, mine, plan.target[k]), there = row_of(batch, s, k);
+      if (here.empty() || there.empty() || ++n > 1) continue;
+      first = "row IDs " + here + " and " + there + " now have the one shape " + format_i64(s.instance_ids[k]) + " of " + support_path(s.name);
     }
     if (n == 0) continue;
-    told.push_back("neither file has points for the shape " + both + (n > 3 ? " and " + std::to_string(n - 3) + " more" : "") + " of " +
-                   support_path(s.name) + ", so only its ID says that it is the same in both");
+    told.push_back(first + (n > 1 ? ", and " + std::to_string(n - 1) + " more shapes are shared so" : "") +
+                   ". It has no points in either file, so nothing shows that it is one design; if it is two, number the shapes of "
+                   "the batch anew before you join them");
   }
 }
 

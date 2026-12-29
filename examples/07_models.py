@@ -53,7 +53,7 @@ with gamut.open("training_sweep.gamut") as study:
     sweep_id = study.describe().file_id
 
 with gamut.create_model("lift_model.gamut", writer="example fit", trained_on=[sweep_id],
-                        parameters={"alpha": {"units": "degree", "lower": 0.0, "upper": 10.0}},
+                        parameters={"alpha": {"units": "degree", "role": "condition", "lower": 0.0, "upper": 10.0}},
                         scalars={"cl": {"units": "1", "model": "fit", "output": "cl"}}) as model:
     model.add_model("fit", Polynomial(np.polyfit(alpha, cl, 2)), inputs=["alpha"])
 

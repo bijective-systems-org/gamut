@@ -166,7 +166,7 @@ drag = 0.01 .+ 0.0005 .* alpha .^ 2
 fitted = Polynomial([alpha .^ 2 alpha ones(6)] \ drag)     # least squares
 
 GamutFile.create_model("julia_model.gamut"; writer="example fit",
-                       parameters=Dict("alpha" => (units="degree", lower=0.0, upper=10.0)),
+                       parameters=Dict("alpha" => (units="degree", role="condition", lower=0.0, upper=10.0)),
                        scalars=Dict("cd" => (units="1", model="fit", output="cd"))) do model
     GamutFile.add_model!(model, "fit", fitted, ["alpha"])
 end

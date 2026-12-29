@@ -93,7 +93,7 @@ the program above read:
 first = vtk.import_folder(folder, "from_vtk.gamut")         # writes two tables, then stops
 print("to fill in:", ", ".join(os.path.basename(t) for t in first["templates"]))
 with open(f"{folder}/parameters.csv", "w") as table:
-    table.write("file,gamma\nunits,m2 s-1\n" + "".join(f"run_{k:03d}.vtu,{g}\n" for k, g in enumerate(gammas)))
+    table.write("file,gamma\nunits,m2 s-1\nrole,condition\n" + "".join(f"run_{k:03d}.vtu,{g}\n" for k, g in enumerate(gammas)))
 with open(f"{folder}/fields.csv", "w") as table:
     table.write("name,units\ncoordinates,m\ncp,1\n")
 report = vtk.import_folder(folder, "from_vtk.gamut")

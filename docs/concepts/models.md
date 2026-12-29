@@ -11,7 +11,7 @@ study's constants.
 $ gamut info lift_model.gamut
 Model 'lift_model.gamut' (gamut/1)
   rows        none; evaluate computes the results for the inputs given
-  inputs      alpha  degree  one per row, design from 0 to 10
+  inputs      alpha  degree  one per row, condition from 0 to 10
   results     cl     1       one per row
   model       fit: example.polynomial reading alpha
   trained on...

@@ -74,7 +74,8 @@ def test_import_reads_back_and_round_trips(tmp_path):
     assert report["ok"], report
     assert report["geometry"] == "fixed" and report["mesh_labels"] == ["zone"]
     assert report["fields"] == ["U_x", "U_y", "U_z", "p"]
-    assert report["notes"] == ["voxels stored as hexahedra"]
+    role, *more = report["notes"]
+    assert more == ["voxels stored as hexahedra"] and role.startswith("mach: ") and "gives no role, so it is design" in role
     with gamut.open(out) as s:
         assert s.row_count == 3 and s.type == "shared"
         assert s.get_label("file").tolist() == files

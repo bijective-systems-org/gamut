@@ -71,9 +71,13 @@ The second argument is the number of the new revision.
 - A value that the study calls [`"not applicable"`](12-missing-values.md#the-reasons)
   is refused, since the run has nothing that could have one.
 - Give a value together with what describes it. A standard deviation for a value that the
-  study has is refused unless the results repeat that value, which shows that both are of one run.
+  study has is refused unless the results repeat that value. This finds a mix-up of runs where the values
+  differ.
 - A quantity that the study did not have can be added in the same way.
-  `missing="not observed"` then says why the other runs have no value.
+  `missing="not observed"` then says why the other runs have no value. `missing="not applicable"` closes
+  those runs to every later value.
+- Several late files can be added in any order. One that is refused because it has nothing new, or repeats only
+  part of a run, can fit after the others, so try it again at the end.
 
 ## Add runs
 
@@ -110,7 +114,8 @@ New runs often come from a colleague or another program. Four things then need a
 - **Where the numbers come from.** The new file has one `source`, `title`,
   `license` and `references` for all its rows. Where the batch says another than the
   study, or has no `source` where the study has one, `create_revision` refuses until you say what
-  holds for both, for example `source="solver A for runs 101 and 102, solver B for 103"`.
+  holds for both, for example `source="solver A for runs 101 and 102, solver B for 103"`. An empty
+  `source=""` leaves it out.
 - **Notes.** The new file has the notes of the study. `notes={"setup": "fine mesh from run 103"}`
   adds a note, or takes the place of one with the same key. A note of the batch that the
   study does not have, or has with another text, has to be given in this way.

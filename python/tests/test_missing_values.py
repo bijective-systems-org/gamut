@@ -443,8 +443,9 @@ def test_the_order_of_two_files_does_not_decide_what_is_missing(tmp_path, capfd,
         assert e.value.rule == "R6" and not out.exists()
         return
     if here == there != 1.0 or (there != 1.0 and (here == 1.0 or REASONS.index(there) < REASONS.index(here))):
-        with pytest.raises(gamut.GamutError, match="hold no result"):         # nothing that the study does not say
+        with pytest.raises(gamut.GamutError, match="hold no result") as e:    # nothing that the study does not say
             base.add_results(late, 2, out, assume_same_study=True)
+        assert (f'"cl" in row ID 0 stays "{here}", where the results say "{there}"' in str(e.value)) == (here not in (there, 1.0) and there != "unspecified")
         return
     capfd.readouterr()
     base.add_results(late, 2, out, assume_same_study=True)
@@ -452,6 +453,7 @@ def test_the_order_of_two_files_does_not_decide_what_is_missing(tmp_path, capfd,
     with gamut.open(out) as s:
         if there == 1.0:
             assert s.values("cl")[0] == 1.0 and s.reasons("cl")[0] == "" and "stay" not in said
+            assert ("1 value that the base withholds is given now: \"cl\" in row ID 0" in said) == (here == "withheld")
         else:
             assert np.isnan(s.values("cl")[0]) and s.reasons("cl")[0] == there
             assert f'"cl" in row ID 0, which was "{here}" and is now "{there}"' in said
@@ -483,6 +485,63 @@ def test_a_spread_comes_with_the_value_that_it_describes(tmp_path):
         odd.add_results(runs(tmp_path / "g", {0: ({"cl": 1.0}, {})}), 2, tmp_path / "h", assume_same_study=True)
 
 
+def test_two_that_describe_one_value(tmp_path):
+    y = {"y": CL}
+    s, q = {"units": "1", "of": "y", "statistic": "std"}, {"units": "1", "of": "y", "statistic": "quantile", "q": 0.95}
+    base = runs(tmp_path / "a", {0: ({"y": 1.0}, {}), 1: ({"y": "failed"}, {})}, y)
+    first = runs(tmp_path / "b", {0: ({"y": 1.0, "s": 0.1}, {})}, {**y, "s": s})
+    second = runs(tmp_path / "c", {0: ({"y": 1.0, "q": 1.2}, {})}, {**y, "q": q})
+    for k, (one, two) in enumerate(((first, second), (second, first))):
+        base.add_results(one, 2, tmp_path / f"d{k}", assume_same_study=True, missing="not observed")
+        with gamut.open(tmp_path / f"d{k}") as s1:
+            s1.add_results(two, 3, tmp_path / f"e{k}", assume_same_study=True, missing="not observed")
+        with gamut.open(tmp_path / f"e{k}") as s2:
+            assert (s2.values("s")[0], s2.values("q")[0], s2.values("y")[0]) == (0.1, 1.2, 1.0)
+    # Without the value nothing shows that they are of one run.
+    odd = runs(tmp_path / "f", {0: ({"y": "failed", "s": 0.1}, {})}, {**y, "s": s})
+    with pytest.raises(gamut.GamutError, match="Both describe quantity/y, which is not in both files"):
+        odd.add_results(runs(tmp_path / "g", {0: ({"y": "failed", "q": 1.2}, {})}, {**y, "q": q}), 2, tmp_path / "h", assume_same_study=True, missing="failed")
+
+
+def test_the_reason_for_other_rows_is_that_of_every_call(tmp_path):
+    base = runs(tmp_path / "a", {k: ({"y": 1.0}, {}) for k in range(3)}, {"y": CL})
+    a = runs(tmp_path / "b", {0: ({"cl": 1.0}, {})})
+    b = runs(tmp_path / "c", {1: ({"cl": "not observed"}, {})})
+    got = []
+    for k, (one, two) in enumerate(((a, b), (b, a))):
+        base.add_results(one, 2, tmp_path / f"d{k}", assume_same_study=True, missing="failed")
+        with gamut.open(tmp_path / f"d{k}") as s:
+            if k:
+                s.add_results(two, 3, tmp_path / f"e{k}", assume_same_study=True, missing="failed")
+            else:                                                   # it says less than what the first call said
+                with pytest.raises(gamut.GamutError, match="hold no result"):
+                    s.add_results(two, 3, tmp_path / f"e{k}", assume_same_study=True, missing="failed")
+        with gamut.open(tmp_path / ("d0" if k == 0 else "e1")) as s:
+            got.append(s.reasons("cl").tolist())
+    assert got == [["", "failed", "failed"]] * 2
+    # What contradicts a value that is withheld is refused, and one that is there is left alone.
+    held = runs(tmp_path / "f", {0: ({"cl": "withheld"}, {}), 1: ({"cl": 1.0}, {}), 2: ({"cl": "failed"}, {})})
+    late = runs(tmp_path / "g", {2: ({"cl": 2.0}, {})})
+    with pytest.raises(gamut.GamutError, match="not applicable there"):
+        held.add_results(late, 2, tmp_path / "h", assume_same_study=True, missing="not applicable")
+    held.add_results(late, 2, tmp_path / "i", assume_same_study=True, missing="failed")
+    assert gamut.open(tmp_path / "i").reasons("cl").tolist() == ["withheld", "", ""]
+
+
+def test_a_study_whose_meshes_all_failed_joins_one_without_cells(tmp_path):
+    points = gamut.Mesh(np.eye(3))
+    for k, whole in enumerate((True, False)):
+        with gamut.create(tmp_path / f"a{k}", format="gamut/2", row_ids=[0]) as s:
+            s.add_mesh("part", ["failed"], units="m", varies="mesh")
+        with gamut.create(tmp_path / f"b{k}", format="gamut/2", row_ids=[1]) as s:
+            s.add_mesh("part", [points], units="m", varies="mesh")
+        one, two = gamut.open(tmp_path / f"a{k}"), gamut.open(tmp_path / f"b{k}")
+        (one if whole else two).create_revision(two if whole else one, 2, tmp_path / f"c{k}")
+        with gamut.open(tmp_path / f"c{k}") as s:
+            assert sorted(s.reasons("part")) == ["", "failed"] and s.mesh(row=1 if whole else 0).n_points == 3
+        assert gamut.validate(tmp_path / f"c{k}").ok
+
+
 def test_what_two_files_share_by_name_or_number_alone_is_said(tmp_path, capfd):
     def history(name, first):
         with gamut.create(tmp_path / name, format="gamut/2", inputs={"t": {"units": "s", "role": "time", "run_group": "run"}},
@@ -499,7 +558,7 @@ def test_what_two_files_share_by_name_or_number_alone_is_said(tmp_path, capfd):
     capfd.readouterr()
     one.create_revision(two, 2, tmp_path / "f")
     said = capfd.readouterr().err
-    assert "neither file has points for the shape 7 of support/wing, so only its ID says that it is the same in both" in said
+    assert "row IDs 0 and 1 now have the one shape 7 of support/wing. It has no points in either file" in said and "number the shapes of the batch anew" in said
     assert 'does not have the title and the note "grid", so the study\'s now cover what it adds too' in said
     plain = {"cl": {"units": "1"}}
     base, late = runs(tmp_path / "g", {0: ({"cl": "failed"}, {})}, plain), runs(tmp_path / "h", {0: ({"cl": 1.0}, {})}, plain)

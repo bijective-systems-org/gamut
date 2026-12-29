@@ -2000,7 +2000,8 @@ std::string without_reason(const gamut_writer& w) {
   if (w.unstated.size() > 3) all.push_back(std::to_string(w.unstated.size() - 3) + " more");
   return std::to_string(n) + (n == 1 ? " value" : " values") + " of " + listed(all) + (n == 1 ? " is" : " are") +
          " NaN without a reason" + (w.first_unstated < 0 ? "" : (n == 1 ? ", in run " : ", first in run ") + std::to_string(w.first_unstated)) +
-         ", and stored as \"unspecified\". To say why, give \"failed\" or another reason in place of a value, or reasons beside an array";
+         ", and stored as \"unspecified\". To say why, give " +
+         (w.first_unstated < 0 ? "reasons beside the values, such as \"failed\"" : "\"failed\" or another reason in place of a value, or reasons beside an array");
 }
 
 // A reason that no value took: a solver can have written another number than NaN where it failed.
@@ -2986,7 +2987,8 @@ int gamut_writer_text(gamut_writer* w, const char* name, const char* text, gamut
     require(q != nullptr, which + n + " is not declared; " + known_names(*w), n);
     auto v = std::make_shared<Given>();
     char* end = nullptr;
-    const bool number = !t.empty() && std::isfinite(std::strtod(t.c_str(), &end)) && *end == '\0';
+    const bool number = !t.empty() && std::isfinite(std::strtod(t.c_str(), &end)) && end != t.c_str() &&
+                        std::string(end).find_first_not_of(" \t\r\n") == std::string::npos;
     require(!number, which + n + " is given as the text \"" + t + "\"; give the number", n);
     require(!q->input(), which + n + " is an input, a number that is never missing, not \"" + t + "\"" + by_column(*w), n);
     require(!w->gamut1 || t == "unspecified", which + n + " is a number, not \"" + t + "\". Give NaN where the run has none; gamut/1 has "

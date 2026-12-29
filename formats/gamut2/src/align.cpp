@@ -511,8 +511,9 @@ void retype(Quantity& q, DType t) {
 bool without_sites(const Support& s) { return s.site_ids.empty() && !s.reasons.empty(); }
 
 // Gives `s`, which has no sites, the width of `as` and its collection of cells, empty.
-void shape_as(const Support& as, Support& s) {
+void shape_as(const Support& as, Support& s, bool cells_used) {
   s.dimensions = as.dimensions;
+  if (!as.cells && !cells_used) s.cells.reset();
   if (!as.cells || s.cells) return;
   s.cells.emplace();
   s.cells->offsets = {0};
@@ -557,8 +558,12 @@ void reconcile(Study& base, Study& batch, std::vector<std::string>* told) {
   for (Support& s : batch.supports) {
     Support* mine = named_in(base.supports, s.name);
     if (mine == nullptr || !s.changing() || !mine->changing()) continue;
-    if (without_sites(s)) shape_as(*mine, s);
-    else if (without_sites(*mine)) shape_as(s, *mine);
+    const auto in_cells = [&](const Study& of) {
+      const auto on = [&](const auto& x) { return x.support == s.name && x.association == Association::Cell; };
+      return std::any_of(of.quantities.begin(), of.quantities.end(), on) || std::any_of(of.mesh_labels.begin(), of.mesh_labels.end(), on);
+    };
+    if (without_sites(s)) shape_as(*mine, s, in_cells(batch));
+    else if (without_sites(*mine)) shape_as(s, *mine, in_cells(base));
   }
   for (MeshLabel& l : batch.mesh_labels) {
     MeshLabel* mine = named_in(base.mesh_labels, l.name);
