@@ -291,6 +291,8 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "gamut_writer_rows": (_I, [_P, _P, _L, _E]),
     "gamut_writer_begin_mesh": (_I, [_P, _S, _P, _I, _L, _P, _P, _L, _P, _P, _L, _E]),
     "gamut_writer_add_to": (_I, [_P, _S, _P, _E]),
+    "gamut_writer_names": (_I, [_P, _S, _P, _E]),
+    "gamut_writer_row_ids": (_I, [_P, _P, _L, _P, _E]),
     "gamut_writer_shape": (_I, [_P, _S, _L, _I, _I, _P, _P, _L, _P, _P, _L, _P, _P, _E]),
     "gamut_writer_no_shape": (_I, [_P, _S, _E]),
     "gamut_writer_begin_quantity": (_I, [_P, _S, _P, _I, _E]),

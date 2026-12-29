@@ -187,7 +187,7 @@ fn ids_shapes_and_studies_given_up() {
             s.input("a", &design("1")).unwrap();
             s.add_run(&[("a", 1.0.into())], &[]).unwrap();
         }
-        assert_eq!(Path::new(&path).exists(), format == "gamut/1");
+        assert_eq!(study::open(&path).unwrap().values::<f64>("a", ..).unwrap().values, [1.]);
         let _ = std::fs::remove_file(&path);
     }
     let path = folder.path("ids");
@@ -460,7 +460,8 @@ fn columns() {
     let path = folder.path("columns");
     let units = |u: &str| ("units", u.into());
     let mut s = study::create(&path, "gamut/2").unwrap();
-    s.row_ids(&[7, 3, 5]).unwrap();
+    s.set_row_ids(&[7, 3, 5]).unwrap();
+    assert_eq!(s.row_ids().unwrap(), [7, 3, 5]);
     s.axis("frequency", &[("coordinates", vec![10.0, 20.0].into()), units("Hz")]).unwrap();
     s.axis("part", &[("labels", ["re", "im"].into())]).unwrap();
     s.add_mesh("wing", &wing(0.0, 0.0), &[units("m")]).unwrap();
@@ -602,7 +603,15 @@ fn options_revisions_and_files_that_do_not_open() {
     assert!(refused(study::open(&folder.path("cut"))).contains("cut"));
     assert!(refused(study::open(&folder.path("nowhere"))).contains("nowhere"));
     assert!(refused(study::add_to(&folder.path("nowhere"))).contains("nowhere"));
-    assert!(refused(study::add_to(&two)).contains("create_revision"));
+    drop(r);
+    let mut more = study::add_to(&two).unwrap();
+    assert_eq!(more.row_ids().unwrap(), [0]);
+    more.add_run(&[("a", 2.0.into())], &[]).unwrap();
+    assert_eq!(more.row_ids().unwrap(), [0, 1]);
+    more.close().unwrap();
+    let both = study::open(&two).unwrap();
+    assert_eq!(both.describe("").unwrap().revision, Some(3));
+    assert_eq!(both.values::<f64>("a", ..).unwrap().values, [1.0, 2.0]);
 }
 
 #[test]
@@ -679,7 +688,7 @@ fn a_file_that_joins_two_studies_takes_notes() {
         if let Some(from) = from {
             s.set("computed_from_version_id", from).unwrap();
         }
-        s.row_ids(ids).unwrap();
+        s.set_row_ids(ids).unwrap();
         let x: Array<f64> = ids.iter().map(|&id| id as f64).collect::<Vec<_>>().into();
         s.add_quantity("a", &[("units", "1".into()), ("role", "design".into())], &x, &[]).unwrap();
         if from.is_some() {
@@ -970,8 +979,10 @@ fn a_study_that_is_never_closed_says_so() {
     assert!(out.status.success());
     let said = String::from_utf8(out.stderr).unwrap();
     let lines: Vec<_> = said.lines().filter(|l| l.starts_with("gamut: ")).collect();
-    assert_eq!(lines.len(), 3, "{said}");
-    for (line, name) in lines.iter().zip(["lost", "elsewhere", "columns"]) {
-        assert!(line.contains(&format!("{name} was not written")), "{said}");
+    assert_eq!(lines.len(), 4, "{said}");
+    for name in ["lost", "elsewhere"] {
+        assert!(said.contains(&format!("{name}\" is saved with the 1 run")), "{said}");
+        assert_eq!(study::open(&folder.path(name)).unwrap().row_ids().unwrap(), [0]);
     }
+    assert!(said.contains("columns was not written") && said.contains("taken"), "{said}");
 }

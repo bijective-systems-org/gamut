@@ -230,10 +230,10 @@ bool cloned(int in, int out) {
 #endif
 }
 
-// A second clone of the copy at `copy`, open and without a name, so that it is
-// gone when the session is; -1 when there is none.
-int second_clone(const std::string& copy) {
-  const std::string name = copy.substr(0, copy.size() - 8) + hex8();
+// A clone of the unchanged bytes, open and without a name, so that it is
+// gone when the session is. Returns -1 where cloning is unavailable.
+int second_clone(const std::string& copy, const std::string& target) {
+  const std::string name = target + kCopySuffix + hex8();
 #if defined(__APPLE__)
   if (::clonefile(copy.c_str(), name.c_str(), 0) != 0) return -1;
   const int fd = ::open(name.c_str(), O_RDONLY | O_CLOEXEC);
@@ -393,6 +393,25 @@ std::atomic<long long> copies{0};
 
 long long AppendSession::copies_made() { return copies.load(); }
 
+void AppendSession::remember() {
+#if !defined(_WIN32)
+  // A clone holds the old bytes without reading the whole file at open.
+  // Windows prevents writes while the file is open.
+  clone_ = second_clone(target_, target_);
+  if (clone_ < 0) sum_ = checksum(target_);
+#endif
+  std::string unknown;
+  if (change(unknown, true) != Change::None) {
+    throw Error("", "the study changed while opening \"" + target_ + "\" to add runs. Open it again");
+  }
+}
+
+bool AppendSession::time_moved() {
+  const auto before = original_.modified;
+  std::string unknown;
+  return change(unknown) == Change::None && original_.modified != before;
+}
+
 AppendSession::Change AppendSession::change(std::string& unknown, bool opening) {
   FileState now;
   unknown = state_of(target_, now);
@@ -422,7 +441,7 @@ AppendSession::Change AppendSession::change(std::string& unknown, bool opening) 
   return Change::Replaced;
 }
 
-const std::string& AppendSession::copy() {
+const std::string& AppendSession::place() {
   for (int attempt = 0; copy_path_.empty(); ++attempt) {
     std::string candidate = target_ + kCopySuffix + hex8();
     std::error_code ec;
@@ -431,11 +450,18 @@ const std::string& AppendSession::copy() {
       continue;
     }
     copy_path_ = std::move(candidate);   // before it is made: it is removed whatever comes
+  }
+  return copy_path_;
+}
+
+const std::string& AppendSession::copy() {
+  if (copy_path_.empty()) {
+    (void)place();
 #if defined(_WIN32)
     copy_file(target_, copy_path_);
 #else
     sum_ = copy_file(target_, copy_path_);
-    if (!sum_) clone_ = second_clone(copy_path_);
+    if (!sum_) clone_ = second_clone(copy_path_, target_);
 #endif
     ++copies;
   }

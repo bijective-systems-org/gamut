@@ -158,17 +158,15 @@ def test_an_array_that_was_not_declared_is_left_out_and_named_once(tmp_path, fmt
 
 @BOTH
 def test_an_error_in_the_block(tmp_path, fmt):
-    """gamut/1 has each run on the disk; gamut/2 writes nothing before the end."""
+    """Both formats retain the runs finished before an exception."""
     path = tmp_path / "s.gamut"
     with pytest.raises(RuntimeError):
         with new(path, fmt) as study:
             study.add_run({"angle": 1.0, "cl": 0.1}, mesh=solved(1.0))
             raise RuntimeError
-    if fmt == "gamut/2":
-        assert list(tmp_path.iterdir()) == []
-    else:
-        with gamut.open(path) as study:
-            assert study.values("angle").tolist() == [1]
+    assert list(tmp_path.iterdir()) == [path]
+    with gamut.open(path) as study:
+        assert study.values("angle").tolist() == [1]
 
 
 @BOTH
@@ -798,12 +796,15 @@ def test_a_study_whose_path_is_taken_goes_to_another(tmp_path, monkeypatch):
         assert (tmp_path / f"here{len(more)}{'n_rows' in more}").exists() and not list((tmp_path / "away").iterdir())
 
 
-def test_an_error_in_the_block_says_what_is_lost(tmp_path):
-    with pytest.warns(UserWarning, match="with it the 2 runs added so far"), pytest.raises(gamut.GamutError):
+def test_an_error_in_the_block_says_what_was_saved(tmp_path, capfd):
+    with pytest.raises(gamut.GamutError, match="faild"):
         with gamut.create(tmp_path / "s", format="gamut/2", results={"y": "1"}) as study:
             study.add_run({"y": 1.0})
             study.add_run({"y": 2.0})
             study.add_run({"y": "faild"})
+    assert "saved with the 2 runs" in capfd.readouterr().err
+    with gamut.open(tmp_path / "s") as saved:
+        assert saved.values("y").tolist() == [1., 2.]
 
 
 def test_empty_things(tmp_path):

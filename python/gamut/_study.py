@@ -18,7 +18,7 @@ import numpy as np
 
 from . import _lib
 from ._lib import GamutError, Selection, b, call, file_path
-from ._new import More, new_study
+from ._new import More, NewStudy, new_study
 from ._open import Info, OpenStudy
 
 
@@ -1283,7 +1283,11 @@ def open(path: str, mode: str = "r", threads: int = 1, *, check: str | None = No
     a `gamut.OpenStudy`; a gamut/1 file a `Study`, which has the same calls and
     more. A model of gamut/2 is opened with `gamut.exchange.open_contract`.
 
-    Mode "a" opens a gamut/1 file to add runs in place. A file with a nonempty
+    Mode "a" opens a study to add runs with `add_run`; what it declares holds for them, and a
+    mesh that every run shares is not given again. The file stays as it is until `close`, which puts
+    the study with its new runs in its place. Of gamut/2 it gives a `gamut.NewStudy`, and the study
+    gets its next revision number; a study whose program stopped before it was closed is taken up with the
+    runs that it had, which `row_ids` shows. A gamut/1 file with a nonempty
     `evaluated_from` takes rows only through `gamut.append` from another file
     naming the same model.
 
@@ -1310,11 +1314,14 @@ def open(path: str, mode: str = "r", threads: int = 1, *, check: str | None = No
     if mode == "a":
         if threads != 1:
             _no_effect("threads is for reading, so it has no effect with mode \"a\"")
-        reader = open(path, "r", check=check, memory=memory)
-        if not isinstance(reader, Study):
-            reader.close()
-            raise GamutError("E1", f"{path} is a gamut/2 file, which is never changed in place; "
-                                 "study.create_revision writes a new file with the added runs (guide, \"Add runs\")")
+        if check is not None or memory is not None:
+            raise GamutError("", "check and memory are for reading; leave them out with mode \"a\"")
+        try:
+            reader = open_one(path)
+        except GamutError as e:
+            if e.rule != "E1":
+                raise
+            return NewStudy(path, None)           # which says why, where it is no gamut/2 study
         kind, per = reader._mesh_kind, reader._per
         tables, declared = {}, None
         try:

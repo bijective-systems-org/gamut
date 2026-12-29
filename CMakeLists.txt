@@ -76,6 +76,7 @@ set(GAMUT_CORE_SOURCES
   src/evaluate.cpp
   src/copy.cpp
   src/file_state.cpp
+  src/run_log.cpp
   src/session.cpp
   src/notice.cpp
   src/select.cpp

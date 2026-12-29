@@ -847,13 +847,12 @@ struct Counts {
 };
 
 // A new study: declared, then given its runs one at a time, or its rows and then
-// its columns.  What is given is stored exactly or refused.  Destroyed before
-// close, gamut/1 keeps the runs that were added; gamut/2 writes no file, and says so
-// on stderr.
+// its columns. Destroying a writer before close finishes the runs accepted so
+// far. A study written by column needs an explicit close.
 class NewStudy {
  public:
   explicit NewStudy(const std::string& path, const std::string& format = "gamut/1")
-      : path_(path), at_close_(format == "gamut/2") {
+      : path_(path) {
     call([&](gamut_error* e) { return gamut_writer_new(detail::text(path), detail::text(format), &w_, e); });
   }
   // Adds columns to a study that is being built with gamut/exchange.hpp, whose rows
@@ -951,6 +950,16 @@ class NewStudy {
   std::vector<std::string> remarks() const {
     const Turn turn(turn_);
     return remarks_;
+  }
+
+  // The IDs already present, including runs recovered from a stopped program.
+  std::vector<int64_t> row_ids() const {
+    const Turn turn(turn_);
+    int64_t n = 0;
+    call([&](gamut_error* e) { return gamut_writer_row_ids(need(), nullptr, 0, &n, e); });
+    std::vector<int64_t> ids(static_cast<size_t>(n));
+    call([&](gamut_error* e) { return gamut_writer_row_ids(need(), ids.data(), n, nullptr, e); });
+    return ids;
   }
 
   // --- a column at a time (gamut/2) ----------------------------------------------
@@ -1065,8 +1074,7 @@ class NewStudy {
 
   gamut_writer* w_ = nullptr;
   std::string path_;
-  bool at_close_ = false;          // whether its file is written by close alone
-  bool holds_ = false;             // whether it was given runs or rows
+  bool columns_ = false;           // whether it was given the rows for writing by column
   bool told_ = false;
   std::vector<std::string> remarks_;
   mutable std::recursive_mutex turn_;
@@ -1080,8 +1088,7 @@ class NewStudy {
   void take(NewStudy& other) noexcept {
     w_ = std::exchange(other.w_, nullptr);
     path_ = std::move(other.path_);
-    at_close_ = other.at_close_;
-    holds_ = other.holds_;
+    columns_ = other.columns_;
     told_ = other.told_;
     remarks_ = std::move(other.remarks_);
   }
@@ -1090,7 +1097,7 @@ class NewStudy {
     gamut_error e{};
     if (gamut_writer_stop(w_, 1, &e) != 0) {
       std::fprintf(stderr, "gamut: %s: %s\n", path_.c_str(), e.message);
-    } else if (at_close_ && holds_ && !told_) {
+    } else if (columns_ && !told_) {
       std::fprintf(stderr, "gamut: %s was not written: its study was never closed. close() writes the file\n",
                    path_.c_str());
     }
@@ -1158,7 +1165,7 @@ class NewStudy {
   void rows(const int64_t* ids, int64_t n) {
     const Turn turn(turn_);
     call([&](gamut_error* e) { return gamut_writer_rows(need(), ids, n, e); });
-    holds_ = true;
+    columns_ = true;
   }
   int64_t add(const Run& values, const std::vector<std::pair<std::string, const Mesh*>>& meshes, const RunIds& ids,
               const Named<Reasons>& reasons) {
@@ -1224,7 +1231,6 @@ class NewStudy {
     const std::string remark = call([&](gamut_error* e) {
       return gamut_writer_add(w_, ids.row_id ? 1 : 0, ids.row_id.value_or(0), &got, e);
     });
-    holds_ = true;
     remember(remark);
     return got;
   }
@@ -1392,9 +1398,8 @@ class NewStudy {
 inline NewStudy create_study(const std::string& path, const std::string& format = "gamut/1") {
   return NewStudy(path, format);
 }
-// The gamut/1 study at path, to add runs to it with add_run.  What it declares stands,
-// and a mesh that is the same in every run is not needed again.  gamut/2 never
-// changes a file: gamut/exchange.hpp writes a new one with create_revision.
+// Add runs to a study of either format. A mesh shared by all runs is already
+// there. In gamut/2, close replaces the file with the next revision.
 inline NewStudy add_to_study(const std::string& path) { return NewStudy(NewStudy::Existing{}, path); }
 
 }  // namespace gamut

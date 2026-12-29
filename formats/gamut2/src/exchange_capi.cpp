@@ -22,6 +22,7 @@
 #include "repack.hpp"
 #include "results.hpp"
 #include "revision.hpp"
+#include "run_log.hpp"
 #include "spool.hpp"
 #include "storage.hpp"
 #include "stored.hpp"
@@ -2010,6 +2011,11 @@ int gamut_exchange_open_with(const char* path, const gamut_exchange_options* opt
     handle->opened = true;
     const ex::Metadata& m = handle->study.metadata;
     gamut_core::internal::marking_opened(m.marking.value_or(""), m.file_id.value_or(""), from);
+    const std::string runs = gamut_core::internal::RunLog::beside(from);
+    if (gamut_core::internal::RunLog::left_at(runs)) {
+      gamut_core::internal::tell(from, "\"" + runs + "\" has runs that a program was adding to \"" + from + "\" when it stopped. They are not in the "
+                                       "study; open it to add runs, which takes them in");
+    }
     *out = handle.release();
     return 0;
   } catch (...) {

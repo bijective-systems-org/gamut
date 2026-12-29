@@ -32,7 +32,7 @@ The module `gamut::study` reads and writes studies of both formats.
 | `study.add_run(values, row_id=7)` | `study.add_run_as(&values, &meshes, &RunIds { row_id: Some(7), ..Default::default() }, &[])?` |
 | `study.add_run(values, mesh=m, reasons={"cp": "failed"})` | `study.add_run_as(&values, &[("", &m)], &RunIds::default(), &[("cp", "failed".into())])?` |
 | `study.add_run(values, mesh="failed")`, `meshes={"wing": "failed"}` | `study.add_run(&values, &[("", &"failed".into())])?`, `&[("wing", &"failed".into())]` |
-| `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)?`, or `study.row_ids(&ids)?`, then `add_mesh`, `add_meshes`, `add_quantity`, `add_label`; `add_quantity_from` takes parts |
+| `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)?` or `study.set_row_ids(&ids)?`, then `add_mesh`, `add_meshes`, `add_quantity`, `add_label`. `add_quantity_from` takes parts |
 | `study.add_frame("wind", parent="body", ...)` | `study.add_frame("wind", &[("parent", "body".into()), ...])?` |
 | `gamut.open(path, "a")`, then `add_run` | `add_to(path)?`, then `study.add_run` |
 | `gamut.open(path)` | `open(path)?` |
@@ -75,8 +75,11 @@ float32 where its values are all given as `f32`. A constant has the type of the 
 given. The points of a `Mesh` are `f64`. The same `dtype` on a `gamut/1` mesh
 stores them as float32.
 
-`close` finishes the file. A study dropped before `close` keeps its runs in
-`gamut/1`. In `gamut/2` it writes no file, and stderr says so. When the path of a
+`close` finishes the file. Dropping the writer saves completed runs.
+A study written by column needs an explicit `close`.
+`study::add_to(path)?` opens either format and recovers completed runs from
+a stopped `gamut/2` writer. Check `study.row_ids()?` before adding more.
+When the path of a
 `gamut/2` study was taken meanwhile, `study.move_to(path)?` names another before
 `close`.
 

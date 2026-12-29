@@ -1,4 +1,5 @@
 #include "h5.hpp"
+#include "run_log.hpp"
 
 #include <hdf5_hl.h>
 #include <zlib.h>
@@ -681,7 +682,7 @@ bool never_closed(int fd) {
 std::string cannot_open(const std::string& path, const std::string& otherwise) {
   std::error_code ec;
   if (!std::filesystem::exists(std::filesystem::u8path(path), ec) && !ec)
-    return "there is no file \"" + path + "\"";
+    return "there is no file \"" + path + "\"" + RunLog::what_is_beside(path);
   const int fd = open_descriptor(path);
   if (fd < 0) return "cannot open \"" + path + "\": " + std::strerror(errno);
   std::string why = "cannot open \"" + path + "\" " + otherwise;

@@ -92,8 +92,10 @@ where its values are all given as `float`. A constant has the type of the value 
 The points of a `gamut::Mesh` are doubles.
 `{"dtype", "float32"}` on a `gamut/1` mesh stores them as float32.
 
-Call `close()` to finish the file. A new study destroyed before that keeps its
-runs in `gamut/1`. In `gamut/2` it writes no file, and stderr says so. When the
+Call `close()` to finish the file. A writer destroyed before that saves its
+completed runs. A study written by column needs an explicit `close()`.
+For `gamut/2`, `gamut::add_to_study(path)` also recovers completed runs from
+a stopped program. Check `study.row_ids()` before adding more. When the
 path of a `gamut/2` study was taken meanwhile, `study.move_to(path)` names
 another before `close()`. Several threads can read one study or add runs to one,
 and a study that is closed refuses every call.

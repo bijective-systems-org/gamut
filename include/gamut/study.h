@@ -182,14 +182,28 @@ GAMUT_API int gamut_writer_new(const char* path, const char* format, gamut_write
  * Its rows are set already.  s stays the caller's, who finishes it, and is
  * released after this writer. */
 GAMUT_API int gamut_writer_of(gamut_exchange* s, gamut_writer** out, gamut_error* err);
-/* A gamut/1 study that is there, to add runs with the same calls: what it declares
+/* A study that is there, to add runs with the same calls: what it declares
  * is as if it had been declared here, and a mesh that is the same in every row is
  * not needed again.  f NULL opens the file at path; gamut_writer_finish then puts
  * the study with its new runs in its place, and gamut_writer_stop without
- * keep_runs leaves it as it was.  Otherwise f is that file, open with
- * gamut_open_append; it stays the caller's, who closes it after this writer. */
+ * keep_runs leaves it as it was.  Until then the file stays as it is, whatever
+ * becomes of the program, and another program that would add to it is refused.
+ * Otherwise f is a gamut/1 file, open with gamut_open_append; it stays the
+ * caller's, who closes it after this writer.
+ *
+ * A gamut/2 study gets the next revision number and a version_id of its own, and
+ * names the version before among its ancestors.  Of a study that a program left
+ * unfinished, new or added to, this takes up the runs that are kept beside path
+ * (gamut_writer_add), and a notice says how many. */
 GAMUT_API int gamut_writer_add_to(gamut_file* f, const char* path, gamut_writer** out,
                                   gamut_error* err);
+/* What is declared as one kind, in the words of gamut_writer_declare; the vectors of a
+ * study that runs are added to are among the results. */
+GAMUT_API int gamut_writer_names(const gamut_writer* w, const char* kind, gamut_strings** out,
+                                 gamut_error* err);
+/* As gamut_study_row_ids, of the rows that the study has so far. */
+GAMUT_API int gamut_writer_row_ids(const gamut_writer* w, int64_t* ids, int64_t capacity,
+                                   int64_t* n, gamut_error* err);
 /* As gamut_study_count_from. */
 GAMUT_API int gamut_writer_count_from(gamut_writer* w, int first, gamut_error* err);
 /* A text about the file: "writer", the name of your program, for gamut/1
@@ -308,10 +322,11 @@ GAMUT_API int gamut_writer_mesh_texts(gamut_writer* w, const char* mesh, const c
                                       const char* name, const char* const* texts, int64_t n,
                                       gamut_error* err);
 /* row_id, with has_row_id nonzero, numbers the row (gamut/2); give it for every
- * run or for none.  *id is the ID the run got.  gamut/1 has the run in its file
- * after this, on the disk, so that a program that is killed leaves the runs it had, but for a
- * kill in the moment in which the last bytes of a run are put in place.  gamut/2 keeps
- * the runs in memory until gamut_writer_finish. */
+ * run or for none.  *id is the ID the run got.  The run is on the disk after this, so
+ * that a program that is killed leaves the runs it had: gamut/1 has it in its file, but for a
+ * kill in the moment in which the last bytes of a run are put in place.  gamut/2 keeps the runs
+ * in a file beside the study, <path>.unfinished, until gamut_writer_finish writes the study and
+ * removes it; gamut_writer_add_to takes them up. */
 GAMUT_API int gamut_writer_add(gamut_writer* w, int has_row_id, int64_t row_id, int64_t* id,
                                gamut_error* err);
 
@@ -380,11 +395,12 @@ GAMUT_API int gamut_writer_move(gamut_writer* w, const char* path, gamut_error* 
 /* Writes what is not on the disk yet and finishes the file.  A refusal keeps
  * the runs, so it can be called again. */
 GAMUT_API int gamut_writer_finish(gamut_writer* w, gamut_error* err);
-/* Ends a study without finishing it.  keep_runs nonzero keeps the runs that a
- * gamut/1 file has already; otherwise nothing stays at its path. */
+/* Ends a study that its caller gives up.  keep_runs nonzero finishes it with the runs that
+ * it has, if any, and a notice says so; a study written by column is then dropped, as its columns
+ * are not all there.  Otherwise nothing of it stays, and a study that was added to stays as it was. */
 GAMUT_API int gamut_writer_stop(gamut_writer* w, int keep_runs, gamut_error* err);
-/* Frees w, after gamut_writer_stop(w, 0) if it is not finished.  NULL is
- * ignored. */
+/* Frees w.  Of one that is neither finished nor stopped, the runs stay as a killed program
+ * leaves them.  NULL is ignored. */
 GAMUT_API void gamut_writer_free(gamut_writer* w);
 
 #ifdef __cplusplus

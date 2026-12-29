@@ -541,8 +541,9 @@ class Runs:
         `shape_id` names the shape that several runs have, so that it is stored once:
         a number, or one by mesh name. A shape without one gets the number of its run.
 
-        A run that is refused leaves nothing behind. gamut/1 has each run in its
-        file at once; gamut/2 keeps them in memory until `close`."""
+        A run that is refused leaves nothing behind. Each run is on the disk when this returns,
+        so a program that is killed leaves those before: gamut/1 has them in its file, gamut/2 in one
+        beside it until `close`."""
         if self._columns:
             raise GamutError("", "this study is written by column; use add_quantity, or create it without n_rows")
         if values is not None and not isinstance(values, Mapping):
@@ -635,25 +636,31 @@ class Runs:
 
 
 class NewStudy(Runs, Columns):
-    """A study being written, of either format, from `gamut.create`. Use it in
-    a `with` block, or call `close()`, which finishes the file.
+    """A study being written, of either format, from `gamut.create`; or a gamut/2 one that
+    `gamut.open` opened to add runs. Use it in a `with` block, or call `close()`, which finishes the file.
 
     Give the runs one at a time with `add_run`; or, where `create` was told the rows,
     give the columns with `add_mesh`, `add_quantity` and `add_label`."""
 
-    def __init__(self, path: Any, format: str) -> None:
+    def __init__(self, path: Any, format: str | None) -> None:
+        """A new study; or without a format one that is there, to add runs."""
         self.path = os.fspath(path)
-        self.format = format
+        self.format = format or "gamut/2"
         self._turn = threading.RLock()
-        self._runs = 0
-        self._refused = False
+        self._runs = 0                            # added by this object
         self._columns = False
         self._varying: set[str] = set()           # meshes added with one for each row
         self._declared: dict[str, str] = {}       # what each name was declared as
         self._h: ctypes.c_void_p | None = None
         handle = ctypes.c_void_p()
-        call("gamut_writer_new", file_path(path), b(format), ctypes.byref(handle))
+        if format is not None:
+            call("gamut_writer_new", file_path(path), b(format), ctypes.byref(handle))
+            self._h = handle
+            return
+        call("gamut_writer_add_to", None, file_path(path), ctypes.byref(handle))
         self._h = handle
+        for kind in ("input", "result", "label", "mesh_label", "mesh", "constant", "axis", "frame"):
+            self._declared.update(dict.fromkeys(_lib.strings_out("gamut_writer_names", handle, b(kind)), kind))
 
     # --- life cycle ------------------------------------------------------------
 
@@ -672,10 +679,20 @@ class NewStudy(Runs, Columns):
             h.value = None                        # also where a call that a signal handler interrupted holds it
             _lib._lib.gamut_writer_free(freed)
 
+    @property
+    def row_ids(self) -> np.ndarray:
+        """The IDs of the runs that the study has so far, as a study opened to add runs
+        has some from the start."""
+        n = ctypes.c_int64()
+        self._call("gamut_writer_row_ids", None, 0, ctypes.byref(n))
+        ids = np.empty(n.value, np.int64)
+        self._call("gamut_writer_row_ids", _pointer(ids), ids.size, None)
+        return ids
+
     @_alone
     def close(self, path: Any = None) -> None:
         """Finishes the file. A refusal keeps what was added, so that it can be
-        called again, for gamut/2 also with another `path`, as when the first was
+        called again, for a new gamut/2 study also with another `path`, as when the first was
         taken meanwhile. The file is not there until it succeeds, or for gamut/1
         not finished."""
         if self._h is None:
@@ -684,18 +701,14 @@ class NewStudy(Runs, Columns):
             self._call("gamut_writer_move", file_path(path))
             self.path = os.fspath(path)
         self._call("gamut_writer_drop")           # a run that a signal handler, which closes the study, interrupted
-        try:
-            remark = self._call("gamut_writer_finish")
-        except BaseException:
-            self._refused = True                  # its caller was told why there is no file
-            raise
+        remark = self._call("gamut_writer_finish")
         self._free()
         if remark:
             warnings.warn(remark, stacklevel=3)
 
     def _give_up(self) -> None:
-        """Ends it without the rest: gamut/1 keeps the runs it has, gamut/2
-        writes no file."""
+        """Ends it with the runs that it has, or without a file where it has none or was
+        written by column."""
         if self._h is not None:
             try:
                 self._call("gamut_writer_stop", 1)
@@ -714,23 +727,19 @@ class NewStudy(Runs, Columns):
                     self._free()
                 raise
             return
-        lost = self._runs if self.format == "gamut/2" and not self._columns else 0
-        self._give_up()
-        if lost:
-            with contextlib.suppress(UserWarning):    # one that is raised must not hide the error that ended the block
-                warnings.warn(f"{self.path} was not written: an error ended the block, and with it the {lost} "
-                              f"run{'s' * (lost != 1)} added so far. gamut/2 writes them when the study is closed; "
-                              "gamut/1 has each on the disk at once", stacklevel=2)
+        try:
+            self._give_up()
+        except GamutError as e:                   # must not hide the error that ended the block
+            error.add_note(f"{self.path} was not finished either: {e}")
 
     def __del__(self) -> None:
         if getattr(self, "_h", None) is None:
             return
-        runs, columns = self._runs, self._columns
         try:
             self._give_up()
         except GamutError:                        # one that failed, which its caller was told
             return
-        if self.format == "gamut/2" and (runs or columns) and not self._refused:
+        if self._columns:
             warnings.warn(f"{self.path} was not written: its study was never closed. Use it in a with block, or call "
                           "close()", stacklevel=2)
 

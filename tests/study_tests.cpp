@@ -213,8 +213,8 @@ void test_given_up(const std::string& format) {
     s.input("a", {{"units", "1"}, {"role", "design"}});
     s.add_run({{"a", 1.0}});
   }
-  CHECK(std::filesystem::exists(path) == (format == "gamut/1"));
-  if (format == "gamut/1") CHECK(gamut::open_study(path).values("a").values == Reals{1});
+  CHECK(std::filesystem::exists(path) && !std::filesystem::exists(path + ".unfinished"));
+  CHECK(gamut::open_study(path).values("a").values == Reals{1});
   CHECK(refused("format", [&] { gamut::create_study("x.gamut", "gamut/3"); }));
   CHECK(refused("\"unit\" is none of", [&] { gamut::create_study("x.gamut", format).input("a", {{"unit", "1"}, {"role", "design"}}); }));
 }
@@ -1208,15 +1208,25 @@ void test_opening() {
     gamut::exchange::Options some;
     some.check = "some";
     CHECK(refused("check", [&] { gamut::open_study(path, some); }));
-    const gamut::OpenStudy r = gamut::open_study(path);
-    CHECK(r.describe().file_id == "cone" && r.describe().revision == 2 && r.describe().parent_revision == 1);
-    CHECK(r.summary().find("cone revision 2") != std::string::npos);
+    {
+      const gamut::OpenStudy r = gamut::open_study(path);
+      CHECK(r.describe().file_id == "cone" && r.describe().revision == 2 && r.describe().parent_revision == 1);
+      CHECK(r.summary().find("cone revision 2") != std::string::npos);
+    }
     // A damaged file is refused as what it is, not as no gamut/1.
     std::ifstream in(path, std::ios::binary);
     const std::string bytes((std::istreambuf_iterator<char>(in)), {});
     std::ofstream("cut.gamut", std::ios::binary) << bytes.substr(0, bytes.size() / 2);
     CHECK(refused("cut.gamut", [&] { gamut::open_study("cut.gamut"); }));
-    CHECK(refused("create_revision", [&] { gamut::add_to_study(path); }));
+    in.close();
+    gamut::NewStudy more = gamut::add_to_study(path);
+    CHECK(more.row_ids() == Ints{0});
+    more.add_run({{"a", 2.0}});
+    CHECK(more.row_ids() == (Ints{0, 1}));
+    more.close();
+    const auto both = gamut::open_study(path);
+    CHECK(both.describe().revision == 3 && both.describe().parent_revision == 2);
+    CHECK(both.values("a").values == (Reals{1, 2}));
   }
   CHECK(refused("nowhere.gamut", [&] { gamut::open_study("nowhere.gamut"); }));
   CHECK(refused("nowhere.gamut", [&] { gamut::add_to_study("nowhere.gamut"); }));
@@ -1611,7 +1621,7 @@ void test_said() {
     s.n_rows(1);
   }
   {
-    // Its caller was told by close.
+    // The original and the finished run both survive the failed close.
     gamut::NewStudy s = add("taken.gamut", "gamut/2");
     std::ofstream("taken.gamut") << "x";
     CHECK(refused("taken.gamut", [&] { s.close(); }));
@@ -1626,9 +1636,10 @@ void test_said() {
   std::ifstream in("said.txt");
   const std::string said((std::istreambuf_iterator<char>(in)), {});
   const auto lines = std::count(said.begin(), said.end(), '\n');
-  CHECK(lines == 4 && said.find("1 value of cl is NaN without a reason, in run 0") != std::string::npos);
-  CHECK(said.find("lost.gamut was not written") != std::string::npos);
-  CHECK(said.find("lost_too.gamut was not written") != std::string::npos);
+  CHECK(lines == 5 && said.find("1 value of cl is NaN without a reason, in run 0") != std::string::npos);
+  CHECK(said.find("\"lost.gamut\" is saved with the 1 run") != std::string::npos);
+  CHECK(said.find("\"lost_too.gamut\" is saved with the 1 run") != std::string::npos);
+  CHECK(said.find("taken.gamut") != std::string::npos && std::filesystem::exists("taken.gamut.unfinished"));
   CHECK(said.find("lost_columns.gamut was not written") != std::string::npos);
   if (g_failures != 0) std::printf("on stderr:\n%s", said.c_str());
 }

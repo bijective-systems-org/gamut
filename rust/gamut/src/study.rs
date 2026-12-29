@@ -1324,16 +1324,13 @@ pub struct Counts {
 
 /// A new study, from [`create`]: declared, then given its runs one at a time, or
 /// its rows and then its columns. What is given is stored exactly or refused.
-/// Dropped before [`NewStudy::close`], gamut/1 keeps the runs that were added;
-/// gamut/2 writes no file, and says so on stderr.
+/// Dropping the writer saves completed runs. A study written by column
+/// needs an explicit [`NewStudy::close`].
 #[derive(Debug)]
 pub struct NewStudy<'a> {
     w: *mut y::gamut_writer,
     path: String,
-    // Whether its file is written by close alone, whether it was given runs or
-    // rows, and whether a close that was refused has told why there is no file.
-    at_close: bool,
-    holds: bool,
+    columns: bool,
     told: bool,
     remarks: Vec<String>,
     of: PhantomData<&'a mut ()>,
@@ -1350,7 +1347,7 @@ impl Drop for NewStudy<'_> {
         let stopped = call(|e| unsafe { y::gamut_writer_stop(self.w, 1, e) });
         if let Err(why) = stopped {
             say(&format!("{}: {why}", self.path));
-        } else if self.at_close && self.holds && !self.told {
+        } else if self.columns && !self.told {
             say(&format!("{} was not written: its study was never closed. close() writes the file", self.path));
         }
         unsafe { y::gamut_writer_free(self.w) };
@@ -1414,30 +1411,28 @@ fn held<T>(name: &str, a: &Array<T>) -> Result<Vec<i64>> {
 /// A new study at a path that is free, in "gamut/1" or "gamut/2". gamut/1 has each
 /// run on the disk at once; gamut/2 writes its file when the study is closed.
 pub fn create(path: &str, format: &str) -> Result<NewStudy<'static>> {
-    let mut s = NewStudy::made(path, format == "gamut/2");
+    let mut s = NewStudy::made(path);
     let (path, format) = (c(path)?, c(format)?);
     call(|e| unsafe { y::gamut_writer_new(path.as_ptr(), format.as_ptr(), &mut s.w, e) })?;
     Ok(s)
 }
 
-/// The gamut/1 study at `path`, to add runs to it with [`NewStudy::add_run`]. What it
-/// declares stands, and a mesh that is the same in every run is not needed again.
-/// gamut/2 never changes a file: `create_revision` of [`crate::exchange`] writes a new
-/// one.
+/// Add runs to a study of either format with [`NewStudy::add_run`]. A mesh
+/// shared by every run is already there. For gamut/2, check [`NewStudy::row_ids`]
+/// for runs recovered from a stopped program before continuing.
 pub fn add_to(path: &str) -> Result<NewStudy<'static>> {
-    let mut s = NewStudy::made(path, false);
+    let mut s = NewStudy::made(path);
     let path = c(path)?;
     call(|e| unsafe { y::gamut_writer_add_to(ptr::null_mut(), path.as_ptr(), &mut s.w, e) })?;
     Ok(s)
 }
 
 impl<'a> NewStudy<'a> {
-    fn made(path: &str, at_close: bool) -> NewStudy<'a> {
+    fn made(path: &str) -> NewStudy<'a> {
         NewStudy {
             w: ptr::null_mut(),
             path: path.into(),
-            at_close,
-            holds: false,
+            columns: false,
             told: false,
             remarks: Vec::new(),
             of: PhantomData,
@@ -1448,7 +1443,7 @@ impl<'a> NewStudy<'a> {
     /// rows are set: the layout of a model, or results that arrive later. That
     /// study is finished by its own calls once this is dropped.
     pub fn of(building: &'a mut crate::exchange::Study) -> Result<NewStudy<'a>> {
-        let mut s = NewStudy::made("the study", false);
+        let mut s = NewStudy::made("the study");
         call(|e| unsafe { y::gamut_writer_of(building.handle_mut(), &mut s.w, e) })?;
         Ok(s)
     }
@@ -1654,7 +1649,6 @@ impl<'a> NewStudy<'a> {
             y::gamut_writer_add(w, c_int::from(ids.row_id.is_some()), ids.row_id.unwrap_or(0), &mut id, e)
         })?;
         begun.done();
-        self.holds = true;
         self.remember(remark);
         Ok(id)
     }
@@ -1671,6 +1665,16 @@ impl<'a> NewStudy<'a> {
         }
     }
 
+    /// The IDs of the rows so far, including any recovered runs.
+    pub fn row_ids(&self) -> Result<Vec<i64>> {
+        let w = self.open()?;
+        let mut n = 0;
+        call(|e| unsafe { y::gamut_writer_row_ids(w, ptr::null_mut(), 0, &mut n, e) })?;
+        let mut ids = buffer::<i64>(&[size(n)?])?;
+        call(|e| unsafe { y::gamut_writer_row_ids(w, ids.as_mut_ptr(), n, ptr::null_mut(), e) })?;
+        Ok(ids)
+    }
+
     // --- a column at a time (gamut/2) ------------------------------------------
 
     /// The rows, by how many. Inputs, results and meshes are then not declared,
@@ -1678,14 +1682,14 @@ impl<'a> NewStudy<'a> {
     pub fn n_rows(&mut self, n: usize) -> Result<()> {
         let w = self.open()?;
         call(|e| unsafe { y::gamut_writer_rows(w, ptr::null(), count(n), e) })?;
-        self.holds = true;
+        self.columns = true;
         Ok(())
     }
     /// The rows, by their IDs.
-    pub fn row_ids(&mut self, ids: &[i64]) -> Result<()> {
+    pub fn set_row_ids(&mut self, ids: &[i64]) -> Result<()> {
         let w = self.open()?;
         call(|e| unsafe { y::gamut_writer_rows(w, ids.as_ptr(), count(ids.len()), e) })?;
-        self.holds = true;
+        self.columns = true;
         Ok(())
     }
 

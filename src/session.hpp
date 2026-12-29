@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include "file_state.hpp"
 #include "types.hpp"
@@ -29,6 +30,12 @@ class AppendSession {
   // Copies the file beside itself (a clone where the filesystem has them)
   // and returns the copy's path, which the session writes.
   const std::string& copy();
+  // The same path with nothing there, for a caller that writes the whole file.
+  const std::string& place();
+  // A writer that reads the original throughout the session needs the same
+  // evidence as copy() to distinguish a changed timestamp from changed data.
+  void remember();
+  bool time_moved();
   // Makes the copy durable and renames it over the file; until it does the
   // file is unchanged, and it can be called again.  Returns a note when the
   // file was replaced but its folder could not be written to disk.  A
