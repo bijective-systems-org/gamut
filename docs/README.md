@@ -24,6 +24,7 @@ with the Python package.
 - For a field, [store values on a mesh and plot one run](guide/02-one-mesh.md).
 - For several meshes in one run, or values over frequency,
   [declare each by name](guide/11-several-meshes.md).
+- For runs that lack a result or a mesh, [say why](guide/12-missing-values.md).
 - For a study [larger than memory](guide/large-studies.md), write and read it
   a part at a time.
 - For a fitted model, [save it as a file](guide/07-models.md) and evaluate it.

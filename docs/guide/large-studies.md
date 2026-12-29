@@ -35,23 +35,21 @@ def pressure(run):
 
 def fields():
     for run in range(40):
-        if run == 17:      # this run failed: every value missing, with the reason
-            yield np.full(nodes, np.nan, np.float32), np.full(nodes, "failed")
-        else:
-            yield pressure(run)
+        yield np.full(nodes, np.nan, np.float32) if run == 17 else pressure(run)      # run 17 failed
 
 with gamut.create("sweep.gamut", format="gamut/2", n_rows=40, labels={"status": "status"}) as study:
     study.add_quantity("mach", "1", mach, role="condition")
     study.add_label("status", ["failed" if run == 17 else "converged" for run in range(40)])
     study.add_mesh("wing", wing, units="m")
-    study.add_quantity("p", "Pa", fields(), mesh="wing", role="result")
+    study.add_quantity("p", "Pa", fields(), mesh="wing", role="result", reasons="failed")
 ```
 
 `add_quantity` takes one array for all rows, or a generator or list of parts
 that follow each other: each part is one run, or several whole runs. A part
 is asked for when the one before it is written, and an array of another shape
-is refused. A part with missing values is a pair, the values with NaN and the
-reasons, `""` where a value is there.
+is refused. `reasons="failed"` says why the values that are NaN
+[are missing](12-missing-values.md). Where the reasons differ, give each part as
+a pair, the values and an array of reasons with `""` where a value is there.
 
 The values go to the disk as they are given. Until the study is closed the
 file has a temporary name beside the path, and an error leaves nothing at the
@@ -112,7 +110,8 @@ incomplete. Delete it once no program is writing.
 ## A mesh for every run
 
 When each run has a mesh of its own, give the meshes one at a time as well,
-with `varies="mesh"`. The file stores them one after the other, so their sizes
+with `varies="mesh"`, and a reason such as `"failed"` in place of a mesh that a
+run does not have. The file stores them one after the other, so their sizes
 are needed first: `counts` has the number of points of each, the number of
 cells of each, and the length of all their connectivity together. Without
 `counts`, all meshes are held in memory to be counted.

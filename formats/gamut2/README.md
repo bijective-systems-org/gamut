@@ -335,9 +335,10 @@ row 11: no value, withheld
 ```
 
 Look at `study.reasons(name)` before using a number that is NaN. The reason
-is empty where a value is there. The exchange interface gives a code: 0 means
-present, 1 not observed, 2 failed, 3 withheld, 4 missing for an unspecified
-reason and 5 not applicable, where the run has nothing that could have a value. A present value can come from a measurement,
+is empty where a value is there. [Missing values](../../docs/guide/12-missing-values.md)
+explains the five words. The exchange interface gives a code: 0 means
+present, 1 not observed, 2 failed, 3 withheld, 4 unspecified and 5 not
+applicable. A present value can come from a measurement,
 a simulation or another source. The example also tries a response with one
 frequency missing from its shape, which is refused.
 
@@ -838,8 +839,9 @@ transposes the values alone can still write a plausible answer.
 folds the 300 K centering back into the bias itself.
 
 **Missing values.** A missing value is NaN beside a nonzero reason code.
-The core refuses NaN with code 0 and a number with a nonzero code, so
-neither array is silently dropped. The code describes that one value.
+A file with NaN and code 0, or with a number and a nonzero code, is refused.
+`gamut.create` stores a NaN without a reason with code 4 and says so. The
+calls that Gamut 3.0 had refuse it. The code describes that one value.
 Gamut does not fill, interpolate or skip missing values.
 A model is evaluated only for rows whose inputs are all present.
 

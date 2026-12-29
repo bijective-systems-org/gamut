@@ -289,9 +289,8 @@ Every run gives all its inputs, labels and results. A name that is left out
 is refused, so a forgotten value cannot pass for a missing one.
 
 A `gamut/1` file stores that a result is missing and not why, so the label
-says it. A [`gamut/2`](../concepts/formats.md) file keeps the reason with each
-value: there, give `"failed"`, `"not observed"`, `"withheld"` or
-`"unspecified"` in place of the number, and `study.reasons("cl")` returns it.
+says it. A `gamut/2` file keeps [the reason](12-missing-values.md) with each
+value.
 
 A label takes its category as text. Check the spelling of a status, because
 a new name such as `convereged` is added as another category without an

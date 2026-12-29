@@ -111,6 +111,7 @@ nav:
       - guide/09-combining-files.md
       - guide/10-vtk.md
       - guide/11-several-meshes.md
+      - guide/12-missing-values.md
       - guide/large-studies.md
       - guide/exchange.md
   - Reference:

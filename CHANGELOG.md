@@ -22,10 +22,17 @@ can hardly want, they now say so; the list is under "What changed for existing p
   `study.describe("cl").units`.
 - `gamut.create` takes `inputs`, `results` and `meshes` for both formats, and
   `format="gamut/2"` for the second. `add_run` takes the values by name and
-  the mesh as a `gamut.Mesh` or a PyVista mesh. For a result that a run does not
-  have, `gamut/1` takes NaN, and `gamut/2` the reason, such as `"failed"`.
-- A missing value of `gamut/2` has one more reason, `"not applicable"`: the run has nothing there that
+  the mesh as a `gamut.Mesh` or a PyVista mesh.
+- A result that a run does not have is NaN in both formats. `gamut/2` keeps the
+  reason, given in place of the value, as `"failed"`, or beside an array that misses
+  some values, as `reasons={"cp": "failed"}`. A NaN without a reason is stored as
+  `"unspecified"`, and a line says how many there are.
+- `gamut/2` has one more reason, `"not applicable"`: the run has nothing that
   could have a value, such as the flap angle of a wing without a flap.
+  [Missing values](https://bijective-systems-org.github.io/gamut/guide/12-missing-values.html)
+  explains the five reasons.
+- A `gamut/2` study keeps a run whose mesh failed: `add_run(..., mesh="failed")`,
+  where each run has a mesh of its own. `study.reasons("wing")` says why a run has none.
 - `study.create_revision` and `study.add_results` are there on a `gamut/2` study from
   `gamut.open`, and take such studies. `gamut.create` takes the `file_id`, `revision`
   and origin of a `gamut/2` study.

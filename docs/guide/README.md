@@ -19,10 +19,11 @@ field and plots one run. Then pick the example that fits your study.
 | 9 | [Combining files](09-combining-files.md) | runs from several files, or a subset of one | Python, MATLAB, Julia, C++, Rust |
 | 10 | [VTK and PyVista](10-vtk.md) | PyVista meshes, or a folder of VTK files, to bring in or write back out | Python, command line |
 | 11 | [Several meshes](11-several-meshes.md) | several meshes in one run, axes such as frequency, or your own run numbers | Python |
+| 12 | [Missing values](12-missing-values.md) | runs that lack a result or a mesh, and why; what only some runs have | Python, MATLAB, Julia, C++, Rust |
 | | [Studies larger than memory](large-studies.md) | fields written and read in parts | Python |
 | | [Models, predictions and revisions](exchange.md) | results that arrive later, and models that take or give fields | Python |
 
-Examples 1 to 10 write `gamut/1`, the default format, and the last three
+Examples 1 to 10 write `gamut/1`, the default format, and the others
 `gamut/2`. The calls are the same. [Two formats](../concepts/formats.md) says
 which to choose.
 
@@ -34,7 +35,7 @@ The calls in every example:
 | Open a file of either format | `gamut.open(path)` |
 | See what it holds | `print(study)`, `study.names("results")`, `study.describe(name)` |
 | Read a quantity for all or some runs | `study.values(name, rows=...)` |
-| See why values are missing | `study.reasons(name)` |
+| See [why values are missing](12-missing-values.md) | `study.reasons(name)` |
 | Get the mesh of one run, with its values | `study.mesh(row=...)` |
 | Plot it | `study.mesh(row=...).to_pyvista().plot(scalars=name)` |
 
@@ -190,6 +191,7 @@ For another example, replace `01_run_table.py` in Python or every
 | 9 | `09_combining_files.py` | `combining` |
 | 10 | `10_vtk.py`, with the [`vtk` extra](10-vtk.md) | |
 | 11 | `11_several_meshes.py` | |
+| 12 | `12_missing_values.py` | `missing` |
 
 The [reference](../reference/command-line.md) has the command line and
 each language's spelling of the same calls. [How it works](../concepts/README.md)

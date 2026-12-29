@@ -42,7 +42,8 @@ where a row stands, counted from 0 in Python. `rows=` takes positions and
 `row_ids=` takes IDs.
 
 Units are required on every input, result and constant. A result that a run
-does not have, as for the failed run here, is NaN. Inputs and labels are
+does not have, as for the failed run here, is NaN, and `gamut/2` keeps
+[the reason](../guide/12-missing-values.md) beside it. Inputs and labels are
 never missing.
 
 | Word | Means |

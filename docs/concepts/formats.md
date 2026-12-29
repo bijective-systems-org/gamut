@@ -14,7 +14,8 @@ Start with `gamut/1`, unless a study needs something in the `gamut/2` column.
 |---|---|---|
 | Meshes in one run | one, or none | several, such as a wing and a set of probes |
 | Inputs and results over named axes, such as frequency | an input with a fixed number of values | any quantity, over one or more axes |
-| Why a value is missing | not recorded; say it in a label | recorded: not observed, failed, withheld, unspecified or not applicable |
+| Why a value is missing | not recorded; say it in a label | recorded, as one of [five reasons](../guide/12-missing-values.md) |
+| A run whose mesh failed | no place for it | kept, with the reason in place of the mesh |
 | Your own numbers for runs, points and cells | runs are numbered 0, 1, 2 and so on | recorded |
 | Long names and descriptions | no | yes |
 | One shape shared by several runs | per member of a group, with [the earlier calls](../guide/03-geometry-families.md) | any runs, with `shape_id` or `group` |
@@ -73,8 +74,8 @@ hand is in memory ([studies larger than memory](../guide/large-studies.md)).
 | | `gamut/1` | `gamut/2` |
 |---|---|---|
 | The name of the mesh | always `mesh` | yours |
-| A missing result in `add_run` | NaN; a reason such as `"failed"` is refused, since it could not be kept | its reason; NaN is refused |
-| `reasons` of a missing value | always `"unspecified"` | the reason given |
+| A missing result in `add_run` | NaN; a reason such as `"failed"` is refused, since it could not be kept | its reason, or NaN with the reason in `reasons` |
+| `reasons` of a missing value | always `"unspecified"` | the reason given, or `"unspecified"` for a NaN without one |
 | Order of the names in `print` | alphabetical | the order they were declared in |
 
 A study of `gamut/1` also has [the calls of earlier versions](../reference/earlier-calls.md).

@@ -68,6 +68,8 @@ The second argument is the number of the new revision.
   row.
 - Without `status`, the run would still say that it failed. Look at the status
   that is returned.
+- A value that the study calls [`"not applicable"`](12-missing-values.md#the-reasons)
+  is refused, since the run has nothing that could have one.
 - A quantity that the study did not have can be added in the same way.
   `missing="not observed"` then says why the other runs have no value.
 

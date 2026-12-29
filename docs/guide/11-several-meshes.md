@@ -46,8 +46,8 @@ with gamut.create("tunnel.gamut", format="gamut/2",
 - `cell_ids` and `point_ids` are your own numbers for the cells and points,
   and `row_id` numbers the run. Each is stored exactly and counts from 0
   unless given. Give `row_id` for every run or for none.
-- The second run has no lift coefficient. The reason, `"failed"`, is given in
-  its place and stored.
+- The second run has no lift coefficient. [The reason](12-missing-values.md),
+  `"failed"`, is given in its place and stored.
 - `portion_marking` is free text about who may see the file. Opening the file
   shows it on standard error, once per file.
 - Nothing is on the disk until the `with` block ends. An error inside it
@@ -93,10 +93,6 @@ spectrum at 20 Hz, run by run: [5. 7.] Pa
 numbers that the producer gave: here run 12 is at position 1. `mesh` takes the
 name of the mesh where a study has several. It has one array for each field
 that lives on it, and `point_ids` in the order of the points.
-
-`reasons` has the shape of `values`, with `""` where a value is there. The
-reason is `"not observed"`, `"failed"`, `"withheld"`, `"unspecified"` or `"not applicable"`
-where one is missing.
 
 ## Say what the numbers mean
 
@@ -155,4 +151,4 @@ Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/exampl
 [Run the examples](README.md#run-the-examples) with
 `examples/11_several_meshes.py`.
 
-Next: [studies larger than memory](large-studies.md).
+Next: [missing values](12-missing-values.md).
