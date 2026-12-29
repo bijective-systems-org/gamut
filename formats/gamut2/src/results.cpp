@@ -334,7 +334,7 @@ void Adding::check_belong() {
          "the results do not say which study they were computed from (computed_from_version_id), "
          "and equal rows and inputs cannot show it; state that they belong to this base (assume_same_study) if they do",
          "computed_from_version_id");
-    out_.told.choice("the results name no source version. They are added on your word");
+    out_.told.inform("the results name no source version. They are added on your word");
     return;
   }
   if (m.version_id == *from) return;
@@ -347,7 +347,7 @@ void Adding::check_belong() {
         ", which contributed to the base. The base does not record which rows that version had";
     need(options_.belong, "R5", why + ". Check the row IDs against that version, then give assume_same_study if they belong",
          "computed_from_version_id");
-    out_.told.choice(why + ". The results are added on your word");
+    out_.told.inform(why + ". The results are added on your word");
     return;
   }
   // One that the base was made from, for instance to correct it: what was kept
@@ -364,8 +364,8 @@ void Adding::check_belong() {
              (m.version_id ? "" : " (the base is of version 3.0 and has no version id)") +
              "; state that the results belong to this base (assume_same_study) if they do",
          "computed_from_version_id");
-    if (made_from) out_.told.choice(text + ", from which the base was derived. They are added on your word");
-    else out_.told.choice(text + ", which the base does not know; they are added on your word");
+    if (made_from) out_.told.inform(text + ", from which the base was derived. They are added on your word");
+    else out_.told.inform(text + ", which the base does not know; they are added on your word");
     return;
   }
   // The rows it had stand first, in every version that grew from it.
@@ -1119,7 +1119,7 @@ void Adding::add_quantities() {
     out_.told.compare("only one of the two files says that these are results, and the revision says so: " + only_results_);
   }
   if (options_.missing && !new_rows_) {
-    out_.told.choice("the reason \"" + std::string(reason_name(*options_.missing)) + "\" for missing rows was not used: it is for the rows that a new "
+    out_.told.inform("the reason \"" + std::string(reason_name(*options_.missing)) + "\" for missing rows was not used: it is for the rows that a new "
                         "quantity lacks, and " + (all_rows() ? "the results have every row" : "the base has every quantity of the results"));
   }
   need(any_, "R5", "the results hold no result for the base's rows: no value that is present, no reason that says more, no new "
@@ -1289,7 +1289,7 @@ void settle_notes(Metadata& next, const Metadata& added, const KeyedNotes& state
   for (const auto& [key, value] : stated) {
     const auto mine = next.keyed_notes.find(key);
     if (told != nullptr && mine != next.keyed_notes.end() && !same_note(mine->second, value)) {
-      told->choice("the note \"" + key + "\" was " + shown(mine->second) + " and is now " + shown(value));
+      told->inform("the note \"" + key + "\" was " + shown(mine->second) + " and is now " + shown(value));
     }
     next.keyed_notes.insert_or_assign(key, value);
   }

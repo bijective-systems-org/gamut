@@ -1981,6 +1981,9 @@ incomplete reference, an unstated convention taken to be the same, a
 changed bound or type and a row match that lacks a cross-check.
 Reporting the caller's explicit choice to fill absent columns, replace a
 keyed note or confirm a source does not by itself stop a strict join.
+A reminder to check whether a component needs a `moment_center` is
+informational. A reference that the producer named but did not supply
+is a comparison, as described in sections 6.1 and 6.4.
 The other checks still apply. No option permits a contradiction.
 
 ### 6.1 The revision

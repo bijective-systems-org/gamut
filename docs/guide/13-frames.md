@@ -936,8 +936,11 @@ checked. A mistake that all axes share, such as a wrong sign of the angle itself
 checked:
 
 - whether the words of a description are true;
-- about which point a moment is taken, which `moment_center` says and the origin of a frame does not. A
-  moment coefficient without it is stored like any other: look for it in the line that `print` shows;
+- which point a moment is taken about. For a coefficient called `cm`,
+  look for `moment_center` in `study.describe("cm").reference_values`.
+  A frame origin or a reference area alone leaves that question open.
+  Gamut cannot tell whether a component represents a moment, so a
+  reminder to check the point never prevents a join.
 - what a velocity is relative to. A frame says along which axes it is given. Say the rest
   in the description;
 - whether a coefficient equals the force divided by its reference values.

@@ -160,8 +160,8 @@ struct Stated {
   bool fill_missing_results = false;
 };
 
-// A choice the caller made is part of the report, not a reason to
-// refuse a strict join. Decide only after checking for contradictions.
+// Only comparisons can stop a strict join. Keep explicit choices and
+// reminders in the report. Check for contradictions before deciding.
 class JoinRemarks {
  public:
   void source(std::string prefix) { source_ = std::move(prefix); }
@@ -169,7 +169,7 @@ class JoinRemarks {
     comparisons_.push_back(lines_.size());
     record(std::move(text));
   }
-  void choice(std::string text) { record(std::move(text)); }
+  void inform(std::string text) { record(std::move(text)); }
   std::vector<std::string> finish(bool strict) && {
     if (strict && !comparisons_.empty()) {
       const auto n = comparisons_.size();

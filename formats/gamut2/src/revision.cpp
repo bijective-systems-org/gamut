@@ -112,7 +112,7 @@ void fill_results(Study& target, const Study& other, const char* side, JoinRemar
   }
   if (target.quantities.size() == known) return;
   place(target.quantities, known);
-  if (told) told->choice("the " + std::string(side) + " lacks " + filled +
+  if (told) told->inform("the " + std::string(side) + " lacks " + filled +
                             ". These results are missing (unspecified) for its rows");
 }
 

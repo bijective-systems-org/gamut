@@ -884,15 +884,20 @@ void tell_unplaced_frames(const Study& base, const Study& batch, JoinRemarks& to
   }
 }
 
+bool may_need_references(const Quantity& q) {
+  return q.units == "1" || of_two_factors(q.units);
+}
+
 }  // namespace
 
 bool lacks_reference_values(const Quantity& q) {
-  return q.reference_values.empty() && (q.units == "1" || of_two_factors(q.units));   // a coefficient, or what can be a moment
+  return q.reference_values.empty() && may_need_references(q);
 }
 
 void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, JoinRemarks& told) {
   tell_unplaced_frames(base, batch, told);
   std::string silent, unmade;
+  std::vector<std::string> without_center;
   std::size_t n = 0, made = 0;
   std::set<std::string> parts;     // origins and axes, of which their frame says all
   for (const Frame& f : base.frames) {
@@ -909,7 +914,13 @@ void tell_undescribed(const Study& base, const Study& batch, const std::set<std:
     const std::string frame = effective_frame(base, q);
     if (!frame.empty()) {
       const bool part = parts.count(q.name) != 0 || parts.count(q.component.vector) != 0;
-      if (!part && lacks_reference_values(q) && ++made <= 6) unmade += (unmade.empty() ? "" : ", ") + quoted(q.name);
+      if (part || !may_need_references(q)) continue;
+      if (q.reference_values.empty()) {
+        if (++made <= 6) unmade += (unmade.empty() ? "" : ", ") + quoted(q.name);
+      } else if (!q.component.empty() && std::none_of(q.reference_values.begin(), q.reference_values.end(),
+                                                     [](const auto& ref) { return ref.first == "moment_center"; })) {
+        without_center.push_back(quoted(q.name));
+      }
       continue;
     }
     if (++n <= 6) silent += (silent.empty() ? "" : ", ") + quoted(q.name);
@@ -917,6 +928,10 @@ void tell_undescribed(const Study& base, const Study& batch, const std::set<std:
   if (made > 0) {
     told.compare("neither file gives reference values for " + unmade + (made > 6 ? " and " + std::to_string(made - 6) + " more" : "") +
                    ", such as an area or the point that a moment is about, so they are taken to be the same in both");
+  }
+  if (!without_center.empty()) {
+    told.inform("neither file names a moment_center for " + listed(without_center) +
+                ". If a component is a moment or moment coefficient, check that both files use the same point");
   }
   if (n == 0) return;
   told.compare("neither file describes " + silent + (n > 6 ? " and " + std::to_string(n - 6) + " more" : "") +

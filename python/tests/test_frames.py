@@ -1472,6 +1472,25 @@ def test_a_moment_without_its_point_is_told(tmp_path, capfd):
     assert "neither" not in capfd.readouterr().err       # an axis is made with nothing
 
 
+@pytest.mark.parametrize("center", [False, True])
+def test_an_area_does_not_say_where_a_moment_is_taken(tmp_path, center):
+    refs = {"area": "S"}
+    if center:
+        refs["moment_center"] = "c"
+    for row in (0, 1):
+        with gamut.create(tmp_path / str(row), frames={"body": "z up"}, inputs={"a": ONE},
+                          constants={"S": (2.0, "m2"), "c": {"value": [0.0, 0, 0], "units": "m", "vector": XYZ, "frame": "body"}},
+                          results={"k": {"units": "1", "component": "y", "frame": "body", "reference_values": refs}}) as s:
+            s.add_run({"a": 1.0, "k": 2.0}, row_id=row)
+    remarks = []
+    with gamut.open(tmp_path / "0") as base, gamut.open(tmp_path / "1") as batch:
+        base.create_revision(batch, 2, tmp_path / "out", strict=True, remarks=remarks)
+    if center:
+        assert remarks == []
+    else:
+        assert len(remarks) == 1 and '"k"' in remarks[0] and "moment_center" in remarks[0] and "if " in remarks[0].lower()
+
+
 def test_a_model_computes_what_the_input_was_made_with(tmp_path, capfd):
     """The query's moment was divided by another pressure, about another point, than the model computes."""
     def declared(s, rows, q=1.0, at=0.0):
