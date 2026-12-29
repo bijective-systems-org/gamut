@@ -15,7 +15,7 @@ The calls in short:
 | Write a study, run by run | `study = gamut.create(path, inputs=..., results=..., meshes=...)`, `study.addRun(values, mesh=...)`, `study.close()` |
 | Write it a column at a time (`gamut/2`) | `gamut.create(path, format="gamut/2", nRows=n)`, `study.addMesh`, `addQuantity`, `addLabel`, `addFrame` |
 | Open a study of either format | `gamut.open(path)` |
-| Add runs to a `gamut/1` file | `gamut.open(path, mode="a")`, `study.addRun(values, mesh=...)` |
+| Add runs to either format | `gamut.open(path, mode="a")`, `study.addRun(values, mesh=...)` |
 | Join study files of the same format | [`gamut.append(dst, src)`](../guide/09-combining-files.md#join-runs-from-parallel-jobs) |
 | See what it holds | `disp(study)`, `study.names(kind)`, `study.describe(name)` |
 | Read values, and why some are missing | `study.values(name, rows=..., nodes=...)`, `study.reasons(name)` |
@@ -69,9 +69,11 @@ is no file.
 `gamut.OpenStudy` and a `gamut/1` file a `gamut.Study`, which has the same calls and the
 [earlier ones](#the-earlier-calls).
 
-`gamut.open(path, mode="a")` opens a `gamut/1` file to add runs. `addRun` then takes a
+`gamut.open(path, mode="a")` opens either format to add runs. `addRun` then takes a
 run as it does in a new study, and a mesh that is the same in every run is there
-already. For `gamut/2`, `study.createRevision` writes the combined study to a new
+already. To [resume an interrupted `gamut/2` study](../concepts/formats.md#a-long-sweep),
+open it this way and check `study.rowIds` before adding runs.
+To join two `gamut/2` studies, `study.createRevision` writes the combined study to a new
 path. Its `notes=struct(...)` add to or replace notes in the study.
 `gamut.append(dst, src)` writes the new revision at `dst`, replacing the original.
 
@@ -112,10 +114,9 @@ refused. So is another frame, for the points and for the vectors on the mesh.
 
 ### close
 
-`study.close()` finishes the file. `gamut/1` has each run in its file after `addRun`, and
-keeps those runs if the study is cleared without `close`, as when an error ends the
-function that writes it. `gamut/2` holds the runs in memory until `close`. Without it there
-is no file, and clearing the study draws the warning `gamut:notWritten`. If `close` is
+`study.close()` finishes the file. Clearing a study without `close` tries to save the
+runs it has. A study written by column needs a successful `close`. Clearing it
+without closing it draws the warning `gamut:notWritten`. If `close` is
 refused because the path was taken meanwhile, `study.close(path)` writes a `gamut/2` study
 to another.
 

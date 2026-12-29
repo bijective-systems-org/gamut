@@ -5,10 +5,9 @@ A study of 2000 runs on a mesh of 12 million nodes holds 100 GB of one
 each field in parts, and read a part at a time. The same calls work for a
 small study, so a script can be tried on a few runs first.
 
-The other way to write a study, `add_run`, holds every run of a `gamut/2`
-study in memory until the study is closed. In `gamut/1` each run goes to the
-file at once, so a study with one mesh can also be larger than memory there
-([two formats](../concepts/formats.md#a-long-sweep)).
+When a solver produces one run at a time, `add_run` saves the values of each
+run on disk. With `gamut/2` they live beside the study until you close it.
+See [how to resume an interrupted sweep](../concepts/formats.md#a-long-sweep).
 
 The examples on this page write 40 runs of 20000 nodes. Run them in order in
 an empty directory.

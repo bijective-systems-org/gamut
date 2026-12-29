@@ -142,8 +142,9 @@ stands for the solver, returning `cp` at every node.
 Give a result that a run lacks as NaN. A run without fields and mesh, as in a table, may also leave the
 result out: it is then stored as NaN, with a message.
 
-Reopening a `gamut/1` file adds a ninth run in place, with the same `add_run`. The mesh is
-in the file already, so the run needs none where every run has the same:
+Open the study again to add a ninth run. The mesh is already in the file,
+so you can omit it when every run shares it. This works in both formats.
+If you assigned your own row IDs in `gamut/2`, give the new run its own ID too.
 
 /// tab | Python
 
@@ -342,8 +343,9 @@ alone, where every run has the same.
   chunk holds many whole runs; on a mesh of more than about 32000 nodes it
   holds part of one run, so a region of every run reads a small part of
   the file ([benchmarks](../benchmarks.md)).
-- The same program writes `gamut/2` with `format="gamut/2"`. The mesh can then have a name of its own, and there is no
-  append in place ([two formats](../concepts/formats.md)).
+- With `format="gamut/2"`, the mesh can have a name of its own.
+  Closing the study after adding runs replaces the file with a new revision.
+  See [how to resume a stopped writer](../concepts/formats.md#a-long-sweep).
 
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/02_one_mesh.py)
 (and [the plot](https://github.com/bijective-systems-org/gamut/blob/main/examples/plot_one_run.py)),

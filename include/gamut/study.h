@@ -402,7 +402,9 @@ GAMUT_API int gamut_writer_move(gamut_writer* w, const char* path, gamut_error* 
 GAMUT_API int gamut_writer_finish(gamut_writer* w, gamut_error* err);
 /* Ends a study that its caller gives up.  keep_runs nonzero finishes it with the runs that
  * it has, if any, and a notice says so; a study written by column is then dropped, as its columns
- * are not all there.  Otherwise nothing of it stays, and a study that was added to stays as it was. */
+ * are not all there. With err NULL, a failed save of unfinished gamut/2 runs issues a
+ * notice unless finish already reported it. With keep_runs zero nothing of the new runs
+ * stays, and a study that was added to stays as it was. */
 GAMUT_API int gamut_writer_stop(gamut_writer* w, int keep_runs, gamut_error* err);
 /* Frees w.  Of one that is neither finished nor stopped, the runs stay as a killed program
  * leaves them.  NULL is ignored. */

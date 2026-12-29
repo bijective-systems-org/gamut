@@ -3,7 +3,7 @@
 ## 3.1.0 (unreleased)
 
 One set of calls now writes and reads studies of both formats. `gamut/2` files
-are compressed, carry checksums and have no size limits, and a study can be
+are compressed, carry checksums and can hold a study
 larger than the computer's memory. Results that arrive later can be added to a
 study. `gamut/1` stays the default, and a finished file is as before.
 
@@ -15,6 +15,9 @@ can hardly want, they now say so; the list is under "What changed for existing p
 - `gamut append` joins `gamut/2` studies in one revision. Each job must
   use distinct row IDs. A repeated ID or a different marking stops the
   whole join. The library calls use the same rules.
+- `gamut.open(path, "a")` also adds runs to a `gamut/2` study. It picks up
+  completed runs after an interruption. Check `study.row_ids` before
+  continuing. Closing the study writes one revision for the new runs.
 - `gamut.open` opens a study of either format, and `print(study)` says what it
   holds, with the labels of its axes, its source and its notes.
 - `study.values(name)` reads any quantity, label or axis, for all rows or some, and

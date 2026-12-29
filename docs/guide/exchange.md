@@ -9,6 +9,9 @@ reading a study is in [several meshes](11-several-meshes.md), and
 The examples here write each revision to a new path and keep the original.
 To join study files and replace the first one with the new revision, use
 [`gamut append`](09-combining-files.md#join-runs-from-parallel-jobs).
+To give runs one at a time, [reopen the study](02-one-mesh.md#adding-runs).
+For parallel jobs, write one study per job with distinct row IDs and join
+the files after all the jobs finish.
 
 ## Add results that arrive later
 

@@ -229,17 +229,15 @@ for format = {'gamut/1', 'gamut/2'}
         ok(~isfile(bad), ['no file after: ' given{1}{1}]);
     end
 
-    % What a cleared study leaves: gamut/1 its runs, gamut/2 no file.
+    % Clearing the study saves the runs that were accepted.
     study = gamut.create(bad, 'format', format{1}, 'inputs', s('a', s('units', '1', 'role', 'design')));
     study.addRun(s('a', 1));
     said = warned(@() delete(study));
-    ok(isfile(bad) == one && contains(said, '1 run(s) added so far are lost') == ~one, ['a study that was not closed: ' said]);
-    if one
-        r = gamut.open(bad);
-        ok(r.values('a') == 1, 'its run is in the file');
-        r.close();
-        delete(bad);
-    end
+    ok(isfile(bad) && ~contains(said, 'are lost'), ['a study that was not closed: ' said]);
+    r = gamut.open(bad);
+    ok(r.values('a') == 1, 'its run is in the file');
+    r.close();
+    delete(bad);
     writelines("mine", bad);
     refused(ok, 'refused.gamut', @() gamut.create(bad, 'format', format{1}, 'inputs', s('a', s('units', '1', 'role', 'design'))).close());
     ok(readlines(bad, 'EmptyLineRule', 'skip') == "mine", 'a file that is there stays');
@@ -542,12 +540,27 @@ function opening(tmp, ok)
 % gamut.open says which file it does not read, and refuses what a format does not have.
 path = fullfile(tmp, 'single.gamut');
 refused(ok, 'threads', @() gamut.open(path, 'threads', 2));
-refused(ok, 'createRevision', @() gamut.open(path, 'mode', 'a'));
-for f = {@() gamut.open(path, 'mode', 'a'), @() gamut.append(fullfile(tmp, 'shared1.gamut'), path), @() gamut.extract(path, fullfile(tmp, 'x.gamut'), 1)}
+refused(ok, 'for reading', @() gamut.open(path, 'mode', 'a', 'check', 'all'));
+for f = {@() gamut.append(fullfile(tmp, 'shared1.gamut'), path), @() gamut.extract(path, fullfile(tmp, 'x.gamut'), 1)}
     try f{1}(); id = ''; catch err, id = err.identifier; end
     ok(strcmp(id, 'gamut:E1'), 'a call for gamut/1 has its rule for a file of gamut/2');
     refused(ok, 'createRevision', f{1});
 end
+% A scalar and a length-one axis both appear as 1-by-1 numbers to MATLAB.
+more = fullfile(tmp, 'resumed.gamut');
+study = gamut.create(more, format="gamut/2", axes=struct('sample', 1), ...
+    results=struct('y', struct('units', '1', 'axes', {{'sample'}})));
+big = int64(2^53) + int64(1);
+study.addRun(struct('y', 1), rowId=big);
+study.close();
+study = gamut.open(more, mode="a");
+ok(isequal(study.rowIds, big), 'the original row ID survives reopening');
+refused(ok, 'rowId', @() study.addRun(struct('y', 2)));
+ok(study.addRun(struct('y', 2), rowId=big + 1) == big + 1 && isequal(study.rowIds, [big; big + 1]), 'row IDs include pending runs');
+study.close();
+study = gamut.open(more);
+ok(isequal(study.values('y'), [1; 2]), 'a singleton axis survives reopening');
+study.close();
 refused(ok, 'gamut/1', @() gamut.open(fullfile(tmp, 'shared1.gamut'), 'check', 'all'));
 refused(ok, '"some"', @() gamut.open(path, 'check', 'some'));
 refused(ok, 'gamut.open(path) opens a file', @() gamut.OpenStudy(path));
@@ -956,7 +969,29 @@ refused(ok, 'ended.gamut', @() study.close());
 said = warned(@() delete(study));
 ok(isempty(said), 'a study whose close was refused does not say it again');
 ok(strcmp(id_of(@() copy.addRun(struct('y', 3))), 'MATLAB:class:InvalidHandle'), 'a copy is the same study');
+ok(readlines(path, 'EmptyLineRule', 'skip') == "mine", 'the file at the path is untouched');
 delete(path);
+study = gamut.open(path, mode="a");
+ok(isequal(study.rowIds, int64([0; 1])), 'recovered IDs after a refused close');
+study.close();
+study = gamut.open(path);
+ok(isequal(study.values('y'), [1; 2]), 'closing without adding runs saves the recovered values');
+study.close();
+% Clearing without an explicit close must also say where to find the runs.
+path = fullfile(tmp, 'cleared.gamut');
+study = gamut.create(path, format="gamut/2", results=struct('y', '1'));
+study.addRun(struct('y', 3));
+writelines("mine", path);
+said = warned(@() delete(study));
+ok(contains(said, 'cleared.gamut.unfinished') && readlines(path, 'EmptyLineRule', 'skip') == "mine", ...
+    'clearing reports a failed save without replacing the other file');
+delete(path);
+study = gamut.open(path, mode="a");
+study.close();
+study = gamut.open(path);
+ok(study.values('y') == 3, 'the run from the cleared study can be recovered');
+study.close();
+path = fullfile(tmp, 'ended-columns.gamut');
 study = gamut.create(path, format="gamut/2", nRows=2);
 seen = 0;
 refused(ok, 'is closed', @() study.addQuantity('y', '1', @(k) closes(study, k)));

@@ -568,9 +568,8 @@ Base.show(io::IO, s::Exchange.Study) = print(io, getfield(s, :handle) == C_NULL 
 A study being written, of either format, from `GamutFile.create`. Use the do-block
 form, or call `close`, which finishes the file.
 
-`gamut/1` has each run on the disk at once, and keeps those it has when an error ends
-the block. `gamut/2` holds the runs in memory until the study is closed, and an error
-in the block writes no file.
+If an error ends the block, Gamut tries to save the runs already accepted.
+For a study written by column, only a successful `close` saves the columns.
 """
 mutable struct NewStudy
     handle::Ptr{Cvoid}
@@ -579,31 +578,24 @@ mutable struct NewStudy
     columns::Bool
     rows::Int                    # of a study written by column
     building::Any                # the study of Exchange that columns are added to
-    runs::Int                    # added and not in a file yet
     refused::Bool                # its caller was told why there is no file
     declared::Dict{String,String}      # what each name was declared as
     turn::ReentrantLock
     function NewStudy(handle::Ptr{Cvoid}, path, format, building=nothing)
         s = new(handle, path, format, building !== nothing, building === nothing ? 0 : Exchange.row_count(building),
-                building, 0, false, Dict{String,String}(), ReentrantLock())
+                building, false, Dict{String,String}(), ReentrantLock())
         stop, free = sym(:gamut_writer_stop), sym(:gamut_writer_free)
         return finalizer(s) do x
             h = getfield(x, :handle)
             h == C_NULL && return
-            getfield(x, :building) === nothing && !getfield(x, :refused) && (getfield(x, :runs) > 0 || getfield(x, :columns)) &&
-                print_at_once("Warning: $(lost(x)) It was never closed: use the do-block form of create, or call close.\n")
+            getfield(x, :building) === nothing && !getfield(x, :refused) && getfield(x, :columns) &&
+                print_at_once("Warning: $(x.path) was not written, and the columns added so far are lost. " *
+                              "It was never closed: use the do-block form of create, or call close.\n")
             ccall(stop, Cint, (Ptr{Cvoid}, Cint, Ptr{Cvoid}), h, 1, C_NULL)
             ccall(free, Cvoid, (Ptr{Cvoid},), h)
             setfield!(x, :handle, C_NULL)
         end
     end
-end
-
-function lost(s)
-    n = getfield(s, :runs)
-    n == 0 && return "$(getfield(s, :path)) was not written, and the columns added so far are lost."
-    return "$(getfield(s, :path)) was not written, and the $n run$(n == 1 ? "" : "s") added so far $(n == 1 ? "is" : "are") " *
-           "lost. gamut/2 writes them when the study is closed; gamut/1 has each on the disk at once."
 end
 
 Base.isopen(s::NewStudy) = s.handle != C_NULL
@@ -687,16 +679,21 @@ function Base.close(s::NewStudy, path=nothing)
     return nothing
 end
 function release(s::NewStudy)
-    h, s.handle, s.runs = s.handle, C_NULL, 0
+    h, s.handle = s.handle, C_NULL
     h == C_NULL || ccall(sym(:gamut_writer_free), Cvoid, (Ptr{Cvoid},), h)
     return nothing
 end
-# Ends it without the rest: gamut/1 keeps the runs it has, gamut/2 writes no file.
+# Preserve the error that ended the block, even if saving the runs also fails.
 function give_up(s::NewStudy)
     @lock s.turn begin
         s.handle == C_NULL && return nothing
-        ccall(sym(:gamut_writer_stop), Cint, (Ptr{Cvoid}, Cint, Ptr{Cvoid}), s.handle, 1, C_NULL)
-        release(s)
+        try
+            @put s gamut_writer_stop (Cint,) 1
+        catch err
+            @warn "$(s.path) could not be finished" exception=err
+        finally
+            release(s)
+        end
     end
     return nothing
 end
@@ -705,14 +702,13 @@ function with_study(f, s::NewStudy)
     r = try
         f(s)
     catch
-        s.runs > 0 && @warn lost(s)
         give_up(s)
         rethrow()
     end
     try
         close(s)
     catch
-        s.format == "gamut/1" ? release(s) : give_up(s)     # a file that cannot be finished is removed
+        s.format == "gamut/1" ? release(s) : give_up(s)
         rethrow()
     end
     return r
@@ -820,6 +816,37 @@ const NEW_KINDS = (:axes => ("axis", axis_entries), :frames => ("frame", frame_e
 # What only the older form of create takes, and what only this one does.
 const OLDER_WORDS = (:parameters, :arrays, :scalars, :fields, :mesh, :per, :coordinates, :precision, :round_bits)
 const NEWER_WORDS = (:format, :inputs, :results, :meshes, :axes, :frames, :notes, :n_rows, :row_ids, ORIGIN...)
+
+function add_to_two(path)
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    @mes gamut_writer_add_to (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) C_NULL cs(path) out
+    s = NewStudy(out[], String(path), "gamut/2")
+    try
+        @put s gamut_writer_count_from (Cint,) 1
+        for (_, (kind, _)) in NEW_KINDS
+            names = core_strings(out -> @put s gamut_writer_names (Cstring, Ref{Ptr{Cvoid}}) kind out)
+            for name in names
+                s.declared[name] = kind
+            end
+        end
+    catch
+        release(s)
+        rethrow()
+    end
+    return s
+end
+
+function Base.getproperty(s::NewStudy, name::Symbol)
+    name === :row_ids || return getfield(s, name)
+    @lock turn_of(s) begin
+        n = Ref{Int64}(0)
+        @put s gamut_writer_row_ids (Ptr{Int64}, Int64, Ref{Int64}) C_NULL 0 n
+        ids = Vector{Int64}(undef, n[])
+        @put s gamut_writer_row_ids (Ptr{Int64}, Int64, Ref{Int64}) ids length(ids) n
+        return ids
+    end
+end
+Base.propertynames(::NewStudy) = (fieldnames(NewStudy)..., :row_ids)
 
 function new_study(path, format, kw)
     mixed = intersect(keys(kw), OLDER_WORDS)
@@ -934,7 +961,7 @@ In `gamut/2`, `row_id` numbers the run, 0, 1, 2 and so on unless given,
 and `shape_id` names the shape that several runs have, so that it is stored once: a
 number, or one by mesh name. A run that is refused leaves nothing behind.
 
-A `gamut/1` study that `GamutFile.open(path; mode="a")` opened takes `values` and `mesh` in the
+A study that `GamutFile.open(path; mode="a")` opened takes `values` and `mesh` in the
 same way.
 """
 function add_run!(s::NewStudy, values=nothing; mesh=nothing, meshes=nothing, reasons=nothing, row_id=nothing, shape_id=nothing)
@@ -950,9 +977,7 @@ function add_run!(s::NewStudy, values=nothing; mesh=nothing, meshes=nothing, rea
                                  "shape_id names $name, which is not among the meshes of the run"))
     end
     @lock s.turn begin
-        id = give_run(s, s.format, s.declared, named("values", values), named("reasons", reasons), given, ids, row_id)
-        s.format == "gamut/2" && (s.runs += 1)
-        return id
+        return give_run(s, s.format, s.declared, named("values", values), named("reasons", reasons), given, ids, row_id)
     end
 end
 

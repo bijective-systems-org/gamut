@@ -23,7 +23,7 @@ These read and write studies of both formats.
 | `study.add_run(values, mesh="failed")`, for `gamut/2` | `GamutFile.add_run!(study, values; mesh="failed")` |
 | `frames={"wind": {"parent": "body", "origin": "same", "axes": {"x": "drag_direction"}}}`, for `gamut/2` | `frames=(wind=(parent="body", origin="same", axes=(x="drag_direction",)),)` |
 | `"origin": ([6.0, 0.0, 0.5], "m")`, `"reference_values": {"area": "sref"}` | `origin=([6.0, 0.0, 0.5], "m")`, `reference_values=(area="sref",)` |
-| `with gamut.open(path, "a") as study:`, for `gamut/1` | `GamutFile.open(path; mode="a") do study`, then the same `add_run!` |
+| `with gamut.open(path, "a") as study:` | `GamutFile.open(path; mode="a") do study`, then the same `add_run!` |
 | `study.add_mesh`, `add_quantity`, `add_label`, for a study written by column | `GamutFile.add_mesh!`, `add_quantity!`, `add_label!` |
 | `study.add_frame("wind", parent="body", ...)`, for a study written by column | `GamutFile.add_frame!(study, "wind"; parent="body", ...)` |
 | `gamut.Mesh(points, cells, point_data=...)` | `GamutFile.Mesh(points, cells; point_data=...)` |
@@ -90,11 +90,12 @@ alone. A mesh from a study has the `units` of its points, and a study whose mesh
 is declared in other units or in another [frame](../guide/13-frames.md) refuses it. `copy(mesh)` gives one to change. There is
 no conversion to PyVista.
 
-A `do` block finishes the file when it ends. If the block throws, a `gamut/1`
-file keeps the runs it has, and no `gamut/2` file is written. Without a block,
-call `close`. A `gamut/2` study with runs that is never closed is not written,
-and a warning says so. A refusal throws a `GamutError`, with the rule when one
-applies. A refused `add_run!` leaves the study as it was.
+A `do` block finishes the file when it ends. Without a block, call `close`.
+If the block throws, Gamut tries to save the runs it has. A study written by
+column needs a successful `close`. To [resume an interrupted `gamut/2` study](../concepts/formats.md#a-long-sweep),
+open it with `mode="a"` and check `study.row_ids` before adding runs.
+A refusal throws a `GamutError`, with the rule when one applies.
+A refused `add_run!` leaves the study as it was.
 
 Tasks can share a study, and take turns. Closing it waits for the call that is
 running, and later calls are refused.

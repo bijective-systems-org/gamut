@@ -1086,10 +1086,10 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
                           meshes={"wing": {"units": "m", "varies": "points"}}) as study:
             study.add_run({"angle": 2.0, "cl": 0.23}, mesh=grid)
 
-    `format` is "gamut/1", the default, or "gamut/2". gamut/1 has each run on the disk at
-    once, and keeps those it has when an error ends the block or the program is killed. gamut/2 holds the runs in
-    memory and writes its file when the study is closed, so an error in the block, or a
-    program that ends before, leaves no file.
+    `format` is "gamut/1", the default, or "gamut/2". If an error ends the block, Gamut tries
+    to save the runs already accepted. In gamut/2, runs are saved beside the study until
+    close. After an interruption, use `gamut.open(path, "a")` and check `study.row_ids`
+    before continuing. A study written by column needs a successful close.
 
     Each declaration is a mapping, or a unit alone where nothing else is said. A word that it
     does not know is refused.

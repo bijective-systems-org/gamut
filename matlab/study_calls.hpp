@@ -439,14 +439,12 @@ inline mxArray* value_out(const Tree& t, const std::string& key, bool keep_class
 // not given.
 struct Declared {
   Tree tree;
-  std::size_t rank = 0;   // the extents of its values in one row
 
   Declared(const std::string& name, const mxArray* entries, bool frame = false) : frame_(frame) {
     call([&](gamut_error* e) { return gamut_tree_new(&tree.t, e); });
     if (entries == nullptr || !mxIsStruct(entries) || mxGetNumberOfElements(entries) != 1) {
       usage(name + ": a declaration is one struct");
     }
-    bool field = false;
     for (int i = 0; i < mxGetNumberOfFields(entries); ++i) {
       const mxArray* v = mxGetFieldByNumber(entries, 0, i);
       const std::string key = word_in(mxGetFieldNameByNumber(entries, i), name);
@@ -455,11 +453,7 @@ struct Declared {
         continue;
       }
       set(name, key, v);
-      field = field || ((key == "mesh" || key == "at") && is_text(v) && texts(v, name) != std::vector<std::string>{""});
-      if (key == "axes" && !frame) rank += list_of_texts(v, name + ": axes").size();   // a frame has directions there
-      if (key == "vector" || key == "length") ++rank;
     }
-    rank += field;
   }
 
  private:
@@ -671,7 +665,7 @@ class Calls {
     Study study(made);
     call([&](gamut_error* e) { return gamut_writer_count_from(made, 1, e); });
     const std::uint64_t id = give(out);
-    writers_.emplace(id, Writer{std::move(study), {}, 0, owner});
+    writers_.emplace(id, Writer{std::move(study), 0, owner});
     mexLock();
     return id;
   }
@@ -694,13 +688,14 @@ class Calls {
   using Study = std::unique_ptr<gamut_writer, End>;
   struct Writer {
     Study study;
-    struct Name {
-      std::size_t rank = 0;      // the extents of its values in one run
-      bool mesh_label = false;   // whose numbers are whole, though MATLAB writes them as doubles
-    };
-    std::map<std::string, Name> names;          // each that is declared
     std::size_t rank = 0;                       // of the quantity that was begun
     std::uint64_t owner = 0;
+
+    int dimensions(const std::string& name, int* mesh_label = nullptr) const {
+      int n = 0;
+      call([&](gamut_error* e) { return gamut_writer_value_layout(study.get(), name.c_str(), &n, mesh_label, e); });
+      return n;
+    }
   };
   std::uint64_t& last_;
   Find find_;
@@ -951,7 +946,7 @@ class Calls {
       hold(plhs[0], [&](gamut_writer** w, gamut_error* e) { return gamut_writer_new(path.c_str(), format.c_str(), w, e); });
       return true;
     }
-    if (cmd == "writer_stop") {   // gamut/1 keeps the runs it has, gamut/2 writes no file
+    if (cmd == "writer_stop") {
       const std::uint64_t id = number(arg(1));
       drop([&](std::uint64_t x, const Writer&) { return x == id; });
       return true;
@@ -962,25 +957,26 @@ class Calls {
       }
       return true;
     }
-    if (cmd == "writer_add_to") {   // the gateway's own file, its path, the names it declares, their extents, and which are mesh labels
-      const std::string path = text(arg(2), "the path");
-      const std::vector<std::string> names = texts(arg(3), "the names");
-      const std::vector<int64_t> ranks = whole_numbers(arg(4), "the extents");
-      const mxArray* labels = arg(5);
-      if (names.size() != ranks.size() || labels == nullptr || !mxIsLogical(labels) || mxGetNumberOfElements(labels) != names.size()) {
-        usage("one number of extents, and one true or false, for each name");
-      }
-      gamut_file* f = file_(arg(1));
+    if (cmd == "writer_add_to" || cmd == "writer_resume") {
+      // An empty handle means a closed file. Only the path form may open a new one.
+      const bool resume = cmd == "writer_resume";
+      const std::string path = text(arg(resume ? 1 : 2), "the path");
+      gamut_file* f = resume ? nullptr : file_(arg(1));
       plhs[0] = new_handle();
-      Writer& w = writers_.at(hold(plhs[0], [&](gamut_writer** to, gamut_error* e) {
+      hold(plhs[0], [&](gamut_writer** to, gamut_error* e) {
         return gamut_writer_add_to(f, path.c_str(), to, e);
-      }, number(arg(1))));
-      for (std::size_t i = 0; i < names.size(); ++i) w.names[names[i]] = {static_cast<std::size_t>(ranks[i]), mxGetLogicals(labels)[i]};
+      }, resume ? 0 : number(arg(1)));
       return true;
     }
     Writer& w = writer(arg(1));
     gamut_writer* h = w.study.get();
-    if (cmd == "writer_set") {   // key, text
+    if (cmd == "writer_row_ids") {
+      int64_t n = 0;
+      call([&](gamut_error* e) { return gamut_writer_row_ids(h, nullptr, 0, &n, e); });
+      std::vector<int64_t> ids(static_cast<std::size_t>(n));
+      call([&](gamut_error* e) { return gamut_writer_row_ids(h, ids.data(), n, nullptr, e); });
+      plhs[0] = column_out(ids);
+    } else if (cmd == "writer_set") {   // key, text
       const std::string given = text(arg(2), "the key"), key = word_in(given, given), value = text(arg(3), given);
       call([&](gamut_error* e) { return gamut_writer_set(h, key.c_str(), value.c_str(), e); });
     } else if (cmd == "writer_note") {   // key, value
@@ -989,7 +985,6 @@ class Calls {
       const std::string kind = text(arg(2), "the kind"), name = text(arg(3), "a name");
       const Declared d(name, arg(4), kind == "frame");
       call([&](gamut_error* e) { return gamut_writer_declare(h, kind.c_str(), name.c_str(), d.tree.t, e); });
-      w.names[name] = {d.rank, kind == "mesh_label"};
     } else if (cmd == "writer_rows") {   // how many, IDs or []
       const std::vector<int64_t> ids = is_none(arg(3)) ? std::vector<int64_t>() : whole_numbers(arg(3), "rowIds");
       const int64_t n = whole_number(arg(2), "nRows");
@@ -1021,7 +1016,7 @@ class Calls {
                         : mxIsSingle(arg(4))                  ? GAMUT_FLOAT32
                                                               : GAMUT_INT64;
       call([&](gamut_error* e) { return gamut_writer_begin_quantity(h, name.c_str(), d.tree.t, dtype, e); });
-      w.rank = d.rank;
+      w.rank = static_cast<std::size_t>(w.dimensions(name));
     } else if (cmd == "writer_reason") {   // name, one word for all that are NaN
       reason(h, text(arg(2), "the name"), arg(3));
     } else if (cmd == "writer_part") {   // name, values, reason codes or [], whether it is all rows
@@ -1122,7 +1117,7 @@ class Calls {
       const std::string& name = names[i];
       const mxArray* v = mxGetCell(arg(3), i);
       if (v == nullptr) usage(name + " has no value");
-      const auto known = w.names.find(name);
+      const int rank = w.dimensions(name);
       const auto give = [&](const Numbers& n) {
         call([&](gamut_error* e) {
           return gamut_writer_value(h, name.c_str(), n.dtype, static_cast<int>(n.shape.size()), address(n.shape),
@@ -1139,10 +1134,10 @@ class Calls {
         // One NaN is a run without the result, also where that has a mesh or axes.
         const bool absent = (mxIsDouble(v) || mxIsSingle(v)) && mxGetNumberOfElements(v) == 1 && std::isnan(mxGetScalar(v)) &&
                             !each_told(name);
-        give(numbers(v, name, absent || known == w.names.end() ? 0 : known->second.rank));
+        give(numbers(v, name, absent || rank < 0 ? 0 : static_cast<std::size_t>(rank)));
       } catch (const Refusal&) {
         // The core refuses a name that is not declared, whatever its value, and knows those that a frame declared.
-        if (known == w.names.end()) give(unknown(shape_in(v, 0)));
+        if (rank < 0) give(unknown(shape_in(v, 0)));
         throw;
       }
     }
@@ -1154,8 +1149,8 @@ class Calls {
         continue;
       }
       if (why == nullptr) usage(name + " has no reasons");
-      const auto known = w.names.find(name);
-      const std::vector<int64_t> shape = shape_in(why, known == w.names.end() ? 0 : known->second.rank);
+      const auto rank = static_cast<std::size_t>(std::max(0, w.dimensions(name)));
+      const std::vector<int64_t> shape = shape_in(why, rank);
       const std::vector<uint8_t> codes = codes_in(why, name, shape);
       call([&](gamut_error* e) {
         return gamut_writer_reasons(h, name.c_str(), static_cast<int>(shape.size()), address(shape), address(codes), e);
@@ -1238,8 +1233,9 @@ class Calls {
                                        "the mesh with rmfield and put it on again");
         }
       }
-      const auto known = w.names.find(name);
-      if (known != w.names.end() && is_text(v)) {
+      int label = 0;
+      const int rank = w.dimensions(name, &label);
+      if (rank >= 0 && is_text(v)) {
         const std::vector<std::string> all = list_of_texts(v, name);
         const std::vector<const char*> p = gamut::detail::pointers(all);
         call([&](gamut_error* e) {
@@ -1249,9 +1245,9 @@ class Calls {
         continue;
       }
       // One that is not declared is only named, for the core to say that it is left out.
-      const Numbers n = known == w.names.end()     ? unknown({1})
-                        : known->second.mesh_label ? whole(whole_numbers(v, name))
-                                                   : numbers(v, name, std::max<std::size_t>(known->second.rank, 1));
+      const Numbers n = rank < 0 ? unknown({1})
+                        : label  ? whole(whole_numbers(v, name))
+                                 : numbers(v, name, static_cast<std::size_t>(std::max(rank, 1)));
       call([&](gamut_error* e) {
         return gamut_writer_mesh_data(w.study.get(), mesh.c_str(), where, name.c_str(), nullptr, n.dtype,
                                       static_cast<int>(n.shape.size()), address(n.shape), address(n.bytes), e);

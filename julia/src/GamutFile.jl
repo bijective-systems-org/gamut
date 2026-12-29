@@ -649,9 +649,8 @@ Creates a study to write, a `GamutFile.NewStudy`. Give its runs one at a time wi
         GamutFile.add_run!(study, (alpha=2.0, cl=0.22, cd=0.01))
     end
 
-`format` is "gamut/1" or "gamut/2". `gamut/1` has each run on the disk at once, and keeps
-those it has when an error ends the block. `gamut/2` holds the runs in memory and writes
-its file when the study is closed, so an error in the block leaves no file.
+`format` is "gamut/1" or "gamut/2". If an error ends the block, Gamut tries to save the
+runs already accepted. For a study written by column, only a successful `close` saves the columns.
 
 Declarations are named tuples or Dicts from a name to its words, as `(units="Pa", at="node")`,
 or for a result, a mesh or a label to its units or role alone. A named tuple keeps the order of its names; those of a Dict are
@@ -787,14 +786,18 @@ For `gamut/1`, `threads` decompresses field reads in that many threads. For `gam
 it is returned, and `memory` bounds the bytes that values may take together, half of the
 computer's memory unless given. An option that the file's format does not have is refused.
 
-`mode="a"` adds runs in place to a `gamut/1` file, with `add_run!`.
+`mode="a"` adds runs to either format with `add_run!`. For `gamut/2` it also
+resumes an interrupted writer. Check `study.row_ids` before continuing.
 """
 function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1, check=nothing, memory=nothing)
     mode in ("r", "a") || throw(GamutError("", "mode is \"r\" or \"a\", not $(repr(mode))"))
     out = Ref{Ptr{Cvoid}}(C_NULL)
-    if is_exchange(path)
-        mode == "a" && throw(GamutError("E1", "$path is a gamut/2 file. To join studies, use GamutFile.append! " *
-                                              "to replace the first or GamutFile.Exchange.create_revision to write a new file"))
+    if (mode == "a" && !isfile(path)) || is_exchange(path)
+        if mode == "a"
+            threads == 1 && check === nothing && memory === nothing ||
+                throw(GamutError("", "threads, check and memory are for reading; leave them out with mode \"a\""))
+            return add_to_two(path)
+        end
         Exchange.identify(path) == Exchange.CONTRACT &&
             throw(GamutError("E1", "$path is a model of gamut/2, not a study; open it with GamutFile.Exchange.open_contract"))
         threads == 1 || throw(GamutError("", "$path is a gamut/2 file, which is read in one thread; leave threads out"))

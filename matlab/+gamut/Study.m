@@ -560,8 +560,7 @@ classdef Study < gamut.internal.Opened
             on = struct('name', {}, 'mesh', {}, 'shapeId', {});
             if ~isempty(mesh), on = struct('name', '', 'mesh', gamut.internal.asMesh(mesh, ''), 'shapeId', []); end
             if isempty(s.More)
-                s.More = gamut_mex('writer_add_to', s.Handle, s.Path, s.Declared.names, s.Declared.extents, ...
-                    strcmp(s.Declared.kinds, 'mesh_labels'));
+                s.More = gamut_mex('writer_add_to', s.Handle, s.Path);
             end
             [id, remark] = gamut_mex('writer_run', s.More, names, values, on, []);
             gamut.internal.remark(s.Path, remark);

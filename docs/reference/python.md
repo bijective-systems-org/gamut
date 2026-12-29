@@ -15,6 +15,8 @@ The calls in short:
 | Write a study, run by run | `with gamut.create(path, inputs=..., results=..., meshes=...) as study:`, `study.add_run(values, mesh=...)` |
 | Write it a column at a time (`gamut/2`) | `gamut.create(path, format="gamut/2", n_rows=n)`, `study.add_mesh`, `add_quantity`, `add_label` |
 | Open a study of either format | `gamut.open(path)` |
+| Add runs to either format | `with gamut.open(path, "a") as study:`, then `study.add_run(...)` |
+| [Resume an interrupted `gamut/2` study](../concepts/formats.md#a-long-sweep) | Open it with `"a"` and check `study.row_ids` before adding runs |
 | See what it holds | `print(study)`, `study.names(kind)`, `study.describe(name)` |
 | Read values, and why some are missing | `study.values(name, rows=..., nodes=...)`, `study.reasons(name)` |
 | Read the mesh of a run | `study.mesh(row=...)` |

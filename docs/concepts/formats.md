@@ -20,8 +20,8 @@ Start with `gamut/1`. Choose `gamut/2` for any of these:
 
 Irregular data that is at hand in arrays or tables can be written to `gamut/2`
 [by column](../guide/12-missing-values.md#what-only-some-runs-have) instead of run by run.
-Stay with `gamut/1` to add runs to a file in place, and for a long sweep that should
-keep its runs when the program stops.
+Both formats let you add runs later. For a long sweep, see
+[what a stopped program leaves behind](#a-long-sweep).
 
 | | `gamut/1` | `gamut/2` |
 |---|---|---|
@@ -33,7 +33,7 @@ keep its runs when the program stops.
 | Long names and descriptions | no | yes |
 | Named axes for forces, coefficients and meshes, and reference values | no | [frames](../guide/13-frames.md) |
 | One shape shared by several runs | [per member of a group](../guide/03-geometry-families.md) | per member of a group, or for any runs with `shape_id` |
-| Runs given while the study is written | each is in the file at once | held in memory until the study is closed ([what that means](#a-long-sweep)) |
+| Runs of a new study | each is in the file at once | kept beside the file until you close the study |
 | Studies larger than memory | written run by run | written [a column at a time](../guide/large-studies.md) |
 | More runs later | added [in place](../guide/02-one-mesh.md#adding-runs), or from [another file](../guide/09-combining-files.md) | a new revision [at another path](../guide/exchange.md#add-runs) or [in place of the original](../guide/09-combining-files.md#join-runs-from-parallel-jobs) |
 | Results that arrive later | no | [added by run and node](../guide/exchange.md#add-results-that-arrive-later) in a new file |
@@ -59,29 +59,32 @@ moves a whole `gamut/1` file and reports what it cannot move.
   opened. A power failure can cost more, since the system writes to the drive when it
   suits it. If the disk is full, the run is refused and the file keeps the others. Memory
   use does not grow with the number of runs.
-- **`gamut/2`** keeps every run in memory and writes the file when the study
-  is closed. An error inside the block leaves no file. Every run given so
-  far is lost, and a warning says how many. If another program has put a file at
-  the path meanwhile, `study.close()` is refused, and `study.close(path=...)`
-  writes the study to another one.
+- **`gamut/2`** saves each accepted run beside the study, in a file such
+  as `sweep.gamut.unfinished`. Closing the study writes the complete file.
+  If an error ends the block, Gamut tries to finish it with the accepted runs.
+  If the program is killed, keep the two files together. The first time you
+  write a study, only the unfinished file may exist.
 
-For a sweep that runs for hours, use `gamut/1`, or save
-every solver result first and write the `gamut/2` study from them at the
-end. [Adding runs](../guide/02-one-mesh.md#adding-runs) to a finished `gamut/1` file works on a copy that
-takes the file's place when it is closed. A program that is killed while it adds leaves the
-file as it was, **without the runs of that session**. To go on with a sweep on the next
-night, open the file for each batch of runs and close it after each:
+To resume a `gamut/2` sweep, open the **original path** to add runs. Check
+which IDs are already there before submitting any more. Closing this block
+without adding a run finishes the interrupted write.
 
 ```python
-for batch in batches:                          # a few hours of runs each
-    with gamut.open("sweep.gamut", "a") as study:
-        for run in batch:
-            study.add_run(solve(run), mesh=wing)
+with gamut.open("sweep.gamut", "a") as study:
+    print(study.row_ids)
 ```
+
+When [adding runs](../guide/02-one-mesh.md#adding-runs) to an existing
+study, Gamut replaces the file only when the new one is ready. A killed
+`gamut/1` writer leaves the original **without the runs of that session**.
+For `gamut/2`, a session that adds runs makes one new revision. Leave room
+for the old study, the unfinished runs and the new file. If the disk fills
+at close, free space and try closing again.
 
 A `gamut/2` study whose rows are known in advance can be written a column at a
 time. The values then go to the disk as they are given, and only the part in
 hand is in memory ([studies larger than memory](../guide/large-studies.md)).
+A study written by column needs a successful close. It cannot resume partway through a column.
 
 ## Small differences in the calls
 

@@ -4,21 +4,20 @@ classdef NewStudy < gamut.internal.Columns
     %   the rows, give the columns with addMesh, addQuantity, addLabel and addFrame. Then
     %   close it, which finishes the file.
     %
-    %   gamut/1 has each run in its file at once, and keeps those it has when the
-    %   study is cleared without close, as when an error ends the function that
-    %   writes it. gamut/2 holds the runs in memory until close, and writes no
-    %   file without it: clearing the study then draws the warning
-    %   gamut:notWritten.
+    %   Clearing the study without close tries to save the runs already accepted.
+    %   A study written by column needs close to save the columns.
 
     properties (SetAccess = private)
         Path
         format   % 'gamut/1' or 'gamut/2'
     end
+    properties (Dependent, SetAccess = private)
+        rowIds    % the producer's numbers, including runs already in the file
+    end
     properties (Access = private, Transient)
         Handle = []
         ByColumn = false
         Rows = []     % how many, of a study written by column
-        Runs = 0
         Refused = false   % by close, whose caller was told why there is no file
     end
 
@@ -34,6 +33,10 @@ classdef NewStudy < gamut.internal.Columns
             s.format = char(format);
             s.ByColumn = ~isempty(rows);
             s.Rows = rows;
+        end
+
+        function ids = get.rowIds(s)
+            ids = gamut_mex('writer_row_ids', s.open());
         end
 
         function id = addRun(s, values, varargin)
@@ -113,7 +116,6 @@ classdef NewStudy < gamut.internal.Columns
                 on(k).mesh = gamut.internal.asMesh(meshes{k}, called{k});
             end
             [id, remark] = gamut_mex('writer_run', s.open(), names, values, on, given('rowId'), missing, why);
-            s.Runs = s.Runs + 1;
             gamut.internal.remark(s.Path, remark);
         end
 
@@ -150,9 +152,6 @@ classdef NewStudy < gamut.internal.Columns
             if strcmp(s.format, 'gamut/1') || s.Refused, return; end
             if s.ByColumn
                 warning('gamut:notWritten', '%s was not written: its study was never closed', s.Path);
-            elseif s.Runs > 0
-                warning('gamut:notWritten', ['%s was not written: its study was never closed, and the %d run(s) added ' ...
-                    'so far are lost. gamut/2 writes them at close; gamut/1 has each on the disk at once'], s.Path, s.Runs);
             end
         end
 
@@ -163,7 +162,7 @@ classdef NewStudy < gamut.internal.Columns
             elseif s.ByColumn
                 state = sprintf('written by column, %d rows', s.Rows);
             else
-                state = sprintf('%d runs so far', s.Runs);
+                state = sprintf('%d runs so far', numel(s.rowIds));
             end
             fprintf('gamut.NewStudy %s (%s), %s\n', s.Path, s.format, state);
         end

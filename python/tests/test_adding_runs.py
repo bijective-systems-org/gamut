@@ -51,8 +51,10 @@ def test_adding_runs(tmp_path, capfd):
     first = gamut.open(path).describe()
     with gamut.open(path, "a") as s:
         assert isinstance(s, gamut.NewStudy) and s.row_ids.tolist() == [0, 1]
+        assert "2 runs so far" in repr(s)
         assert s.add_run({"a": 2, "cl": "failed", "p": np.full(5, 2.0)}) == 2      # the mesh is not needed again
         assert s.row_ids.tolist() == [0, 1, 2]
+        assert "3 runs so far" in repr(s)
         s.notes["added"] = "after the review"
         with gamut.open(path) as before:                                          # readers have the version before
             assert before.n_rows == 2
@@ -229,7 +231,8 @@ def test_two_programs_at_once(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows keeps the open study from being replaced")
-def test_a_study_that_changes_while_runs_are_added(tmp_path):
+@pytest.mark.parametrize("explicit", [True, False])
+def test_a_study_that_changes_while_runs_are_added(tmp_path, explicit, capfd):
     def study(name, cl):
         with gamut.create(tmp_path / name, format="gamut/2", results={"cl": "1"}) as s:
             s.add_run({"cl": cl})
@@ -245,9 +248,14 @@ def test_a_study_that_changes_while_runs_are_added(tmp_path):
     s = gamut.open(path, "a")
     s.add_run({"cl": 3.0})
     os.replace(study("other", 8.0), path)
-    with pytest.raises(gamut.GamutError, match="another program replaced or changed .* the added runs is"):
-        s.close()
+    capfd.readouterr()
+    if explicit:
+        with pytest.raises(gamut.GamutError, match="another program replaced or changed .* the added runs is"):
+            s.close()
+    del s
     kept = [f for f in tmp_path.iterdir() if ".appended-" in f.name]
+    assert len(kept) == 1
+    assert (kept[0].name in capfd.readouterr().err) == (not explicit)
     assert gamut.open(path).values("cl").tolist() == [8] and gamut.open(kept[0]).values("cl").tolist() == [1, 2, 3]
 
 
@@ -425,6 +433,33 @@ s.close()
 """, path)
     assert code == 0 and "is as it was, and the runs that were added are kept in" in out and str(len(before)) in out, out + err
     assert gamut.open(path).n_rows == 4 and files(tmp_path) == ["s"]
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+def test_a_failed_save_is_reported_once_even_on_cleanup(tmp_path, explicit):
+    path = tmp_path / "s"
+    code, out, err = run(f"""
+s = gamut.create(sys.argv[1], format="gamut/2", results={{"cl": "1"}})
+s.add_run({{"cl": 0.1}}, row_id=7)
+with open(sys.argv[1], "w") as f:
+    f.write("mine")
+if {explicit!r}:
+    try:
+        s.close()
+    except gamut.GamutError as e:
+        print(e)
+del s
+""", path)
+    assert code == 0 and path.read_text() == "mine"
+    if explicit:
+        assert "close the study with another path" in out and not err
+    else:
+        assert "s.unfinished" in err and "open" in err
+    path.unlink()
+    with gamut.open(path, "a") as s:
+        assert s.row_ids.tolist() == [7]
+    with gamut.open(path) as s:
+        assert s.values("cl").tolist() == [0.1]
 
 
 def test_an_error_keeps_the_runs_before_it(tmp_path, capfd):

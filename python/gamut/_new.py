@@ -495,14 +495,12 @@ class Columns:
 
 
 class Runs:
-    """What adds a run at a time: a study of `gamut.create`, and a gamut/1 one open to add
-    runs."""
+    """A study created or reopened to add one run at a time."""
 
     path: str
     format: str
     _turn: Any
     _columns = False
-    _runs = 0
     _declared: dict[str, str]                     # what each name was declared as
 
     def _call(self, name: str, *args: Any) -> str:
@@ -587,10 +585,8 @@ class Runs:
                 self._drop()
                 raise
             # An interrupt, or a warning that is raised as an error, once the core had added it.
-            self._runs += 1
             e.add_note(f"the run was already added to {self.path}, as row {got.value}; do not add it again")
             raise
-        self._runs += 1
         return got.value
 
     def _value(self, name: str, value: Any) -> None:
@@ -647,7 +643,6 @@ class NewStudy(Runs, Columns):
         self.path = os.fspath(path)
         self.format = format or "gamut/2"
         self._turn = threading.RLock()
-        self._runs = 0                            # added by this object
         self._columns = False
         self._varying: set[str] = set()           # meshes added with one for each row
         self._declared: dict[str, str] = {}       # what each name was declared as
@@ -679,13 +674,17 @@ class NewStudy(Runs, Columns):
             h.value = None                        # also where a call that a signal handler interrupted holds it
             _lib._lib.gamut_writer_free(freed)
 
+    def _count(self) -> int:
+        n = ctypes.c_int64()
+        self._call("gamut_writer_row_ids", None, 0, ctypes.byref(n))
+        return n.value
+
     @property
+    @_alone
     def row_ids(self) -> np.ndarray:
         """The IDs of the runs that the study has so far, as a study opened to add runs
         has some from the start."""
-        n = ctypes.c_int64()
-        self._call("gamut_writer_row_ids", None, 0, ctypes.byref(n))
-        ids = np.empty(n.value, np.int64)
+        ids = np.empty(self._count(), np.int64)
         self._call("gamut_writer_row_ids", _pointer(ids), ids.size, None)
         return ids
 
@@ -736,9 +735,10 @@ class NewStudy(Runs, Columns):
         if getattr(self, "_h", None) is None:
             return
         try:
-            self._give_up()
-        except GamutError:                        # one that failed, which its caller was told
-            return
+            # The core reports a failed save when there is no caller to receive the error.
+            _lib._lib.gamut_writer_stop(self._h, 1, None)
+        finally:
+            self._free()
         if self._columns:
             warnings.warn(f"{self.path} was not written: its study was never closed. Use it in a with block, or call "
                           "close()", stacklevel=2)
@@ -755,8 +755,9 @@ class NewStudy(Runs, Columns):
     def __reduce__(self) -> Any:
         raise TypeError("a study being written cannot be pickled")
 
+    @_alone
     def __repr__(self) -> str:
-        state = "closed" if self._h is None else "written by column" if self._columns else f"{self._runs} runs so far"
+        state = "closed" if self._h is None else "written by column" if self._columns else f"{self._count()} runs so far"
         return f"<gamut.NewStudy {self.path!r} ({self.format}), {state}>"
 
     def _need_columns(self) -> None:

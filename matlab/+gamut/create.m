@@ -10,8 +10,8 @@ function s = create(path, varargin)
 %
 %   format is "gamut/2" or, unless given, "gamut/1", which has one mesh, called
 %   "mesh". The study is a gamut.NewStudy: give it the runs with addRun and close
-%   it. gamut/1 has each run on the disk at once; gamut/2 holds them in memory and
-%   writes its file at close.
+%   it. gamut/2 saves each run beside the study until close. After an interruption,
+%   use gamut.open(path, mode="a") and check study.rowIds before continuing.
 %
 %   Each declaration is a struct with a field for each name:
 %

@@ -598,6 +598,7 @@ struct gamut_writer {
   std::vector<Run> runs;              // gamut/2: all of them; gamut/1 has them in its file
   std::unique_ptr<RunLog> log;        // gamut/2: where they are kept until the study is finished
   bool taken = false;                 // `log` has runs of another program that are not in `runs` yet
+  bool reported = false;              // an explicit close already reported the failed save
   std::unique_ptr<Extended> base;     // gamut/2: the study that they are added to
   std::int64_t added = 0;
   std::set<std::int64_t> ids;
@@ -3505,6 +3506,7 @@ void settle(gamut_writer& w, Run r, const Places& places) {
   }
   if (r.id) w.ids.insert(*r.id);
   ++w.added;
+  w.reported = false;
   if (!w.gamut1) w.runs.push_back(std::move(r));
 }
 
@@ -5162,13 +5164,17 @@ int gamut_writer_move(gamut_writer* w, const char* path, gamut_error* err) {
     require(!next.empty(), "the path is empty");
     w->path = next;
     w->target = absolute(next);
+    w->reported = false;
   });
 }
 
 int gamut_writer_finish(gamut_writer* w, gamut_error* err) {
   const DeliverNotices notices;
   std::string remark;
-  const int status = guarded(err, [&] { finish(of(w), remark); });
+  const int status = guarded(err, [&] {
+    of(w).reported = err != nullptr;
+    finish(*w, remark);
+  });
   if (status == 0) say(err, remark);
   return status;
 }
@@ -5181,7 +5187,18 @@ int gamut_writer_stop(gamut_writer* w, int keep_runs, gamut_error* err) {
       std::string remark;
       const auto n = w->added - w->before();
       w->run.reset();
-      finish(*w, remark);
+      try {
+        finish(*w, remark);
+      } catch (const std::exception& e) {
+        // A finalizer has no caller to receive an error. It cannot retry close.
+        if (err == nullptr && !w->reported) {
+          // After a competing replacement the error names the completed copy instead.
+          if (!w->log) tell(w->path, e.what());
+          else tell(w->path, "could not finish \"" + w->path + "\". Keep \"" + w->log->shown() +
+                             "\" and open the original path to add runs after resolving the error. " + e.what());
+        }
+        throw;
+      }
       if (!remark.empty()) tell(w->path, remark);
       tell(w->path, "\"" + w->path + "\" is saved with the " + std::to_string(n) + (n == 1 ? " run that was" : " runs that were") + " added before its program gave it up");
       return;

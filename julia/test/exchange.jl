@@ -41,8 +41,12 @@ mktempdir() do tmp
         end
         @test X.identify(study) == X.STUDY
         @test GamutFile.open(s -> values(s, "x"), study) == [1.0]       # a study of either format
-        @test refusal(() -> GamutFile.open(study; mode="a")) isa GamutError
-        @test X.open_study(X.rows, study) == Int64[1]
+        GamutFile.open(study; mode="a") do s
+            @test s.row_ids == Int64[1]
+            @test occursin("row_id", refusal(() -> GamutFile.add_run!(s, (x=2.0,))).message)
+            @test GamutFile.add_run!(s, (x=2.0,); row_id=2) == 2
+        end
+        @test X.open_study(X.rows, study) == Int64[1, 2]
     end
 
     @testset "a study keeps its shapes, element types and IDs" begin

@@ -115,7 +115,7 @@ mktempdir() do folder
                 G.add_run!(study, (a=1.0,))
                 error("stop")
             end
-            @test isfile(p) == one
+            @test G.open(s -> values(s, "a"), p) == [1.0]
             rm(p; force=true)
         end
     end
@@ -585,7 +585,7 @@ mktempdir() do folder
                               "later" => "the file needs Gamut 9.9 or later", "nothing here" => "there is no file")
             @test refused(() -> G.open(joinpath(folder, name * ".gamut")), words)
         end
-        @test refused(() -> G.open(good; mode="a"), "create_revision") && refused(() -> G.open(good; threads=2), "one thread") && refused(() -> G.open(good; check="some"), "check")
+        @test refused(() -> G.open(good; mode="a", memory=5), "for reading") && refused(() -> G.open(good; threads=2), "one thread") && refused(() -> G.open(good; check="some"), "check")
         @test G.open(s -> values(s, "a"), good; check="all", memory=10^8) == [1.0]
         one = joinpath(folder, "one.gamut")
         G.create(s -> G.add_run!(s, (a=1.0,)), one; inputs=(a=(units="1", role="design"),))
@@ -913,7 +913,7 @@ mktempdir() do folder
         end
     end
 
-    @testset "what is lost is said" begin
+    @testset "finished runs survive an error and columns need close" begin
         path = joinpath(folder, "lost.gamut")
         begun(body) = """
             using GamutFile
@@ -921,21 +921,41 @@ mktempdir() do folder
             """
         said(program) = (err = IOBuffer(); run(pipeline(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $program`; stderr=err)); String(take!(err)))
         words = said(begun("results=(y=\"1\",)); GamutFile.add_run!(s, (y=1.0,))"))
-        @test occursin("lost.gamut was not written, and the 1 run added so far is lost.", words) && occursin("never closed", words) && !isfile(path)
+        @test !occursin("was not written", words) && G.open(s -> values(s, "y"), path) == [1.0]
+        G.open(path; mode="a") do s
+            @test s.row_ids == [0]
+            @test G.add_run!(s, (y=2.0,); row_id=9007199254740993) == 9007199254740993
+            @test s.row_ids == [0, 9007199254740993]
+        end
+        @test G.open(s -> values(s, "y"; row_ids=9007199254740993), path) == 2.0
+        path = joinpath(folder, "unclosed.gamut")
         words = said(begun("n_rows=1); GamutFile.add_quantity!(s, \"y\", \"1\", [1.0])"))
-        @test occursin("lost.gamut was not written, and the columns added so far are lost.", words) && !isfile(path)
+        @test occursin("unclosed.gamut was not written, and the columns added so far are lost.", words) && !isfile(path)
         @test isempty(said(begun("results=(y=\"1\",))")))
-        @test_logs (:warn, r"the 2 runs added so far are lost") @test_throws ErrorException G.create(path; format="gamut/2", results=(y="1",)) do study
+        @test_throws ErrorException G.create(path; format="gamut/2", results=(y="1",)) do study
             G.add_run!(study, (y=1.0,))
             G.add_run!(study, (y=1.0,))
             error("stop")
         end
+        @test G.open(s -> values(s, "y"), path) == [1.0, 1.0]
         # The path was taken meanwhile: the study can go to another.
+        path = joinpath(folder, "taken.gamut")
         study = G.create(path; format="gamut/2", results=(y="1",))
         G.add_run!(study, (y=1.0,))
         write(path, "taken")
         @test_throws GamutError close(study)
         close(study, joinpath(folder, "found.gamut"))
         @test read(path, String) == "taken" && G.open(s -> values(s, "y"), joinpath(folder, "found.gamut")) == [1.0]
+        # With no other destination, the runs stay beside the original path.
+        rm(path)
+        study = G.create(path; format="gamut/2", results=(y="1",))
+        G.add_run!(study, (y=3.0,); row_id=43)
+        write(path, "taken")
+        @test_throws GamutError close(study)
+        finalize(study)
+        @test read(path, String) == "taken"
+        rm(path)
+        @test G.open(s -> s.row_ids, path; mode="a") == [43]
+        @test G.open(s -> values(s, "y"), path) == [3.0]
     end
 end

@@ -1,5 +1,5 @@
 function s = open(path, varargin)
-%OPEN Opens a study of either format to read, or a gamut/1 file to add runs.
+%OPEN Opens a study of either format to read or to add runs.
 %
 %       study = gamut.open("sweep.gamut")             % and shows what it holds
 %       pressure = study.values("pressure");
@@ -11,8 +11,8 @@ function s = open(path, varargin)
 %   nRows, rowIds and notes; a gamut.Study has more. Models of gamut/2,
 %   predictions, revisions and links between meshes are read with gamutexchange.
 %
-%   gamut.open(path, mode="a") opens a gamut/1 file to add runs in place, with addRun
-%   as in the study that gamut.create returns.
+%   gamut.open(path, mode="a") opens a study to add runs with addRun. For gamut/2
+%   it also resumes an interrupted writer. Check study.rowIds before continuing.
 %   gamut.open(path, threads=4) decompresses the fields of a gamut/1 file in 4
 %   threads. For a gamut/2 file, check="all" checks every value first, where
 %   otherwise each is checked before it is returned, and memory bounds the bytes
@@ -30,12 +30,15 @@ switch o.mode
         s = openOne(path, o);
     case 'a'
         if o.threads ~= 1, error('gamut:usage', 'threads is for reading; leave it out with mode "a"'); end
-        r = openOne(path, o);
-        if isa(r, 'gamut.OpenStudy')
-            r.close();
-            error('gamut:E1', ['%s is a gamut/2 file. To join studies, use gamut.append to replace the first ' ...
-                'or study.createRevision to write a new file'], path);
+        if ~isfile(path) || strcmp(gamut_mex('study_identify', path), 'study')
+            if ~isempty(o.check) || ~isempty(o.memory)
+                error('gamut:usage', 'check and memory are for reading; leave them out with mode "a"');
+            end
+            h = gamut_mex('writer_resume', path);
+            s = gamut.NewStudy(h, path, 'gamut/2', []);
+            return
         end
+        r = openOne(path, o);
         kind = r.MeshKind; per = r.Per; arrays = r.names('arrays');
         declared = r.declared();
         r.close();
