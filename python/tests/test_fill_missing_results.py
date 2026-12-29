@@ -163,15 +163,18 @@ def test_mesh_fields_use_each_receivers_shape(tmp_path, reverse):
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("geometry", ["failed", "points", "cells"])
+@pytest.mark.parametrize("geometry", ["failed", "both failed", "points", "cells"])
 def test_missing_cell_result_does_not_supply_a_mesh(tmp_path, reverse, geometry):
     a, b = tmp_path / "cell", tmp_path / "other"
     triangle = gamut.Mesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]], ([5], [0, 3], [0, 1, 2]))
-    mesh = {"failed": "failed", "points": gamut.Mesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]]),
+    mesh = {"failed": "failed", "both failed": "failed", "points": gamut.Mesh([[0, 0, 0], [1, 0, 0], [0, 1, 0]]),
             "cells": triangle}[geometry]
     meshes = {"wing": {"units": "m", "varies": "mesh"}}
     with gamut.create(a, meshes=meshes, results={"stress": {"units": "Pa", "at": "cell"}}) as s:
-        s.add_run({"stress": [19.]}, row_id=5, mesh=triangle)
+        if geometry == "both failed":
+            s.add_run({}, row_id=5, mesh="not observed")
+        else:
+            s.add_run({"stress": [19.]}, row_id=5, mesh=triangle)
     with gamut.create(b, meshes=meshes, results={"lift": "N"}) as s:
         s.add_run({"lift": 3.}, row_id=8, mesh=mesh)
     base, batch = (b, a) if reverse else (a, b)
@@ -183,9 +186,13 @@ def test_missing_cell_result_does_not_supply_a_mesh(tmp_path, reverse, geometry)
         return
     assert gamut.append(base, batch, fill_missing_results=True) == 1
     with gamut.open(base) as s:
-        np.testing.assert_equal(s.values("stress", rows=int(reverse)), [19.])
         k = int(not reverse)
-        if geometry == "failed":
+        if geometry == "both failed":
+            assert s.reasons("wing")[int(reverse)] == "not observed"
+            assert s.values("stress", rows=int(reverse)).size == 0
+        else:
+            np.testing.assert_equal(s.values("stress", rows=int(reverse)), [19.])
+        if geometry in ("failed", "both failed"):
             assert s.reasons("wing")[k] == "failed"
             assert s.values("stress", rows=k).size == 0
         else:

@@ -2036,7 +2036,10 @@ version ids of section 2.4.1.
   instance has sites in both, or the same reason why it has none. In the second case nothing but the
   ID says that the shape is the same, and where no group names it this library reports that. Where a
   support of one of the two studies has instances and none has a site, and that of the other has sites, the first says nothing of the coordinate count and the
-  presence of cells, and the revision has those of the other.
+  presence of cells, and the revision has those of the other. If both
+  supports have instances and neither has a site, keep the base's coordinate
+  count and declare an empty cell collection if either input declares one.
+  Keep each instance's reason. No field gains a value on those instances.
 - For either catalog keep each base selector and resolve each batch
   selector by instance ID in the combined catalog. On a changing support
   recompute row offsets in the combined row order.

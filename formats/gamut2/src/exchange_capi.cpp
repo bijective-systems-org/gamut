@@ -2073,8 +2073,8 @@ int gamut_exchange_create_revision_with(const gamut_exchange* base, const gamut_
     std::string gone = ex::left_out(next, how.version);
     if (!gone.empty()) told.push_back(std::move(gone));
     const auto n = count_of(rows.rows.size());
-    // Prepare the report before publication so an allocation failure
-    // cannot make the caller retry an already completed revision.
+    // Finish allocating the remarks before publication. Delivering
+    // them afterwards cannot turn success into a retry.
     ex::publish_study(next, target, message_of(err), message_size(err), how);
     tell_of(target, told);
     put(appended, n);

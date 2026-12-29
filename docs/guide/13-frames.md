@@ -963,9 +963,9 @@ rows, even if the axis components have different column names. With
 beyond rounding stops publication. Check the row ID in the message.
 
 For a frame origin or a moment center, even a small difference in
-position counts. If the model puts a point at 405 m and the query
-puts it at 400 m, moving the map origin several thousand kilometres
-away still leaves a 5 m difference. If an input or a frame the model
+position counts. A height of 405 m in the model differs from 400 m in
+the query by 5 m. Large eastings and northings on a map cannot make
+that difference count as rounding. If an input or a frame the model
 uses depends on that point, `strict=True` stops publication. If only
 an independent measurement depends on it, Gamut reports the difference
 and leaves the comparison to you.

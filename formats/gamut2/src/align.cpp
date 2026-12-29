@@ -190,7 +190,7 @@ void same_support(const Support& base, const Support& batch) {
        path + " has a reference shape in " + (base.reference ? "the base" : "the batch") +
            " and none in " + (base.reference ? "the batch" : "the base"),
        path);
-  // Decided by the declaration, even when neither input holds a site.
+  // Changing supports without sites have already been reconciled.
   need(batch.dimensions == base.dimensions, "R3",
        path + " has points of " + std::to_string(base.dimensions) + " coordinates in the base and " +
            std::to_string(batch.dimensions) + " in the batch; a support keeps its width",
@@ -620,15 +620,19 @@ void retype(Quantity& q, DType t) {
 // that nothing shows how many coordinates its points have or whether it has cells.
 bool without_sites(const Support& s) { return s.site_ids.empty() && !s.reasons.empty(); }
 
-// Gives `s`, which has no sites, the width of `as` and its collection of cells, empty.
-void shape_as(const Support& as, Support& s, bool cells_used) {
-  s.dimensions = as.dimensions;
-  if (!as.cells && !cells_used) s.cells.reset();
-  if (!as.cells || s.cells) return;
+void declare_empty_cells(Support& s) {
   s.cells.emplace();
   s.cells->offsets = {0};
   s.cells->instance_offsets = std::vector<std::int64_t>(s.instance_ids.size() + 1, 0);
   s.cells->row_offsets = std::vector<std::int64_t>(s.selectors.size() + 1, 0);
+}
+
+// An absent geometry cannot contradict the shape of a measured one.
+// A cell field or label still needs its declaration, even with no values.
+void shape_as(const Support& as, Support& s, bool cells_used) {
+  s.dimensions = as.dimensions;
+  if (!as.cells && !cells_used) s.cells.reset();
+  if (as.cells && !s.cells) declare_empty_cells(s);
 }
 
 template <class T>
@@ -672,8 +676,14 @@ void reconcile(Study& base, Study& batch, std::vector<std::string>* told) {
       const auto on = [&](const auto& x) { return x.support == s.name && x.association == Association::Cell; };
       return std::any_of(of.quantities.begin(), of.quantities.end(), on) || std::any_of(of.mesh_labels.begin(), of.mesh_labels.end(), on);
     };
-    if (without_sites(s)) shape_as(*mine, s, in_cells(batch));
-    else if (without_sites(*mine)) shape_as(s, *mine, in_cells(base));
+    if (without_sites(s)) {
+      // With no geometry on either side, keep the base's width and
+      // any empty cell declaration, whichever side supplied it.
+      if (without_sites(*mine) && s.cells && !mine->cells) declare_empty_cells(*mine);
+      shape_as(*mine, s, in_cells(batch));
+    } else if (without_sites(*mine)) {
+      shape_as(s, *mine, in_cells(base));
+    }
   }
   for (MeshLabel& l : batch.mesh_labels) {
     MeshLabel* mine = named_in(base.mesh_labels, l.name);
