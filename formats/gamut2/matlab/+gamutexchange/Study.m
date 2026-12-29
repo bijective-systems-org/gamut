@@ -305,7 +305,7 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
             %   Nothing it holds changes. results names the study it was
             %   computed from in the text computed_from_version_id; without
             %   it, 'assumeSameStudy', true is your word for it. 'missing' is the
-            %   reason code, 1 to 4, why a new quantity misses the rows that
+            %   reason code, 1 to 5, why a new quantity misses the rows that
             %   results lacks. 'status' gives rows of results another
             %   category of the status label, an n x 2 cell array of int64
             %   row ID and category.
@@ -628,7 +628,7 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
         function [run, rows, held] = columns(s)
             w = gamutexchange_mex('column_writer', s.Handle);
             held = onCleanup(@() gamutexchange_mex('writer_stop', w));
-            run = @(command, varargin) gamutexchange_mex(command, w, varargin{:});
+            run = @(command, varargin) gamutexchange.internal.publish(command, w, varargin{:});
             rows = numel(s.rows());
         end
     end

@@ -87,19 +87,22 @@ returned, and `memory` bounds the bytes that values may take together.
 name, in the units declared. A result on a mesh has a value for each node or
 cell first, then its axes, and for a vector a column for each direction. A list of
 values can be a row or a column. A label is given its category as text, `true` or `false`.
-For a result that the run does not have, give the reason: `"not observed"`,
-`"failed"`, `"withheld"`, `"unspecified"` or `"not applicable"`. `gamut/1` keeps no reason, so there give
-`NaN`.
+For a result that the run does not have, give `NaN`, or in `gamut/2` the reason: `"not observed"`,
+`"failed"`, `"withheld"`, `"unspecified"` or `"not applicable"`.
 
 | Setting | Meaning |
 |---|---|
 | `mesh` | The [mesh](#meshes) of the run. A declared result that is an array on it is taken from there. Other arrays are left out, with the warning `gamut:remark` the first time. A mesh that is the same in every run is needed once |
 | `meshes` | A struct with the mesh for each name, where the study has several |
+| `reasons` | `gamut/2`: a struct that says why values of a result are `NaN`, by name: a string array in the size of the values, `""` where there is one, or one word for all that are `NaN`, as `reasons=struct('cp', 'failed')` |
 | `rowId` | `gamut/2`: your number for the run. Give it for every run or for none |
 | `shapeId` | `gamut/2`: the number of a shape that several runs have, which is then stored once, or a struct with one for each mesh name |
 
 Where every run has a mesh of its own in `gamut/2`, a run without one says why in its place, as
 `mesh="failed"`, and leaves out the results on it.
+
+A `NaN` without a reason is stored as `"unspecified"`, and `close` says how many there are of
+each result, as the warning `gamut:remark`.
 
 A run that is refused leaves nothing behind, and the study takes the next one. The points
 of a mesh from another study have units, and other units than those declared are
@@ -144,9 +147,10 @@ in a cell array it can also be several whole rows. Where each row has a mesh of 
 own, give the values in parts, one for each row.
 
 `role` is `"result"`, or for an input `"design"`, `"condition"` or `"time"`. Without it the
-study does not say which it is. A missing value is `NaN` with its reason beside it in
-`reasons`, a string array of the same size that is `""` where there is a value. A part with
-missing values is the cell `{values, reasons}`.
+study does not say which it is. A missing value is `NaN`. `reasons` says why: a string array
+of the same size that is `""` where there is a value, or one word for all that are `NaN`. A part
+can be the cell `{values, reasons}`. A `NaN` without a reason is stored as `"unspecified"`, and the
+warning `gamut:remark` says how many there are.
 
 The other settings are the words of a declaration in `gamut.create`: `mesh`, `at`, `axes`,
 `dtype`, `lower`, `upper`, `vector`, `of`, `statistic`, `q`, `method`, `withRespectTo`,

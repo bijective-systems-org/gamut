@@ -1124,6 +1124,49 @@ impl<'a> From<&'a Vec<(&'a str, Entry)>> for Entries<'a> {
     }
 }
 
+/// Why values of a result are missing (gamut/2): one word for all that are NaN, as
+/// `"failed".into()`; or a [`Reason`] for each value, [`Reason::Present`] where there is
+/// one, in an [`Array`] of their shape, or in a `Vec`, a slice or an array of Rust.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reasons(Why);
+
+#[derive(Debug, Clone, PartialEq)]
+enum Why {
+    All(String),
+    Each(Array<Reason>),
+}
+
+impl From<&str> for Reasons {
+    fn from(word: &str) -> Reasons {
+        Reasons(Why::All(word.into()))
+    }
+}
+impl From<Array<Reason>> for Reasons {
+    fn from(each: Array<Reason>) -> Reasons {
+        Reasons(Why::Each(each))
+    }
+}
+impl From<Vec<Reason>> for Reasons {
+    fn from(each: Vec<Reason>) -> Reasons {
+        Array { shape: vec![each.len()], values: each }.into()
+    }
+}
+impl From<&[Reason]> for Reasons {
+    fn from(each: &[Reason]) -> Reasons {
+        each.to_vec().into()
+    }
+}
+impl From<&Vec<Reason>> for Reasons {
+    fn from(each: &Vec<Reason>) -> Reasons {
+        each.clone().into()
+    }
+}
+impl<const N: usize> From<&[Reason; N]> for Reasons {
+    fn from(each: &[Reason; N]) -> Reasons {
+        each.to_vec().into()
+    }
+}
+
 /// How a run and its shapes are numbered (gamut/2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RunIds<'a> {
@@ -1213,6 +1256,24 @@ impl Begun {
         self.done();
         Ok(())
     }
+}
+
+fn reason_of_all(w: *mut y::gamut_writer, name: &str, word: &str) -> Result<()> {
+    let (name, word) = (c(name)?, c(word)?);
+    call(|e| unsafe { y::gamut_writer_reason(w, name.as_ptr(), word.as_ptr(), e) })
+}
+
+fn codes(reasons: &[Reason]) -> Vec<u8> {
+    reasons.iter().map(|&r| r as u8).collect()
+}
+
+// The shape of an array as C takes it, which reads as many values as that says.
+fn held<T>(name: &str, a: &Array<T>) -> Result<Vec<i64>> {
+    let n = a.shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
+    if n != Some(a.values.len()) {
+        return refuse(format!("{name}: the shape {:?} does not hold its {} values", a.shape, a.values.len()));
+    }
+    Ok(a.shape.iter().map(|&d| count(d)).collect())
 }
 
 /// A new study at a path that is free, in "gamut/1" or "gamut/2". gamut/1 has each
@@ -1330,20 +1391,31 @@ impl<'a> NewStudy<'a> {
 
     /// One run, and the ID of its row.
     ///
-    /// `values` has every input, result and label by name: a number, an array, the
-    /// category of a label, or for a result that the run does not have NaN in gamut/1
-    /// and in gamut/2 its reason, such as "failed". `meshes` has those of the run by name, or by "" where the
+    /// `values` has every input, result and label by name: a number, an array or the
+    /// category of a label. A result that the run does not have is NaN, or in gamut/2 the
+    /// reason, such as "failed". `meshes` has those of the run by name, or by "" where the
     /// study has one. A declared result that is an array on a mesh is taken from
     /// there; others are left out, and [`NewStudy::remarks`] names them. A mesh that is the
     /// same in every run is needed once. Where every run has a mesh of its own in gamut/2, a
     /// run without one says why in its place, as `&[("", &"failed".into())]`, and leaves out
     /// the results on it. A run that is refused leaves nothing behind.
     pub fn add_run(&mut self, values: &[(&str, Data)], meshes: &[(&str, &Mesh)]) -> Result<i64> {
-        self.add_run_as(values, meshes, &RunIds::default())
+        self.add_run_as(values, meshes, &RunIds::default(), &[])
     }
 
-    /// The same, with the numbers of the run and its shapes.
-    pub fn add_run_as(&mut self, values: &[(&str, Data)], meshes: &[(&str, &Mesh)], ids: &RunIds) -> Result<i64> {
+    /// The same, with the numbers of the run and its shapes, and why values are missing.
+    ///
+    /// A field can miss some of its values, which are then NaN. In gamut/2 `reasons` says
+    /// why, by the name of the result, as `&[("cp", "failed".into())]`. A NaN without a
+    /// reason is stored as "unspecified", and [`NewStudy::close`] says how many there are of
+    /// each result, on stderr or to the function of [`crate::set_marking_notice`].
+    pub fn add_run_as(
+        &mut self,
+        values: &[(&str, Data)],
+        meshes: &[(&str, &Mesh)],
+        ids: &RunIds,
+        reasons: &[(&str, Reasons)],
+    ) -> Result<i64> {
         let w = self.open()?;
         call(|e| unsafe { y::gamut_writer_run(w, e) })?;
         let begun = Begun(w);
@@ -1362,6 +1434,18 @@ impl<'a> NewStudy<'a> {
                     y::gamut_writer_value(w, n.as_ptr(), dtype, rank, shape.as_ptr(), v, e)
                 })?,
                 _ => {}
+            }
+        }
+        for (name, why) in reasons {
+            match &why.0 {
+                Why::All(word) => reason_of_all(w, name, word)?,
+                Why::Each(each) => {
+                    let (n, shape) = (c(name)?, held(name, each)?);
+                    let (rank, codes) = (int(shape.len(), "the rank")?, codes(&each.values));
+                    call(|e| unsafe {
+                        y::gamut_writer_reasons(w, n.as_ptr(), rank, shape.as_ptr(), codes.as_ptr(), e)
+                    })?;
+                }
             }
         }
         if let Some((name, _)) = ids.shape_ids.iter().find(|(name, _)| !meshes.iter().any(|(m, _)| m == name)) {
@@ -1555,28 +1639,44 @@ impl<'a> NewStudy<'a> {
 
     /// A quantity for all rows: a value per row, or per row and node or cell; then
     /// its axes; and for a vector one per direction. `entries` are as for a result,
-    /// with "role" "result" or that of an input. `reasons` holds one for each
-    /// value, [`Reason::Present`] where it is there, or is empty.
+    /// with "role" "result" or that of an input. A missing value is NaN, and `reasons`
+    /// says why: one word, as `"failed"`, for all that are NaN, or one for each value, or
+    /// `&[]`. One without a reason is stored as "unspecified", and a notice says how many
+    /// there are, as [`NewStudy::close`] does of runs.
     pub fn add_quantity<'e, T: Value>(
         &mut self,
         name: &str,
         entries: impl Into<Entries<'e>>,
         values: &Array<T>,
-        reasons: &[Reason],
+        reasons: impl Into<Reasons>,
     ) -> Result<()> {
         let begun = self.begin::<T>(name, &entries.into())?;
-        self.part(name, values, reasons)?;
+        match reasons.into().0 {
+            Why::All(word) => {
+                reason_of_all(self.w, name, &word)?;
+                self.part(name, values, &[])?;
+            }
+            Why::Each(each) if each.shape.len() > 1 && each.shape != values.shape => {
+                return refuse(format!("{name}: the reasons have the shape {:?} and the values {:?}", each.shape, values.shape));
+            }
+            Why::Each(each) => self.part(name, values, &each.values)?,
+        }
         begun.end()
     }
     /// One larger than memory, by its parts and the reasons of each: some whole rows
-    /// or one row at a time.
+    /// or one row at a time. `reason` is why the values that are NaN are missing in the parts
+    /// that have none, as `Some("failed")`.
     pub fn add_quantity_from<'e, T: Value>(
         &mut self,
         name: &str,
         entries: impl Into<Entries<'e>>,
         parts: impl IntoIterator<Item = (Array<T>, Vec<Reason>)>,
+        reason: Option<&str>,
     ) -> Result<()> {
         let begun = self.begin::<T>(name, &entries.into())?;
+        if let Some(word) = reason {
+            reason_of_all(self.w, name, word)?;
+        }
         for (values, reasons) in parts {
             self.part(name, &values, &reasons)?;
         }
@@ -1588,16 +1688,11 @@ impl<'a> NewStudy<'a> {
         Ok(Begun(w))
     }
     fn part<T: Value>(&mut self, name: &str, a: &Array<T>, reasons: &[Reason]) -> Result<()> {
-        let n = a.shape.iter().try_fold(1usize, |n, &d| n.checked_mul(d));
-        if n != Some(a.values.len()) {
-            return refuse(format!("{name}: the shape {:?} does not hold its {} values", a.shape, a.values.len()));
-        }
+        let shape = held(name, a)?;
         if !reasons.is_empty() && reasons.len() != a.values.len() {
             return refuse(format!("{name}: give a reason for each value, or none"));
         }
-        let shape: Vec<i64> = a.shape.iter().map(|&d| count(d)).collect();
-        let rank = int(shape.len(), "the rank")?;
-        let codes: Vec<u8> = reasons.iter().map(|&r| r as u8).collect();
+        let (rank, codes) = (int(shape.len(), "the rank")?, codes(reasons));
         call(|e| unsafe {
             y::gamut_writer_part(self.w, T::DTYPE, rank, shape.as_ptr(), a.values.as_ptr().cast(), or_null(&codes), e)
         })

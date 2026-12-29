@@ -862,16 +862,21 @@ function categories_of(v, name)
 end
 
 """
-    add_run!(study, values=nothing; mesh=nothing, meshes=nothing, row_id=nothing, shape_id=nothing)
+    add_run!(study, values=nothing; mesh=nothing, meshes=nothing, reasons=nothing, row_id=nothing, shape_id=nothing)
 
 Adds one run to a study from the form of `GamutFile.create` that declares `inputs` and
 `results`, and returns its row ID.
 
 `values` gives every input, result and label by name, in the units declared: a number,
 an array for a result on a mesh or with axes, and text for a label. For a result that
-the run does not have, give NaN in `gamut/1`, and in `gamut/2` the reason: "not observed",
-"failed", "withheld", "unspecified", or "not applicable" where the run has nothing that
-could have a value.
+the run does not have, give NaN; or in `gamut/2` the reason, "not observed", "failed",
+"withheld", "unspecified", or "not applicable" where the run has nothing that could have
+a value.
+
+A field can miss some of its values, which are then NaN. In `gamut/2` `reasons` says why, by
+name: an array of these words in the size of the values, "" where there is one; or one
+word for all that are NaN, as `reasons=(cp="failed",)`. A NaN without a reason is stored
+as "unspecified", and `close` logs how many there are of each result.
 
 `mesh` is the mesh of the run, a `GamutFile.Mesh`, or `meshes` gives each by name where the
 study has several. A declared result that is an array on it is taken from there; other
@@ -886,7 +891,7 @@ number, or one by mesh name. A run that is refused leaves nothing behind.
 A `gamut/1` study that `GamutFile.open(path; mode="a")` opened takes `values` and `mesh` in the
 same way.
 """
-function add_run!(s::NewStudy, values=nothing; mesh=nothing, meshes=nothing, row_id=nothing, shape_id=nothing)
+function add_run!(s::NewStudy, values=nothing; mesh=nothing, meshes=nothing, reasons=nothing, row_id=nothing, shape_id=nothing)
     s.columns && throw(GamutError("", "this study is written by column; use add_quantity!, or create it without n_rows"))
     mesh === nothing || meshes === nothing || throw(GamutError("", "give mesh, or meshes by name, not both"))
     meshes isa Mesh && throw(GamutError("", "meshes gives each by its name; give one as mesh"))
@@ -899,19 +904,22 @@ function add_run!(s::NewStudy, values=nothing; mesh=nothing, meshes=nothing, row
                                  "shape_id names $name, which is not among the meshes of the run"))
     end
     @lock s.turn begin
-        id = give_run(s, s.format, s.declared, named("values", values), given, ids, row_id)
+        id = give_run(s, s.format, s.declared, named("values", values), named("reasons", reasons), given, ids, row_id)
         s.format == "gamut/2" && (s.runs += 1)
         return id
     end
 end
 
 # Whatever is refused on the way, here or by the core, takes the run back.
-function give_run(w::Writer, format, declared, values, meshes, shape_ids, row_id)
+function give_run(w::Writer, format, declared, values, reasons, meshes, shape_ids, row_id)
     @put w gamut_writer_run ()
     got, err = Ref{Int64}(0), Ref{CError}()
     try
         for (name, v) in values
             give_value(w, format, declared, name, v)
+        end
+        for (name, why) in reasons
+            give_reasons(w, name, why)
         end
         for (name, m) in meshes
             give_mesh(w, format, declared, name, as_mesh(m, isempty(name) ? "mesh" : name), get(shape_ids, name, get(shape_ids, "", nothing)))
@@ -936,6 +944,12 @@ function give_value(w::Writer, format, declared, name, v)
     @put w gamut_writer_value (Cstring, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}) cs(name) DTYPE[eltype(buf)] ndims(a) Int64[size(a)..., 0] buf
 end
 
+function give_reasons(w::Writer, name, why)
+    is_word(why) && return @put w gamut_writer_reason (Cstring, Cstring) cs(name) cs(why)
+    codes, dims = reason_codes(name, why)
+    @put w gamut_writer_reasons (Cstring, Cint, Ptr{Int64}, Ptr{UInt8}) cs(name) length(dims) Int64[dims..., 0] codes
+end
+
 function give_mesh(w::Writer, format, declared, name, m, shape_id)
     numbered, number = shape_id === nothing ? (0, 0) : (1, as_int64(shape_id, "shape_id"))
     is_word(m) && return @put w gamut_writer_no_mesh (Cstring, Cstring, Cint, Int64) cs(name) cs(m) numbered number
@@ -955,9 +969,8 @@ function give_mesh(w::Writer, format, declared, name, m, shape_id)
 end
 
 function present_numbers(format, v, name)
-    any(ismissing, v) && throw(GamutError("", "$name holds a missing value. For a result that a run does not have, give " *
-        (format == "gamut/1" ? "NaN" : "the reason, such as \"failed\"; for a field that misses some values, add it as a " *
-                                       "column, with a reason for each")))
+    any(ismissing, v) && throw(GamutError("", "$name holds a missing value; give NaN there" *
+                                              (format == "gamut/1" ? "" : ", and its reason in reasons")))
     return exactly(c_order_of(v), name)
 end
 
@@ -982,7 +995,7 @@ function add_more!(s::Study, values, mesh)
     s.declared === nothing && throw(GamutError("", "this study was declared by its parts, so give fields, points and cells; one " *
                                                    "declared with inputs, results and meshes takes a mesh"))
     given = mesh === nothing ? Pair{String,Any}[] : ["" => mesh]
-    return @alone s give_run(More(s), "gamut/1", s.declared, named("values", values), given, Dict{String,Any}(), nothing)
+    return @alone s give_run(More(s), "gamut/1", s.declared, named("values", values), [], given, Dict{String,Any}(), nothing)
 end
 
 # --- by column ---
@@ -1131,10 +1144,14 @@ that follow each other, each some whole rows or one row. Where each row has a me
 its own, each part is one row.
 
 `role` is "result", or for an input "design", "condition" or "time"; without it the study
-does not say which it is. `dtype` is that of the values unless given. A missing value is NaN
-with its reason beside it in `reasons`, an array of the same size: "" where there is one,
-"not observed", "failed", "withheld", "unspecified" or "not applicable". Of parts, each is then a tuple,
-`(values, reasons)`. The other words are those of a declaration in `create`.
+does not say which it is. `dtype` is that of the values unless given. The other words are
+those of a declaration in `create`.
+
+A missing value is NaN. `reasons` says why, for each in an array of the same size, "" where
+there is a value: "not observed", "failed", "withheld", "unspecified" or "not applicable",
+or the codes of `GamutFile.Exchange`; or one of these words, which all the values that are
+NaN have. Of parts, each can be a tuple, `(values, reasons)`. A NaN without a reason is
+stored as "unspecified", and the call logs how many there are.
 """
 function add_quantity!(s::Columned, name, units, values; role=nothing, mesh=nothing, at=nothing, axes=nothing, dtype=nothing,
                        reasons=nothing, lower=nothing, upper=nothing, vector=nothing, of=nothing, statistic=nothing,
@@ -1147,9 +1164,10 @@ function add_quantity!(s::Columned, name, units, values; role=nothing, mesh=noth
     values isa Union{AbstractString,Symbol,Nothing,Missing,AbstractDict} &&
         throw(GamutError("", "$name takes an array of numbers, or an iterator of arrays, not $(repr(values))"))
     whole = values isa Number || values isa AbstractArray && (eltype(values) <: Number || !any(v -> v isa Union{AbstractArray,Tuple}, values))
-    whole || reasons === nothing ||
+    every = is_word(reasons)                   # one word for all that are NaN, in parts too
+    whole || reasons === nothing || every ||
         throw(GamutError("", "$name: give the reasons of parts with each part, as (values, reasons)"))
-    each = whole ? [(values, reasons)] : (p isa Tuple{Any,Any} ? p : (p, nothing) for p in values)
+    each = whole ? [(values, every ? nothing : reasons)] : (p isa Tuple{Any,Any} ? p : (p, nothing) for p in values)
     laid((v, why)) = quantity_part(name, v, why)
     return columns(s) do w
         next = dtype === nothing ? iterate(each) : nothing        # its type is that of the quantity
@@ -1160,6 +1178,7 @@ function add_quantity!(s::Columned, name, units, values; role=nothing, mesh=noth
         end
         give((buf, dims, codes)) = @put w gamut_writer_part (Cint, Cint, Ptr{Int64}, Ptr{Cvoid}, Ptr{UInt8}) DTYPE[eltype(buf)] length(dims) Int64[dims..., 0] buf codes
         end_or_drop(w) do
+            every && @put w gamut_writer_reason (Cstring, Cstring) cs(name) cs(reasons)
             if dtype === nothing
                 while next !== nothing
                     give(ready)
@@ -1176,11 +1195,17 @@ end
 # One part in C order, its size, and its reasons as codes.
 function quantity_part(name, v, why)
     a = v isa AbstractArray ? v : fill(v)
-    any(ismissing, a) && throw(GamutError("", "$name holds a missing value; give NaN there, and its reason in reasons"))
-    buf = exactly(c_order_of(a), name)
+    buf = present_numbers("gamut/2", a, name)
     why === nothing && return buf, size(a), C_NULL
-    why = why isa AbstractArray ? why : fill(why)
-    size(why) == size(a) || throw(GamutError("", "$name: reasons have the size $(size(why)) and the values $(size(a))"))
+    codes, dims = reason_codes(name, why)
+    is_word(why) && return buf, size(a), UInt8[isnan(x) ? codes[1] : 0 for x in buf]
+    dims == size(a) || throw(GamutError("", "$name: reasons have the size $dims and the values $(size(a))"))
+    return buf, dims, codes
+end
+
+# Why each value is missing, in words or codes: as codes in C order, and their size.
+function reason_codes(name, given)
+    why = given isa AbstractArray ? given : fill(given)
     codes = map(c_order_of(why)) do w
         if w isa Integer && !(w isa Bool)                  # a code of Exchange
             0 <= w < length(REASON_WORDS) || throw(GamutError("", "$name: a reason code is 0 to $(length(REASON_WORDS) - 1), not $w"))
@@ -1191,7 +1216,7 @@ function quantity_part(name, v, why)
                                               join(repr.(REASON_WORDS[2:end]), ", ")))
         return UInt8(k - 1)
     end
-    return buf, size(a), collect(UInt8, codes)
+    return collect(UInt8, codes), size(why)
 end
 
 """

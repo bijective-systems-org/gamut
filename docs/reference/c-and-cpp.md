@@ -40,6 +40,7 @@ does not find a 2.x core by that name.
 | `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")`, `study.set("title", "Polar")` |
 | `study.add_run(values, mesh=m)` | `study.add_run({{"gamma", 0.5}, {"cp", cp}}, m)` |
 | `study.add_run(values, meshes={"wing": m}, row_id=7)` | `study.add_run(values, std::map<std::string, gamut::Mesh>{{"wing", m}}, gamut::RunIds{7, {}})` |
+| `study.add_run(values, mesh=m, reasons={"cp": "failed"})` | `study.add_run(values, m, {}, {{"cp", "failed"}})` |
 | `study.add_run(values, mesh="failed")`, `meshes={"wing": "failed"}` | `study.add_run(values, "failed")`, `study.add_run(values, {{"wing", "failed"}})` |
 | `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)`, or `study.row_ids(ids)`, then `study.add_mesh`, `add_quantity`, `add_label` |
 | `gamut.open(path, "a")`, then `add_run` | `auto study = gamut::add_to_study(path)`, then `study.add_run` |
@@ -66,6 +67,13 @@ is refused before the first simulation. Without it the first `add_run` does so.
 gives the values in their stored type. `study.remarks()` of a new study lists
 what a call remarked on, such as arrays that were left out, which stderr shows
 too.
+
+A missing value is NaN. In `gamut/2` a run gives the reason, such as `"failed"`,
+in place of a whole result. For an array that misses some values, `reasons` has one
+word for all that are NaN, or a word or code for each value, as
+`{"", "failed", ""}`. `add_quantity` takes the same after the values. A NaN
+without a reason is stored as `"unspecified"`, and a notice on stderr says how many
+there are.
 
 Numbers are stored as float64, or as float32 or int64 where the declaration
 says `{"dtype", "float32"}` or `{"dtype", "int64"}`, and a result also as float32
@@ -240,7 +248,8 @@ static gamut_error err;
 declares a new study with `gamut_writer_new` and `gamut_writer_declare`, takes
 runs with `gamut_writer_run`, `_value`, `_text`, `_mesh` and `_add`, and finishes
 with `gamut_writer_finish`. For a run without a mesh, `gamut_writer_no_mesh` takes
-the reason in place of `gamut_writer_mesh`. `gamut_writer_add_to` adds runs to a `gamut/1` file
+the reason in place of `gamut_writer_mesh`. `gamut_writer_reasons` and
+`gamut_writer_reason` say why values that are NaN are missing. `gamut_writer_add_to` adds runs to a `gamut/1` file
 with the same calls. A piece of a run that is refused ends that run. Where your
 own code fails between `gamut_writer_run` and `gamut_writer_add`, call
 `gamut_writer_drop`, since a study with a run begun cannot be finished. The header

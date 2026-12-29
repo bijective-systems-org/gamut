@@ -6,7 +6,8 @@ tmp = fullfile(tmp, 'shared calls');
 mkdir(tmp);
 for check = {@runs, @refused_declarations, @older_create, @several_meshes, @columns, @small, @odd_names, @versions, @opening, @meshes, ...
         @nothing_of_a_refused_run, @whole_labels, @units_of_a_mesh, @runs_added, @both_ways_to_add, @vectors_by_column, @types_of_points, ...
-        @what_matlab_would_change, @ended_studies, @runs_without_a_mesh, @meshes_that_some_rows_lack}
+        @what_matlab_would_change, @ended_studies, @runs_that_miss_values, @columns_that_miss_values, @runs_without_a_mesh, ...
+        @meshes_that_some_rows_lack}
     check{1}(tmp, ok);
 end
 end
@@ -31,6 +32,11 @@ function said = warned(f)
 lastwarn('');
 evalc('f();');
 said = lastwarn();
+end
+
+% What f shows, warnings included, without the line breaks that MATLAB puts in.
+function said = printed(f) %#ok<INUSD>
+said = regexprep(evalc('f();'), '\s+', ' ');
 end
 
 % The same value and the same class.
@@ -380,7 +386,7 @@ study.addLabel('case', {'a', 'a', 'b'});
 study.addMesh('member', {bare(2), bare(3)}, units='m', varies='points', group='case');
 study.addLabel('patch', [4 5], mesh='wing', at='cell');
 study.addLabel('side', categorical(["left" "left" "right" "right"]), mesh='wing', at='node');
-no('Give reasons', @() study.addQuantity('x', '1', [1 NaN 3]));
+no('infinity in row 2', @() study.addQuantity('x', '1', [1 Inf 3]));
 no('rows', @() study.addQuantity('x', '1', [1 2]));
 no('the reason "lost"', @() study.addQuantity('x', '1', [1 NaN 3], reasons=["" "lost" ""]));
 no('missing string', @() study.addQuantity('x', '1', [1 NaN 3], reasons=["" missing ""]));
@@ -966,6 +972,101 @@ end
 function m = strip(n)
 k = (0:n + 1)';
 m = gamut.Mesh([floor(k / 2) mod(k, 2)], {5 * ones(1, n), 1:3:3 * n + 1, reshape([1; 2; 3] + (0:n - 1), 1, [])});
+end
+
+function runs_that_miss_values(tmp, ok)
+path = fullfile(tmp, 'taps.gamut');
+no = @(words, f) refused(ok, words, f);
+square = gamut.Mesh([0 0; 1 0; 0 1; 1 1], {[5 5], [1 4 7], [1 2 3 2 4 3]});
+cp = [0; NaN; 2; NaN];
+u = reshape(1:8, 4, 2);
+u(3, 2) = NaN;
+full = struct('cl', 0.5, 'cp', 0:3, 'u', reshape(1:8, 4, 2), 'peaks', 1:3);
+with = @(varargin) cell2struct([struct2cell(rmfield(full, varargin(1:2:end))); varargin(2:2:end)'], ...
+    [fieldnames(rmfield(full, varargin(1:2:end))); varargin(1:2:end)']);
+declared = {'format', 'gamut/2', 'results', struct('cl', '1', 'cp', struct('units', '1', 'at', 'node'), ...
+    'u', struct('units', 'm s-1', 'at', 'node', 'vector', ["x" "y"]), 'peaks', struct('units', 'Hz', 'axes', "mode")), ...
+    'axes', struct('mode', 3), 'meshes', struct('wing', 'm')};
+study = gamut.create(path, declared{:});
+why = repmat("", 4, 2);
+why(3, 2) = "not observed";
+study.addRun(with('cp', cp, 'u', u, 'peaks', [1 NaN NaN]), mesh=square, ...
+    reasons=struct('cp', ["" "failed" "" "withheld"], 'u', why, 'peaks', uint8([0 5 5])));
+study.addRun(with('cl', NaN, 'cp', single(cp), 'u', u), reasons=struct('cp', 'failed', 'u', "withheld", 'cl', 'not applicable'));
+tapped = square;
+tapped.pointData = struct('cp', cp);
+study.addRun(rmfield(full, 'cp'), mesh=tapped, reasons=struct('cp', {{'', 'failed', '', 'withheld'}}));
+run = with('cp', cp);
+for c = {{'holds NaN at node 2, and its reasons have none there', run, struct('cp', ["" "" "failed" ""])}, ...
+        {'and a reason why it is missing. A missing value is NaN', run, struct('cp', ["failed" "failed" "" "withheld"])}, ...
+        {'an array of 3 numbers and its values an array of 4 numbers', run, struct('cp', ["" "failed" ""])}, ...
+        {'an array of 2 x 4 and its values an array of 4 x 2', run, struct('u', repmat("", 2, 4))}, ...
+        {'lost', run, struct('cp', 'lost')}, {'the reason "lost" is none of', run, struct('cp', ["" "lost" "" ""])}, ...
+        {'missing string', run, struct('cp', ["" missing "" ""])}, {'uint8 codes', run, struct('cp', [0 2 0 2])}, ...
+        {'cq has reasons and is no declared result', run, struct('cq', 'failed')}, ...
+        {'has reasons too', with('cl', 'failed'), struct('cl', 'withheld')}, {'reasons: give one struct', run, 'failed'}}
+    no(c{1}{1}, @() study.addRun(c{1}{2}, reasons=c{1}{3}));
+end
+said = evalc('study.close();');
+ok(~contains(said, 'gamut'), ['each has its reason, so there is nothing to say: ' said]);
+study = gamut.open(path, check="all");
+f = "failed"; w = "withheld"; x = "unspecified";
+ok(isequal(study.reasons('cp'), ["" f "" w; "" f "" f; "" f "" w]) && isequaln(study.values('cp', rows=1), cp), 'why some values of a run are missing');
+ok(isequal(study.reasons('u', rows=1), why) && isequaln(study.values('u', rows=1), u) && ...
+    isequal(study.reasons('u', rows=2), ["" ""; "" ""; "" w; "" ""]), 'reasons turn around as the values do');
+ok(isequal(study.reasons('peaks', rows=1), [""; "not applicable"; "not applicable"]) && isequal(study.reasons('cl'), [""; "not applicable"; ""]), ...
+    'reasons as codes, and of one number');
+study.close();
+delete(path);
+% NaN alone is taken too, and counted once when the study is closed.
+study = gamut.create(path, declared{:});
+study.addRun(with('cl', NaN, 'cp', cp), mesh=square);
+said = evalc('study.addRun(with(''cp'', NaN));');
+ok(isempty(said), 'a run with NaN is taken without a word');
+said = printed(@() study.close());
+ok(count(said, '1 value of cl is NaN and nothing says why') == 1 && count(said, '6 values of cp are NaN and nothing says why') == 1, ...
+    ['the NaN without a reason are counted once: ' said]);
+study = gamut.open(path);
+ok(isequal(study.reasons('cp'), ["" x "" x; x x x x]) && isequal(study.reasons('cl'), [x; ""]), 'and are unspecified');
+study.close();
+study = gamut.create([path '1'], results=struct('cl', '1'));
+no('gamut/1 has no place for why a value is missing', @() study.addRun(struct('cl', NaN), reasons=struct('cl', 'failed')));
+study.addRun(struct('cl', NaN));
+study.close();
+% An axis of one is one number in MATLAB.
+study = gamut.create([path '2'], format="gamut/2", results=struct('y', struct('units', '1', 'axes', "k")), axes=struct('k', 1));
+study.addRun(struct('y', NaN), reasons=struct('y', uint8(2)));
+study.addRun(struct('y', 3), reasons=struct('y', uint8(0)));
+study.addRun(struct('y', NaN), reasons=struct('y', "withheld"));
+study.close();
+study = gamut.open([path '2']);
+ok(isequal(study.reasons('y'), [f; ""; w]), 'a reason for one number of an axis');
+study.close();
+end
+
+function columns_that_miss_values(tmp, ok)
+path = fullfile(tmp, 'gaps.gamut');
+no = @(words, f) refused(ok, words, f);
+a = [0 NaN; 1 2; NaN NaN];
+f = "failed"; w = "withheld"; x = "unspecified";
+study = gamut.create(path, format="gamut/2", nRows=3, axes=struct('k', 2));
+said = printed(@() study.addQuantity('a', '1', a, axes="k", role="result"));
+ok(count(said, '3 values of a are NaN and nothing says why') == 1, ['a column says how many: ' said]);
+said = evalc(['study.addQuantity(''b'', ''1'', a, axes="k", reasons="failed");' ...
+    'study.addQuantity(''c'', ''1'', @(k) a(k, :), axes="k", reasons=''failed'');' ...
+    'study.addQuantity(''d'', ''1'', {{a(1:2, :), "withheld"}, {a(3, :), ["failed" "not observed"]}}, axes="k");']);
+ok(isempty(said), ['nothing where each has its reason: ' said]);
+no('e holds NaN in row 1', @() study.addQuantity('e', '1', [NaN 1 2], role='design'));
+no('its reasons have none there', @() study.addQuantity('e', '1', [NaN 1 2], reasons=["" "" ""]));
+no('lost', @() study.addQuantity('e', '1', [NaN 1 2], reasons='lost'));
+no('lost', @() study.addQuantity('e', '1', {{1, 'lost'}, 1, 2}));
+study.addQuantity('e', '1', [NaN 1 2], reasons='not applicable');
+study.close();
+study = gamut.open(path, check="all");
+ok(isequal(study.reasons('a'), ["" x; "" ""; x x]) && isequal(study.reasons('b'), ["" f; "" ""; f f]) && ...
+    isequal(study.reasons('c'), study.reasons('b')) && isequal(study.reasons('d'), ["" w; "" ""; f "not observed"]) && ...
+    isequal(study.reasons('e'), ["not applicable"; ""; ""]), 'one reason for all of a column, or of a part');
+study.close();
 end
 
 function runs_without_a_mesh(tmp, ok)

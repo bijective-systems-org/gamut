@@ -24,9 +24,8 @@ def _unmasked(what: str, value: Any, format: str = "") -> None:
         if format == "gamut/1":
             raise GamutError("", f"{what} holds masked values. gamut/1 has a missing value as NaN; give "
                                  "values.filled(np.nan)", what)
-        raise GamutError("", f"{what} holds masked values. For a result that a run does not have, give the reason, "
-                             "such as \"failed\"; for a field that misses some values, add it as a column, with a "
-                             "reason for each", what)
+        raise GamutError("", f"{what} holds masked values. A missing value is NaN: give values.filled(np.nan), and why "
+                             "they are missing in reasons", what)
 
 
 def _numbers(what: str, value: Any, format: str = "") -> np.ndarray:

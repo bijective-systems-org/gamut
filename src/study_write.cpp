@@ -395,14 +395,24 @@ struct Shaped {
 
 using ShapedPtr = std::shared_ptr<Shaped>;
 
+// Why some values are missing, as the caller says it: a code for each, or one for all that are NaN.
+struct Why {
+  Shape shape;
+  std::vector<std::uint8_t> codes;
+  std::optional<std::uint8_t> each;
+};
+
 // A value of a run, or why it has none.
 struct Given {
   Numbers values;
   std::uint8_t reason = ex::kPresent;
+  std::vector<std::uint8_t> codes;    // or why some are missing
 };
 
 struct Run {
   std::map<std::string, std::shared_ptr<Given>> values;   // by quantity
+  std::map<std::string, Why> reasons;
+  std::map<std::string, std::uint64_t> unstated;          // missing values without a reason, how many
   std::map<std::string, std::string> labels;
   std::map<std::string, ShapedPtr> meshes;                // what the run brought
   std::optional<std::int64_t> id;
@@ -513,6 +523,7 @@ struct gamut_writer {
   std::map<std::string, ShapedPtr> known;                      // the first of each mesh
   std::map<std::string, std::map<std::int64_t, ShapedPtr>> shapes;   // by the ID the caller gave
   std::set<std::string> told;         // what was remarked on, once each
+  std::map<std::string, std::uint64_t> unstated;   // missing values without a reason, by result
   std::map<std::string, DType> types;  // gamut/1: that of a result's first values
   gamut_file* file = nullptr;         // gamut/1
   bool added_to = false;              // `file` had a study before this writer
@@ -542,6 +553,8 @@ struct gamut_writer {
     DType dtype = DType::Float64;
     std::vector<std::int64_t> row;    // the shape of one row, without the rows
     std::int64_t values = 0, rows = 0;
+    std::optional<std::uint8_t> each;   // why those that are NaN are missing
+    std::uint64_t unstated = 0;         // those that say nothing of it
     std::vector<ex::QuantitySupply> others;   // the components after the first, which is the pending one
     std::optional<ex::Before> before;
   };
@@ -1058,6 +1071,34 @@ void check_stored(const Numbers& v, const std::vector<std::uint8_t>& codes, DTyp
   });
 }
 
+// Why each value of a result is missing, or nothing where all are there.  A NaN says so without a reason,
+// which `unstated` counts, unless the caller gave reasons for the values.
+std::vector<std::uint8_t> codes_of(const Numbers& v, const Quantity& q, const Why* why, const Where& where,
+                                   std::uint64_t& unstated) {
+  const bool each_told = why != nullptr && !why->each;
+  if (each_told) {
+    require(why->shape == v.shape, q.name + ": its reasons are " + shape_words(why->shape) + " and its values " + shape_words(v.shape) +
+                                       "; give one for each value, \"\" where there is one", q.name);
+  }
+  const std::uint8_t rest = why != nullptr && why->each ? *why->each : ex::kUnspecified;
+  std::vector<std::uint8_t> out;
+  v.visit([&](const auto* p, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) {
+      const auto x = static_cast<double>(p[i]);
+      const std::uint8_t code = each_told ? why->codes[i] : std::isnan(x) ? rest : std::uint8_t{ex::kPresent};
+      if (!std::isfinite(x) && !(std::isnan(x) && code != ex::kPresent)) {
+        throw Error("", q.name + " holds " + (std::isnan(x) ? "NaN" : "infinity") + where(i) +
+                            (std::isnan(x) ? ", and its reasons have none there" : ". A result that is not there is NaN"), q.name);
+      }
+      if (code == ex::kPresent) continue;
+      if (out.empty()) out.assign(n, ex::kPresent);
+      out[i] = code;
+      if (why == nullptr) ++unstated;
+    }
+  });
+  return out;
+}
+
 // A missing value is NaN, which is not negative.
 void check_deviations(const Numbers& v, const Quantity& q) {
   if (q.statistic != "std") return;
@@ -1360,6 +1401,7 @@ void assemble(const gamut_writer& w, gamut_exchange* x, const std::vector<Run>& 
           reasons.assign(n, v.reason);
         } else {
           bytes = as(v.values, t, c, q.columns());
+          for (std::size_t i = c; i < v.codes.size(); i += q.columns()) reasons.push_back(v.codes[i]);
         }
         write_values(x, at, t, bytes, reasons);
         at += n64(bytes.size() / dtype_size(t));
@@ -1935,6 +1977,12 @@ std::string by_column(const gamut_writer& w) {
                          "role, with the reason where it is missing";
 }
 
+// Said once for each result, when it is whole.
+std::string without_reason(std::uint64_t n, const std::string& name) {
+  return std::to_string(n) + (n == 1 ? " value" : " values") + " of " + name + (n == 1 ? " is" : " are") +
+         " NaN and nothing says why, so the file has the reason \"unspecified\"" + (n == 1 ? "" : " for them");
+}
+
 // The code of a reason that the caller gives, where `else_what` is what else could stand there.
 std::uint8_t reason_in(const std::string& word, const std::string& else_what, const std::string& path) {
   const auto at = std::find(std::begin(kReasonWords) + 1, std::end(kReasonWords), word);
@@ -2152,12 +2200,23 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
                                 : q.input()    ? " is missing; every run has its inputs" + by_column(w)
                                 : w.gamut1     ? " is missing; for a result that the run does not have, give NaN"
                                                : " is missing; for a result that the run does not have, give the reason, "
-                                                 "such as \"failed\""), q.name);
+                                                 "such as \"failed\", or NaN"), q.name);
     }
     Given& v = *at->second;
-    // In gamut/1 one NaN is how a run says that it has no value of a result, also of a field.
-    if (w.gamut1 && !q.input() && v.reason == ex::kPresent && v.values.shape.empty() && std::isnan(v.values.real(0))) {
-      v.reason = ex::kUnspecified;
+    const auto found_why = r.reasons.find(q.name);
+    const Why* why = found_why == r.reasons.end() ? nullptr : &found_why->second;
+    if (why != nullptr) {
+      require(!q.input(), q.name + " is an input, which is never missing" + by_column(w), q.name);
+      require(!w.gamut1, q.name + ": gamut/1 has no place for why a value is missing. Give NaN alone, and say it in a label; or use "
+                                  "format gamut/2, which keeps the reason", q.name);
+      require(v.reason == ex::kPresent, q.name + " is given as \"" + kReasonWords[v.reason] + "\" and has reasons too; give one of the "
+                                            "two", q.name);
+    }
+    // One NaN is how a run says that it has no value of a result, also of a field.
+    if (!q.input() && v.reason == ex::kPresent && v.values.shape.empty() && std::isnan(v.values.real(0)) &&
+        (w.gamut1 || q.dtype != DType::Int64) && (why == nullptr || why->each)) {
+      v.reason = why != nullptr ? *why->each : ex::kUnspecified;
+      if (why == nullptr && !w.gamut1) r.unstated[q.name] += values_in(w, q, r, w.known) * q.columns();
     }
     if (v.reason != ex::kPresent) {
       require(!q.input(), q.name + " is an input, which is never missing" + by_column(w), q.name);
@@ -2206,21 +2265,28 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
       const std::size_t each = v.values.size() / static_cast<std::size_t>(m->sites(q.place));
       return " at " + q.place + " " + std::to_string(n64(i / each) + w.first);
     };
+    if (!w.gamut1 && !q.input()) {
+      std::uint64_t unstated = 0;
+      v.codes = codes_of(v.values, q, why, where, unstated);
+      if (unstated > 0) r.unstated[q.name] += unstated;
+    }
     v.values.visit([&](const auto* p, std::size_t n) {
       for (std::size_t i = 0; i < n; ++i) {
         const auto x = static_cast<double>(p[i]);
-        if (std::isfinite(x) || (nan_allowed && std::isnan(x))) continue;
-        std::string advice;
-        if (q.input()) advice = ", and an input is a number";
-        else if (!w.gamut1) {
-          advice = ". For a result that the run does not have, give the reason, such as \"failed\". For a field that "
-                   "misses some values, add it as a column, with a reason for each";
-        }
-        throw Error("", q.name + " holds " + (std::isnan(x) ? "NaN" : "infinity") + where(i) + advice, q.name);
+        if (std::isfinite(x) || ((nan_allowed || !v.codes.empty()) && std::isnan(x))) continue;
+        throw Error("", q.name + " holds " + (std::isnan(x) ? "NaN" : "infinity") + where(i) +
+                            (q.input() ? ", and an input is a number" : ""), q.name);
       }
     });
-    if (!w.gamut1) check_stored(v.values, {}, q.dtype.value_or(v.values.dtype), q.name, where);
+    if (!w.gamut1) check_stored(v.values, v.codes, q.dtype.value_or(v.values.dtype), q.name, where);
     check_deviations(v.values, q);
+  }
+  for (const auto& [name, why] : r.reasons) {
+    const Quantity* q = quantity_named(w, name);
+    require(q != nullptr, name + " has reasons and is no declared result; " + known_names(w), name);
+    const auto on = r.meshes.find(q->mesh);
+    require(on == r.meshes.end() || on->second->none == ex::kPresent,
+            name + " has reasons, and the run has no " + q->mesh + ", so it has no values", name);
   }
   for (const LabelGiven& l : w.labels) {
     if (l.on_mesh()) continue;
@@ -2273,7 +2339,7 @@ void need_room(gamut_writer& w, const Run& r) {
     const Given& v = *r.values.at(q.name);
     auto& h = held[q.name];
     h.values += values_in(w, q, r, w.known) * q.columns();
-    h.masked = h.masked || v.reason != ex::kPresent;
+    h.masked = h.masked || v.reason != ex::kPresent || !v.codes.empty();
     h.wide = h.wide || (q.dtype ? *q.dtype != DType::Float32 : v.reason == ex::kPresent && v.values.dtype != DType::Float32);
     bytes += h.values * ((h.wide ? 8 : 4) + (h.masked ? 1 : 0));
   }
@@ -2372,6 +2438,7 @@ std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::strin
   for (auto at = r.meshes.begin(); at != r.meshes.end();) {
     at = w.mesh(at->first)->varies.empty() ? r.meshes.erase(at) : std::next(at);
   }
+  for (const auto& [name, n] : r.unstated) w.unstated[name] += n;
   if (id) w.ids.insert(*id);
   ++w.added;
   if (!w.gamut1) w.runs.push_back(std::move(r));
@@ -2525,17 +2592,29 @@ void add_part(gamut_writer& w, const Numbers& v, const std::uint8_t* reasons) {
     if (mesh != nullptr) out += ", " + q.place + " " + std::to_string(n64(i % per_row / (per_row / static_cast<std::size_t>(one.front()))) + w.first);
     return out;
   };
-  const std::vector<std::uint8_t> codes = reasons == nullptr ? std::vector<std::uint8_t>()
-                                                             : std::vector<std::uint8_t>(reasons, reasons + v.size());
   // Before anything is written, so that a refused part leaves nothing behind.
-  v.visit([&](const auto* p, std::size_t n) {
-    for (std::size_t i = 0; i < n; ++i) {
-      const auto x = static_cast<double>(p[i]);
-      if (std::isfinite(x) || (!codes.empty() && codes[i] != ex::kPresent)) continue;
-      throw Error("", q.name + " holds " + (std::isnan(x) ? "NaN" : "infinity") + where(i) +
-                          ". Give reasons with the values, which say why one is missing", q.name);
+  std::vector<std::uint8_t> codes;
+  std::uint64_t unstated = 0;
+  if (q.input()) {
+    require(reasons == nullptr || std::all_of(reasons, reasons + v.size(), [](std::uint8_t c) { return c == ex::kPresent; }),
+            q.name + " is an input, which is never missing. Without a role it can be, with the reason", q.name);
+    v.visit([&](const auto* p, std::size_t n) {
+      for (std::size_t i = 0; i < n; ++i) {
+        const auto x = static_cast<double>(p[i]);
+        if (std::isfinite(x)) continue;
+        throw Error("", q.name + " holds " + (std::isnan(x) ? "NaN" : "infinity") + where(i) + ", and an input is a number" +
+                            (std::isnan(x) ? ". Without a role it can be missing, with the reason" : ""), q.name);
+      }
+    });
+  } else {
+    Why why;
+    if (reasons != nullptr) {
+      why.shape = v.shape;
+      why.codes.assign(reasons, reasons + v.size());
     }
-  });
+    why.each = reasons == nullptr ? c.each : std::nullopt;
+    codes = codes_of(v, q, reasons != nullptr || c.each ? &why : nullptr, where, unstated);
+  }
   check_stored(v, codes, c.dtype, q.name, where);
   check_deviations(v, q);
   const std::size_t k = q.columns(), n = v.size() / k;
@@ -2546,6 +2625,7 @@ void add_part(gamut_writer& w, const Numbers& v, const std::uint8_t* reasons) {
   }
   c.values += n64(n);
   c.rows += rows;
+  c.unstated += unstated;
 }
 
 // Ends what was begun.  What it still lacks is said first, and can then be given; any other
@@ -2592,6 +2672,7 @@ void end_column(gamut_writer& w) {
       for (const ex::Support& m : w.columns->study.supports) {   // whose points it is, all of them by now
         if (!m.position_vector.empty() && m.position_vector == q.name) ex::position_components(w.columns->study, m);
       }
+      if (c.unstated > 0) tell(w.path, without_reason(c.unstated, q.name));
     }
   } catch (...) {
     w.drop();
@@ -2836,6 +2917,38 @@ int gamut_writer_text(gamut_writer* w, const char* name, const char* text, gamut
     v->reason = reason_in(t, which + n + " is a number, or why there is none", n);
     r.values[n] = std::move(v);
   }); });
+}
+
+int gamut_writer_reasons(gamut_writer* w, const char* name, int rank, const std::int64_t* shape, const std::uint8_t* reasons,
+                         gamut_error* err) {
+  return guarded(err, [&] { piece(w, [&](Run& r) {
+    const std::string n = given(name);
+    require(rank >= 0 && rank <= 16 && (rank == 0 || shape != nullptr), n + ": the shape of its reasons is NULL or has no such rank", n);
+    Why why;
+    why.shape.assign(shape, shape + rank);
+    const std::size_t all = product(why.shape);
+    require(all == 0 || reasons != nullptr, n + ": its reasons are NULL", n);
+    why.codes.assign(reasons, reasons + all);
+    require(r.reasons.emplace(n, std::move(why)).second, n + " has reasons twice", n);
+  }); });
+}
+
+int gamut_writer_reason(gamut_writer* w, const char* name, const char* reason, gamut_error* err) {
+  return guarded(err, [&] {
+    const std::string n = given(name);
+    const std::string what = "the reason why values of " + n + " are missing is one of these";
+    if (of(w).column && w->column->what == gamut_writer::Column::What::Quantity) {
+      auto& c = *w->column;
+      require(n == c.quantity.name, "the quantity that was begun is " + c.quantity.name + ", not " + n, n);
+      c.each = reason_in(given(reason), what, n);
+      return;
+    }
+    piece(w, [&](Run& r) {
+      Why why;
+      why.each = reason_in(given(reason), what, n);
+      require(r.reasons.emplace(n, std::move(why)).second, n + " has reasons twice", n);
+    });
+  });
 }
 
 int gamut_writer_mesh(gamut_writer* w, const char* mesh, const char* units, std::int64_t n_points, int dimensions, int dtype,
@@ -3188,6 +3301,7 @@ int gamut_writer_label(gamut_writer* w, const char* name, const gamut_tree* entr
 }
 
 int gamut_writer_end(gamut_writer* w, gamut_error* err) {
+  const DeliverNotices notices;
   return guarded(err, [&] { end_column(of(w)); });
 }
 
@@ -3250,6 +3364,10 @@ int gamut_writer_finish(gamut_writer* w, gamut_error* err) {
         throw;
       }
       w->runs.clear();
+      for (const Quantity& q : w->quantities) {
+        const auto at = w->unstated.find(q.name);
+        if (at != w->unstated.end()) tell(w->path, without_reason(at->second, q.name));
+      }
     }
     w->run.reset();
     w->state = State::Finished;

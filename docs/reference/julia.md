@@ -19,6 +19,7 @@ These read and write studies of both formats.
 |---|---|
 | `with gamut.create(path, inputs=..., results=..., meshes=...) as study:` | `GamutFile.create(path; inputs=..., results=..., meshes=...) do study` |
 | `study.add_run(values, mesh=m)` | `GamutFile.add_run!(study, values; mesh=m)` |
+| `study.add_run(values, reasons={"cp": "failed"})`, for `gamut/2` | `GamutFile.add_run!(study, values; reasons=(cp="failed",))` |
 | `study.add_run(values, mesh="failed")`, for `gamut/2` | `GamutFile.add_run!(study, values; mesh="failed")` |
 | `with gamut.open(path, "a") as study:`, for `gamut/1` | `GamutFile.open(path; mode="a") do study`, then the same `add_run!` |
 | `study.add_mesh`, `add_quantity`, `add_label`, for a study written by column | `GamutFile.add_mesh!`, `add_quantity!`, `add_label!` |
@@ -69,8 +70,10 @@ A number is stored as given or refused. `Float32` and `Float16` are stored as
 float32 where all values are given so, and other numbers as float64. Whole
 numbers are int64 where the declaration has `dtype=Int64`. `1//2` and `big"0.25"`
 are exact and are stored. `1//3`, `big"0.1"` and `pi` are refused. If the nearest
-value is meant, give `Float64(1//3)`. A `missing` value is refused too: give the
-reason, such as `"failed"`, or `NaN` in `gamut/1`.
+value is meant, give `Float64(1//3)`. A `missing` value is refused too: give `NaN`,
+and in `gamut/2` why in `reasons`, an array of words in the size of the values or one
+word for all that are NaN. A NaN without a reason is stored as `"unspecified"`, and the
+log says how many there are.
 
 A `GamutFile.Mesh` counts from 1 as well: `cell_connectivity` indexes `points`
 directly, and `cell_offsets` starts at 1. Two triangles are

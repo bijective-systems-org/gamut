@@ -3,6 +3,7 @@
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use gamut::study::{self, cells, node, row, row_id, rows, shape_id, Data, Entry, Mesh, Options, Reason, RunIds, Shapes, Values};
 use gamut::Array;
@@ -196,12 +197,12 @@ fn ids_shapes_and_studies_given_up() {
     };
     for (id, moved, shape_id) in [(30, 0.0, 7), (29, 1.0, 9), (28, 0.0, 7)] {
         let ids = RunIds { row_id: Some(id), shape_ids: &[("", shape_id)] };
-        assert_eq!(s.add_run_as(&[], &[("", &shape(moved, id as f64))], &ids).unwrap(), id);
+        assert_eq!(s.add_run_as(&[], &[("", &shape(moved, id as f64))], &ids, &[]).unwrap(), id);
     }
     let ids = RunIds { row_id: Some(1), shape_ids: &[("", 7)] };
-    assert!(refused(s.add_run_as(&[], &[("", &shape(5.0, 0.0))], &ids)).contains("differs from the shape 7"));
+    assert!(refused(s.add_run_as(&[], &[("", &shape(5.0, 0.0))], &ids, &[])).contains("differs from the shape 7"));
     let ids = RunIds { row_id: Some(1), shape_ids: &[("tail", 7)] };
-    assert!(refused(s.add_run_as(&[], &[("", &shape(0.0, 0.0))], &ids)).contains("tail"));
+    assert!(refused(s.add_run_as(&[], &[("", &shape(0.0, 0.0))], &ids, &[])).contains("tail"));
     s.close().unwrap();
     let r = study::open(&path).unwrap();
     assert_eq!((r.row_ids().unwrap(), r.find_rows(&[28]).unwrap()), (vec![30, 29, 28], vec![2]));
@@ -213,9 +214,143 @@ fn ids_shapes_and_studies_given_up() {
     assert_eq!((zone.shape, zone.values), (vec![], vec!["out".to_string()]));
 }
 
-// Why each row has no such mesh, in words.
+// Why the values of a name are missing, or rows have no such mesh, in words.
 fn why(s: &study::OpenStudy, name: &str) -> Vec<&'static str> {
     s.reasons(name, ..).unwrap().values.into_iter().map(Reason::word).collect()
+}
+
+// The notices about the files of one folder. The sink is that of the whole program, so
+// the test that takes it is alone in doing so.
+fn noticed(folder: &Folder, f: impl FnOnce()) -> Vec<String> {
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let (to, of) = (said.clone(), folder.path(""));
+    gamut::set_marking_notice(Some(Box::new(move |path: &str, text: &str| {
+        if path.starts_with(&of) {
+            to.lock().unwrap().push(text.to_owned());
+        }
+    })));
+    f();
+    gamut::set_marking_notice(None);
+    let said = said.lock().unwrap().clone();
+    said
+}
+
+#[test]
+fn values_that_are_missing_say_why() {
+    let folder = Folder::new("missing");
+    let nan = f64::NAN;
+    let declared = |path: &str| {
+        let mut s = study::create(&folder.path(path), "gamut/2").unwrap();
+        s.input("a", "1").unwrap();
+        s.result("cl", "1").unwrap();
+        s.result("cp", &[("units", "1".into()), ("at", "node".into())]).unwrap();
+        s.result("u", &[("units", "m s-1".into()), ("at", "node".into()), ("vector", ["x", "y"].into())]).unwrap();
+        s.mesh("wing", "m").unwrap();
+        s
+    };
+    let mut m = wing(0.0, 0.0);
+    m.point_data.clear();
+    m.cell_data.clear();
+    let cp = vec![0.0, nan, 2.0, nan];
+    let u = Array { shape: vec![4, 2], values: vec![0.0, 1.0, 2.0, 3.0, 4.0, nan, 6.0, 7.0] };
+    let run = [("a", Data::from(1.0)), ("cl", nan.into()), ("cp", cp.clone().into()), ("u", u.clone().into())];
+    let no_ids = RunIds::default();
+
+    let mut s = declared("counted");
+    let said = noticed(&folder, || {
+        s.add_run(&run, &[("", &m)]).unwrap();
+        s.add_run(&[("a", 2.0.into()), ("cl", 1.0.into()), ("cp", nan.into()), ("u", u.clone().into())], &[]).unwrap();
+        s.close().unwrap();
+    });
+    assert_eq!(said.len(), 3, "{said:?}");
+    for (line, what) in said.iter().zip(["1 value of cl is NaN and nothing says why", "6 values of cp are NaN", "2 values of u are NaN"]) {
+        assert!(line.contains(what), "{line}");
+    }
+    let r = study::open(&folder.path("counted")).unwrap();
+    assert_eq!((why(&r, "cl"), why(&r, "cp")[..4].to_vec()), (vec!["unspecified", ""], vec!["", "unspecified", "", "unspecified"]));
+
+    use Reason::{Failed, NotApplicable, Present, Withheld};
+    let mut s = declared("told");
+    let said = noticed(&folder, || {
+        let each = vec![Present, Failed, Present, NotApplicable];
+        let reasons = [("cl", "not applicable".into()), ("cp", each.into()), ("u", "not observed".into())];
+        s.add_run_as(&run, &[("", &m)], &no_ids, &reasons).unwrap();
+        let mut last = Array { shape: vec![4, 2], values: vec![Present; 8] };
+        last.values[5] = Withheld;
+        let mut on = m.clone();
+        on.point_data.insert("cp".into(), cp.clone().into());
+        let given = [run[0].clone(), ("cl", 2.0.into()), run[3].clone()];
+        s.add_run_as(&given, &[("wing", &on)], &no_ids, &[("cp", "failed".into()), ("u", last.into())]).unwrap();
+        s.close().unwrap();
+    });
+    assert_eq!(said, [""; 0]);
+    let r = study::open(&folder.path("told")).unwrap();
+    assert_eq!(r.reasons("cl", ..).unwrap().values, [NotApplicable, Present]);
+    assert_eq!(why(&r, "cl"), ["not applicable", ""]);
+    assert_eq!(why(&r, "cp"), ["", "failed", "", "not applicable", "", "failed", "", "failed"]);
+    let of_u = r.reasons("u", node(2)).unwrap();
+    assert_eq!((of_u.shape, of_u.values), (vec![2, 2], vec![Present, Reason::NotObserved, Present, Withheld]));
+    assert!(r.values::<f64>("cp", row(0).node(1)).unwrap()[0].is_nan());
+
+    let mut s = declared("refused");
+    let turned = Array { shape: vec![2, 4], values: vec![Failed; 8] };
+    let short = Array { shape: vec![4, 2], values: vec![Failed] };
+    for (what, reasons) in [
+        ("its reasons have none there", ("cp", vec![Present, Present, Present, Failed].into())),
+        ("A missing value is NaN", ("cp", vec![Failed; 4].into())),
+        ("its reasons are an array of 3 numbers and its values an array of 4 numbers", ("cp", vec![Failed; 3].into())),
+        ("its reasons are an array of 2 x 4 and its values an array of 4 x 2", ("u", turned.into())),
+        ("does not hold", ("u", short.into())),
+        ("not \"lost\"", ("cp", "lost".into())),
+        ("a is an input", ("a", "failed".into())),
+        ("cq has reasons and is no declared result", ("cq", "failed".into())),
+    ] {
+        let said = refused(s.add_run_as(&run, &[("", &m)], &no_ids, &[reasons]));
+        assert!(said.contains(what), "{said}");
+    }
+    let twice = [("cp", "failed".into()), ("cp", "withheld".into())];
+    assert!(refused(s.add_run_as(&run, &[("", &m)], &no_ids, &twice)).contains("cp has reasons twice"));
+    let mut input = run.clone();
+    input[0].1 = nan.into();
+    assert!(refused(s.add_run(&input, &[("", &m)])).contains("a holds NaN, and an input is a number"));
+    let mut one = study::create(&folder.path("one"), "gamut/1").unwrap();
+    one.result("cl", "1").unwrap();
+    let said = refused(one.add_run_as(&[("cl", nan.into())], &[], &no_ids, &[("cl", "failed".into())]));
+    assert!(said.contains("gamut/1 has no place for why a value is missing"), "{said}");
+
+    // By column.
+    let mut s = study::create(&folder.path("columns"), "gamut/2").unwrap();
+    s.n_rows(2).unwrap();
+    s.axis("k", &[("length", 2.into())]).unwrap();
+    let on = [("units", "1".into()), ("axes", ["k"].into()), ("role", "result".into())];
+    let two = Array { shape: vec![2, 2], values: vec![0.0, nan, nan, nan] };
+    let said = noticed(&folder, || s.add_quantity("b", &on, &two, &[]).unwrap());
+    assert_eq!(said.len(), 1);
+    assert!(said[0].contains("3 values of b are NaN and nothing says why"), "{said:?}");
+    let each = Array { shape: vec![2, 2], values: vec![Present, Failed, Withheld, NotApplicable] };
+    let said = noticed(&folder, || {
+        s.add_quantity("c", &on, &two, "failed").unwrap();
+        s.add_quantity("d", &on, &two, each.clone()).unwrap();
+        let parts = [(vec![0.0, nan].into(), vec![]), (vec![nan, nan].into(), vec![Withheld, NotApplicable])];
+        s.add_quantity_from("e", &on, parts, Some("failed")).unwrap();
+        for (what, result) in [
+            ("not \"lost\"", s.add_quantity("f", &on, &two, "lost")),
+            ("its reasons have none there", s.add_quantity("f", &on, &two, &[Present, Present, Failed, Failed])),
+            ("reasons have the shape", s.add_quantity("f", &on, &two, Array { shape: vec![1, 4], values: each.values.clone() })),
+            ("a reason for each value", s.add_quantity("f", &on, &two, &[Failed])),
+            ("an input is a number", s.add_quantity("f", &[("units", "1".into()), ("role", "design".into())], &vec![1.0, nan].into(), &[])),
+        ] {
+            let said = refused(result);
+            assert!(said.contains(what), "{said}");
+        }
+        s.add_quantity("f", "1", &vec![1.0, nan].into(), "not applicable").unwrap();
+    });
+    assert_eq!(said, [""; 0]);
+    s.close().unwrap();
+    let r = study::open(&folder.path("columns")).unwrap();
+    assert_eq!((why(&r, "b"), why(&r, "c")), (vec!["", "unspecified", "unspecified", "unspecified"], vec!["", "failed", "failed", "failed"]));
+    assert_eq!((r.reasons("d", ..).unwrap(), why(&r, "e")), (each, vec!["", "failed", "withheld", "not applicable"]));
+    assert_eq!(why(&r, "f"), ["", "not applicable"]);
 }
 
 #[test]
@@ -263,10 +398,10 @@ fn a_run_without_a_mesh_says_why() {
     let mut s = declared(&folder.path("shared"), Some("mesh"));
     for (m, id) in [("failed".into(), 7), ("failed".into(), 7), (solved(1.0), 8)] {
         let ids = RunIds { shape_ids: &[("", id)], ..Default::default() };
-        s.add_run_as(&mass(1.0), &[("", &m)], &ids).unwrap();
+        s.add_run_as(&mass(1.0), &[("", &m)], &ids, &[]).unwrap();
     }
     let ids = RunIds { shape_ids: &[("", 7)], ..Default::default() };
-    let said = refused(s.add_run_as(&mass(1.0), &[("", &solved(1.0))], &ids));
+    let said = refused(s.add_run_as(&mass(1.0), &[("", &solved(1.0))], &ids, &[]));
     assert!(said.contains("the shape 7 has points in this run, and is \"failed\""), "{said}");
     s.close().unwrap();
     let r = study::open(&folder.path("shared")).unwrap();
@@ -330,7 +465,7 @@ fn columns() {
     s.add_quantity("n", &[units("1")], &vec![1i64, 2, 3].into(), &[]).unwrap();
     s.add_quantity("cl", &[units("1"), ("role", "result".into())], &vec![1.0, f64::NAN, 3.0].into(), &one_failed).unwrap();
     let on = [units("Pa"), ("mesh", "wing".into()), ("at", "cell".into())];
-    s.add_quantity_from("p", &on, (0..3).map(|k| (vec![k as f32, 0.5].into(), vec![]))).unwrap();
+    s.add_quantity_from("p", &on, (0..3).map(|k| (vec![k as f32, 0.5].into(), vec![])), None).unwrap();
     let spectrum = Array { shape: vec![3, 2, 2], values: (0..12).map(f64::from).collect() };
     s.add_quantity("spectrum", &[units("Pa"), ("axes", ["frequency", "part"].into())], &spectrum, &[]).unwrap();
     let varies = |what: &str| [("units", "m".into()), ("varies", what.into())];
@@ -381,7 +516,7 @@ fn what_is_given_twice_is_refused() {
         assert!(refused(s.add_run(&a, &[(mesh, &m), (mesh, &m)])).contains("is given twice"));
         assert!(refused(s.add_run(&a, &[(mesh, &m), ("", &m)])).contains("is given twice"));
         let ids = RunIds { row_id: None, shape_ids: &[("", 7), ("", 8)] };
-        assert!(refused(s.add_run_as(&a, &[("", &m)], &ids)).contains("is given twice"));
+        assert!(refused(s.add_run_as(&a, &[("", &m)], &ids, &[])).contains("is given twice"));
         assert_eq!(s.add_run(&a, &[("", &m)]).unwrap(), 0);
         s.close().unwrap();
     }
@@ -541,7 +676,7 @@ fn a_refused_run_leaves_the_study_to_be_finished() {
             assert!(refused(s.add_run(&[("c\0l", 1.0.into())], &[("", &good())])).contains("NUL"));
             assert!(refused(s.add_run(&[("cl", vec!["failed", "failed"].into())], &[("", &good())])).contains("one category"));
             let ids = RunIds { row_id: None, shape_ids: &[("tail", 1)] };
-            assert!(refused(s.add_run_as(&cl(1.0), &[("", &good())], &ids)).contains("tail"));
+            assert!(refused(s.add_run_as(&cl(1.0), &[("", &good())], &ids, &[])).contains("tail"));
             s.add_run(&cl(1.0 + f64::from(k)), &[("", &good())]).unwrap();
         }
         // One that is the last thing before the file is finished.
@@ -642,10 +777,10 @@ fn vectors_in_parts_and_a_panic_between_them() {
     };
     let (four, three) = (part(&[4, 2], 0), part(&[3, 2], 10));
     let wrong = [(three.clone(), vec![]), (four.clone(), vec![])];
-    assert!(refused(s.add_quantity_from("u", &on("own"), wrong)).contains("4 x 2"));
+    assert!(refused(s.add_quantity_from("u", &on("own"), wrong, None)).contains("4 x 2"));
     // A panic of the caller's code goes on, and leaves the study as it was.
     let parts = (0..2).map(|k| if k == 0 { (part(&[4, 2], 0), vec![]) } else { panic!("the solver's") });
-    assert!(catch_unwind(AssertUnwindSafe(|| s.add_quantity_from("u", &on("own"), parts))).is_err());
+    assert!(catch_unwind(AssertUnwindSafe(|| s.add_quantity_from("u", &on("own"), parts, None))).is_err());
     let varies = [("units", "m".into()), ("varies", "points".into())];
     let shape = |k| if k == 0 { wing(0.0, 0.0) } else { panic!("the mesher's") };
     let (each, none) = (Shapes::default(), study::Counts::default());
@@ -655,9 +790,9 @@ fn vectors_in_parts_and_a_panic_between_them() {
     last.values[5] = f64::NAN;
     let mut why = vec![Reason::Present; 6];
     why[5] = Reason::Failed;
-    s.add_quantity_from("u", &on("own"), [(four.clone(), vec![]), (last, why.clone())]).unwrap();
+    s.add_quantity_from("u", &on("own"), [(four.clone(), vec![]), (last, why.clone())], None).unwrap();
     let one = Array { shape: vec![1, 4, 2], values: four.values.clone() };
-    s.add_quantity_from("v", &on("same"), [(one, vec![]), (four.clone(), vec![])]).unwrap();
+    s.add_quantity_from("v", &on("same"), [(one, vec![]), (four.clone(), vec![])], None).unwrap();
     s.close().unwrap();
     let r = study::open_with(&folder.path("v"), &Options::new().check_all()).unwrap();
     assert_eq!((r.names("vectors").unwrap(), r.names("meshes").unwrap()), (vec!["u".into(), "v".into()], vec!["own".to_string(), "same".into()]));

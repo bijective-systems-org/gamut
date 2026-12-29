@@ -233,6 +233,15 @@ GAMUT_API int gamut_writer_start(gamut_writer* w, gamut_error* err);
 GAMUT_API int gamut_writer_run(gamut_writer* w, gamut_error* err);
 GAMUT_API int gamut_writer_value(gamut_writer* w, const char* name, int dtype, int rank,
                                  const int64_t* shape, const void* values, gamut_error* err);
+/* Why some values of a result are missing (gamut/2): a GAMUT_EXCHANGE_* reason code for
+ * each, in the shape of the values, which are NaN where one is missing; or one
+ * reason, in the words of gamut_writer_text, for all that are NaN.  The values come from
+ * gamut_writer_value or from the mesh.  Without either, NaN is stored as "unspecified",
+ * and once the study is finished a notice says how many there are of each result. */
+GAMUT_API int gamut_writer_reasons(gamut_writer* w, const char* name, int rank,
+                                   const int64_t* shape, const uint8_t* reasons, gamut_error* err);
+GAMUT_API int gamut_writer_reason(gamut_writer* w, const char* name, const char* reason,
+                                  gamut_error* err);
 /* The category of a label, or why the run has no value of a result: "not
  * observed", "failed", "withheld", "unspecified" or "not applicable".  gamut/1
  * keeps no reason, so it takes "unspecified" alone, or NaN. */
@@ -308,7 +317,11 @@ GAMUT_API int gamut_writer_no_shape(gamut_writer* w, const char* reason, gamut_e
  *
  * Each part is some whole rows, [k, nodes or cells, axes..., components], or one
  * row without its first dimension.  Where the mesh is another in each row, a
- * part is one row.  A part that is refused leaves those before it. */
+ * part is one row.  A part that is refused leaves those before it.
+ *
+ * reasons has a code for each value, or is NULL.  A value that is NaN is then
+ * stored as "unspecified", or with what gamut_writer_reason said after the
+ * quantity was begun, and gamut_writer_end tells how many said nothing. */
 GAMUT_API int gamut_writer_begin_quantity(gamut_writer* w, const char* name,
                                           const gamut_tree* entries, int dtype, gamut_error* err);
 GAMUT_API int gamut_writer_part(gamut_writer* w, int dtype, int rank, const int64_t* shape,

@@ -946,17 +946,16 @@ class Calls {
                                                               : GAMUT_INT64;
       call([&](gamut_error* e) { return gamut_writer_begin_quantity(h, name.c_str(), d.tree.t, dtype, e); });
       w.rank = d.rank;
+    } else if (cmd == "writer_reason") {   // name, one word for all that are NaN
+      reason(h, text(arg(2), "the name"), arg(3));
     } else if (cmd == "writer_part") {   // name, values, reason codes or [], whether it is all rows
       const std::string name = text(arg(2), "the name");
       const std::size_t rank = w.rank + (mxIsLogicalScalarTrue(arg(5)) ? 1 : 0);
       const Numbers v = numbers(arg(3), name, rank);
       std::vector<uint8_t> reasons;
       if (!is_none(arg(4))) {
-        if (!mxIsUint8(arg(4))) usage(name + ": reasons are words, or uint8 codes");
         if (extents(arg(4)) != extents(arg(3))) usage(name + ": reasons have the size of the values");
-        reasons.resize(mxGetNumberOfElements(arg(4)));
-        const auto* p = static_cast<const uint8_t*>(mxGetData(arg(4)));
-        each(v.shape, [&](std::size_t c, std::size_t m) { reasons[c] = p[m]; });
+        reasons = codes_in(arg(4), name, v.shape);
       }
       call([&](gamut_error* e) {
         return gamut_writer_part(h, v.dtype, static_cast<int>(v.shape.size()), address(v.shape), address(v.bytes),
@@ -990,6 +989,19 @@ class Calls {
     return true;
   }
 
+  // Why values are missing: one word for all that are NaN, or the codes of an array in C order.
+  static void reason(gamut_writer* h, const std::string& name, const mxArray* why) {
+    const std::string word = text(why, name + ": the reason");
+    call([&](gamut_error* e) { return gamut_writer_reason(h, name.c_str(), word.c_str(), e); });
+  }
+  static std::vector<uint8_t> codes_in(const mxArray* a, const std::string& name, const std::vector<int64_t>& shape) {
+    if (!mxIsUint8(a)) usage(name + ": reasons are words, or uint8 codes");
+    std::vector<uint8_t> codes(mxGetNumberOfElements(a));
+    const auto* p = static_cast<const uint8_t*>(mxGetData(a));
+    each(shape, [&](std::size_t c, std::size_t m) { codes[c] = p[m]; });
+    return codes;
+  }
+
   static void note(gamut_writer* h, const std::string& key, const mxArray* v) {
     Tree t;
     call([&](gamut_error* e) { return gamut_tree_new(&t.t, e); });
@@ -1008,7 +1020,8 @@ class Calls {
   }
 
   // names, their values, the meshes (a struct array of name, mesh or why there is none, and shapeId), rowId
-  // or []; the ID of the row and what the core remarks on.
+  // or [], and where values are missing the names of results and why, for each; the ID of the row
+  // and what the core remarks on.
   template <class Arg>
   void add_run(Writer& w, int nlhs, mxArray* plhs[], Arg arg) {
     gamut_writer* h = w.study.get();
@@ -1024,6 +1037,11 @@ class Calls {
   void add_begun(Writer& w, int nlhs, mxArray* plhs[], Arg arg) {
     gamut_writer* h = w.study.get();
     const std::vector<std::string> names = texts(arg(2), "the names of the values");
+    const std::vector<std::string> missing = is_none(arg(6)) ? std::vector<std::string>() : texts(arg(6), "the names of the reasons");
+    const auto each_told = [&](const std::string& name) {   // with a code for each value
+      const std::size_t i = std::find(missing.begin(), missing.end(), name) - missing.begin();
+      return i < missing.size() && mxGetCell(arg(7), i) != nullptr && !is_text(mxGetCell(arg(7), i));
+    };
     for (std::size_t i = 0; i < names.size(); ++i) {
       const std::string& name = names[i];
       const mxArray* v = mxGetCell(arg(3), i);
@@ -1035,11 +1053,29 @@ class Calls {
         call([&](gamut_error* e) { return gamut_writer_text(h, name.c_str(), one.front().c_str(), e); });
         continue;
       }
+      // One NaN is a run without the result, also where that has a mesh or axes.
+      const bool absent = (mxIsDouble(v) || mxIsSingle(v)) && mxGetNumberOfElements(v) == 1 && std::isnan(mxGetScalar(v)) &&
+                          !each_told(name);
       // The core refuses a name that is not declared, whatever its value.
-      const Numbers n = known == w.names.end() ? unknown({}) : numbers(v, name, known->second.rank);
+      const Numbers n = known == w.names.end() ? unknown({}) : numbers(v, name, absent ? 0 : known->second.rank);
       call([&](gamut_error* e) {
         return gamut_writer_value(h, name.c_str(), n.dtype, static_cast<int>(n.shape.size()), address(n.shape),
                                   address(n.bytes), e);
+      });
+    }
+    for (std::size_t i = 0; i < missing.size(); ++i) {
+      const std::string& name = missing[i];
+      const mxArray* why = mxGetCell(arg(7), i);
+      if (why != nullptr && is_text(why)) {
+        reason(h, name, why);
+        continue;
+      }
+      if (why == nullptr) usage(name + " has no reasons");
+      const auto known = w.names.find(name);
+      const std::vector<int64_t> shape = shape_in(why, known == w.names.end() ? 0 : known->second.rank);
+      const std::vector<uint8_t> codes = codes_in(why, name, shape);
+      call([&](gamut_error* e) {
+        return gamut_writer_reasons(h, name.c_str(), static_cast<int>(shape.size()), address(shape), address(codes), e);
       });
     }
     const mxArray* meshes = arg(4);

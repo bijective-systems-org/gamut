@@ -22,7 +22,8 @@ The module `gamut::study` reads and writes studies of both formats.
 | `notes={"solver": "OpenFOAM"}` | `study.note("solver", "OpenFOAM")?` |
 | `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")?`, `study.set("title", "Polar")?` |
 | `study.add_run(values, mesh=m)` | `study.add_run(&[("gamma", 0.5.into()), ("cp", cp.into())], &[("", &m)])?` |
-| `study.add_run(values, row_id=7)` | `study.add_run_as(&values, &meshes, &RunIds { row_id: Some(7), ..Default::default() })?` |
+| `study.add_run(values, row_id=7)` | `study.add_run_as(&values, &meshes, &RunIds { row_id: Some(7), ..Default::default() }, &[])?` |
+| `study.add_run(values, mesh=m, reasons={"cp": "failed"})` | `study.add_run_as(&values, &[("", &m)], &RunIds::default(), &[("cp", "failed".into())])?` |
 | `study.add_run(values, mesh="failed")`, `meshes={"wing": "failed"}` | `study.add_run(&values, &[("", &"failed".into())])?`, `&[("wing", &"failed".into())]` |
 | `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)?`, or `study.row_ids(&ids)?`, then `add_mesh`, `add_meshes`, `add_quantity`, `add_label`; `add_quantity_from` takes parts |
 | `gamut.open(path, "a")`, then `add_run` | `add_to(path)?`, then `study.add_run` |
@@ -48,6 +49,13 @@ number that `f64` holds exactly. Another type is read as it is stored, `i64` or
 values are numbers, a `Vec`, a `gamut::Array`, or a text for a category or the
 reason of a missing result. `study.remarks()` lists what a call remarked on, such
 as arrays that were left out, which stderr shows too.
+
+A missing value is NaN. In `gamut/2` a run gives the reason, such as
+`"failed".into()`, in place of a whole result. For an array that misses some values,
+`add_run_as` takes last one word for all that are NaN, or a `Reason` for each value,
+`Reason::Present` where there is one. `add_quantity` takes the same after the values,
+or `&[]`. A NaN without a reason is stored as `"unspecified"`, and a notice on stderr
+says how many there are.
 
 Numbers are stored as float64, or as float32 or int64 where the declaration says
 `("dtype", "float32".into())` or `("dtype", "int64".into())`, and a result also as

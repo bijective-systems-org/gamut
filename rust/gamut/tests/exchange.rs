@@ -2354,6 +2354,7 @@ fn version_3_1() {
             "p",
             &[("units", "Pa".into()), ("mesh", "mesh".into())],
             [(vec![0.0f32, 1.0].into(), vec![]), (vec![2.0, f32::NAN, 4.0].into(), vec![Reason::Present, Reason::Failed, Reason::Present])],
+            None,
         )
         .unwrap();
         drop(add);

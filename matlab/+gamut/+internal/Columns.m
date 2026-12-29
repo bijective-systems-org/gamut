@@ -126,11 +126,13 @@ classdef (Abstract) Columns < handle
             %   are stored as double, whole ones too, or as single where all of
             %   them are given so.
             %
-            %   A missing value is NaN with its reason beside it in reasons, a
-            %   string array of the same size: "" where there is one, "not
-            %   observed", "failed", "withheld", "unspecified" or "not applicable";
-            %   or the uint8 codes of gamutexchange. A part with missing values is
-            %   then the cell {values, reasons}.
+            %   A missing value is NaN. reasons says why, for each in a string
+            %   array of the same size, "" where there is a value: "not observed",
+            %   "failed", "withheld", "unspecified" or "not applicable", or the
+            %   uint8 codes of gamutexchange; or it is one of these words, which
+            %   all the values that are NaN have. A part can be the cell {values,
+            %   reasons}. A NaN without a reason is stored as "unspecified", and
+            %   the warning gamut:remark says how many there are.
             %
             %   lower and upper are the bounds of an input, and runGroup the group
             %   label of a time. of says what it describes, with statistic "std" or
@@ -142,12 +144,13 @@ classdef (Abstract) Columns < handle
                 'vector', 'of', 'statistic', 'q', 'method', 'withRespectTo', 'runGroup', 'longName', 'description'}, ...
                 'addQuantity');
             [reasons, o] = taken(o, 'reasons');
+            every = isOneWord(reasons);                  % for all that are NaN, in parts too
             o.units = units;
             whole = ~iscell(values) && ~isa(values, 'function_handle');
             if whole
                 n = 1;
-                next = @(k) {values, reasons};
-            elseif ~isempty(reasons)
+                if every, next = @(k) values; else, next = @(k) {values, reasons}; end
+            elseif ~isempty(reasons) && ~every
                 error('gamut:usage', '%s: give the reasons of parts with each part, as {values, reasons}', what);
             elseif iscell(values)
                 n = numel(values);
@@ -163,6 +166,7 @@ classdef (Abstract) Columns < handle
             if n > 0 && ~asked, part = pair(next(1), what); end
             run('writer_begin_quantity', name, o, part{1}(1:0));
             undo = onCleanup(@() run('writer_drop'));    % nothing, once it is ended
+            if every, run('writer_reason', name, reasons); end
             for k = 1:n
                 if k > 1 || asked, part = pair(next(k), what); end
                 run('writer_part', name, part{:}, whole);
@@ -228,19 +232,18 @@ if isnumeric(part{2})
     part{2} = [];
     return
 end
-words = string(part{2});
-if ~isequal(size(words), size(part{1}))
+codes = gamut.internal.reasonCodes(part{2}, what);
+if isOneWord(part{2})             % for all that are NaN
+    part{2} = codes * uint8(isnan(part{1}));
+    return
+end
+if ~isequal(size(codes), size(part{1}))
     error('gamut:usage', '%s: reasons are %s and the values %s; give one for each value', what, ...
-        join(string(size(words)), ' x '), join(string(size(part{1})), ' x '));
+        join(string(size(codes)), ' x '), join(string(size(part{1})), ' x '));
 end
-if any(ismissing(words(:)))
-    error('gamut:usage', '%s: a reason is a missing string; give "" where there is a value', what);
+part{2} = codes;
 end
-known = ["", "not observed", "failed", "withheld", "unspecified", "not applicable"];   % in the order of their codes, from 0
-[found, code] = ismember(words, known);
-if ~all(found(:))
-    bad = words(~found);
-    error('gamut:usage', '%s: the reason "%s" is none of "", "%s"', what, bad(1), join(known(2:end), '", "'));
-end
-part{2} = uint8(code - 1);
+
+function yes = isOneWord(why)
+yes = ischar(why) || isstring(why) && isscalar(why);
 end

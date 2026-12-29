@@ -104,6 +104,117 @@ def test_late_results_do_not_contradict_it(tmp_path):
     assert gamut.open(tmp_path / "with.gamut").reasons("hinge_moment").tolist() == ["not applicable", ""]
 
 
+# --- some values of a run ---------------------------------------------------------------
+
+
+def taps(path, **more):
+    return gamut.create(path, format="gamut/2", inputs={"alpha": {"units": "degree", "role": "condition"}},
+                        results={"cl": "1", "cp": {"units": "1", "at": "node"}, "cp_std": {"units": "1", "at": "node", "of": "cp", "statistic": "std"},
+                                 "u": {"units": "m s-1", "at": "node", "vector": ["x", "y"]}, "peaks": {"units": "Hz", "axes": ["mode"]}},
+                        axes={"mode": 3}, meshes={"wing": {"units": "m"}}, **more)
+
+
+FULL = {"cl": 0.5, "cp": np.arange(4.0), "cp_std": np.ones(4), "u": np.arange(8.0).reshape(4, 2), "peaks": np.array([1.0, 2.0, 3.0])}
+
+
+def test_nan_is_a_missing_result_and_is_counted(tmp_path, capfd):
+    path = tmp_path / "s.gamut"
+    cp, u = np.array([0.0, NAN, 2.0, NAN]), np.arange(8.0).reshape(4, 2)
+    u[2, 1] = NAN
+    with taps(path) as study:
+        study.add_run({"alpha": 0.0, **FULL}, mesh=square(2))
+        study.add_run({"alpha": 1.0, **FULL, "cl": NAN, "cp": cp, "cp_std": np.array([1.0, NAN, 1.0, 1.0]), "u": u})
+        study.add_run({"alpha": 2.0, **FULL, "cp": NAN})       # one NaN for a whole field, as in gamut/1
+        assert "NaN" not in capfd.readouterr().err
+    said = capfd.readouterr().err.splitlines()
+    assert said == ['gamut: 1 value of cl is NaN and nothing says why, so the file has the reason "unspecified"',
+                    'gamut: 6 values of cp are NaN and nothing says why, so the file has the reason "unspecified" for them',
+                    'gamut: 1 value of cp_std is NaN and nothing says why, so the file has the reason "unspecified"',
+                    'gamut: 1 value of u is NaN and nothing says why, so the file has the reason "unspecified"']
+    study = gamut.open(path)
+    x = "unspecified"
+    assert study.reasons("cl").tolist() == ["", x, ""]
+    assert study.reasons("cp").tolist() == [[""] * 4, ["", x, "", x], [x] * 4]
+    assert study.reasons("u", rows=1).tolist() == [["", ""], ["", ""], ["", x], ["", ""]]
+    np.testing.assert_array_equal(study.values("cp", rows=1), cp)
+    np.testing.assert_array_equal(study.values("u", rows=1), u)
+    assert "peaks" not in str(study).split("missing values in")[1]
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_reasons_beside_the_values(tmp_path, capfd, dtype):
+    path = tmp_path / "s.gamut"
+    cp, u = np.array([0.0, NAN, 2.0, NAN], dtype), np.arange(8.0).reshape(4, 2)
+    u[2, 1] = NAN
+    with taps(path) as study:
+        study.add_run({"alpha": 0.0, **FULL, "cp": cp, "u": u, "peaks": [1.0, NAN, NAN]}, mesh=square(2),
+                      reasons={"cp": ["", "failed", "", "withheld"], "u": "not observed", "peaks": [0, 5, 5]})
+        # One word for a result that misses nothing in this run says what a missing one would have been.
+        study.add_run({"alpha": 1.0, **FULL}, reasons={"cp": "failed", "cl": "failed"})
+        study.add_run({"alpha": 2.0, **FULL, "cl": NAN, "cp": NAN}, reasons={"cp": "failed", "cl": "not applicable"})
+        study.add_run({"alpha": 3.0, **{k: v for k, v in FULL.items() if k != "cp"}},
+                      mesh=square(2, point_data={"cp": cp}), reasons={"cp": ["", "failed", "", "withheld"]})
+    assert "nothing says why" not in capfd.readouterr().err
+    study = gamut.open(path)
+    assert study.reasons("cp").tolist() == [["", "failed", "", "withheld"], [""] * 4, ["failed"] * 4, ["", "failed", "", "withheld"]]
+    assert study.reasons("u", rows=0).tolist() == [["", ""], ["", ""], ["", "not observed"], ["", ""]]
+    assert study.reasons("peaks", rows=0).tolist() == ["", "not applicable", "not applicable"]
+    assert study.reasons("cl").tolist() == ["", "", "not applicable", ""]
+    np.testing.assert_array_equal(study.values("cp", rows=0), cp)
+
+
+def test_reasons_that_do_not_fit_the_values(tmp_path):
+    with taps(tmp_path / "s.gamut") as study:
+        cp = np.array([0.0, NAN, 2.0, 3.0])
+        run = {"alpha": 0.0, **FULL, "cp": cp}
+        for words, change, reasons in (
+                ("holds NaN at node 1, and its reasons have none there", {}, {"cp": ["", "", "failed", ""]}),
+                ("and a reason why it is missing. A missing value is NaN", {}, {"cp": ["failed", "failed", "", ""]}),
+                ("its reasons are an array of 3 numbers and its values an array of 4 numbers", {}, {"cp": ["", "failed", ""]}),
+                ("its reasons are an array of 2 x 4 and its values an array of 4 x 2", {}, {"u": np.full((2, 4), "")}),
+                ("lost", {}, {"cp": "lost"}), ("lost", {}, {"cp": ["", "lost", "", ""]}),
+                ("alpha is an input", {}, {"alpha": "failed"}), ("cq has reasons and is no declared result", {}, {"cq": "failed"}),
+                ("alpha holds NaN, and an input is a number", {"alpha": NAN}, {}), ("cp holds infinity at node 2", {"cp": [0, 1, np.inf, 2]}, {"cp": "failed"}),
+                ('cl is given as "failed" and has reasons too', {"cl": "failed"}, {"cl": "withheld"})):
+            refused(words, study.add_run, {**run, **change}, mesh=square(2), reasons=reasons)
+        with pytest.raises(TypeError, match="reasons gives those of each result by its name"):
+            study.add_run(run, mesh=square(2), reasons="failed")
+        study.add_run(run, mesh=square(2), reasons={"cp": "failed"})
+    with gamut.create(tmp_path / "one.gamut", inputs={"alpha": {"units": "degree", "role": "condition"}}, results={"cl": "1"}) as study:
+        refused("gamut/1 has no place for why a value is missing", study.add_run, {"alpha": 1.0, "cl": NAN}, reasons={"cl": "failed"})
+        study.add_run({"alpha": 1.0, "cl": NAN})
+
+
+def test_a_whole_number_is_never_missing(tmp_path):
+    with gamut.create(tmp_path / "s.gamut", format="gamut/2", results={"n": {"units": "1", "dtype": "int64"}}) as study:
+        refused("n is int64", study.add_run, {"n": NAN})
+        refused("n is int64", study.add_run, {"n": "failed"})
+        study.add_run({"n": 3})
+
+
+def test_a_column_takes_them_in_the_same_way(tmp_path, capfd):
+    path = tmp_path / "s.gamut"
+    cp = np.array([[0.0, NAN], [1.0, 2.0], [NAN, NAN]])
+    with gamut.create(path, format="gamut/2", n_rows=3, axes={"k": 2}) as study:
+        study.add_quantity("a", "1", cp, axes=["k"], role="result")
+        assert '3 values of a are NaN' in capfd.readouterr().err
+        study.add_quantity("b", "1", cp, axes=["k"], role="result", reasons="failed")
+        study.add_quantity("c", "1", iter(cp), axes=["k"], role="result", reasons="failed")
+        study.add_quantity("d", "1", iter([(cp[:2], "withheld"), (cp[2:], [["failed", "not observed"]])]), axes=["k"])
+        assert not capfd.readouterr().err
+        refused("e holds NaN in row 0", study.add_quantity, "e", "1", [NAN, 1.0, 2.0], role="design")
+        refused("Without a role it can be", study.add_quantity, "e", "1", [NAN, 1.0, 2.0], role="design", reasons=["failed", "", ""])
+        refused("its reasons have none there", study.add_quantity, "e", "1", [NAN, 1.0, 2.0], role="result", reasons=["", "", ""])
+        refused("lost", study.add_quantity, "e", "1", [NAN, 1.0, 2.0], reasons="lost")
+        study.add_quantity("e", "1", [NAN, 1.0, 2.0], reasons="not applicable")
+    study = gamut.open(path)
+    x, f = "unspecified", "failed"
+    assert study.reasons("a").tolist() == [["", x], ["", ""], [x, x]]
+    assert study.reasons("b").tolist() == study.reasons("c").tolist() == [["", f], ["", ""], [f, f]]
+    assert study.reasons("d").tolist() == [["", "withheld"], ["", ""], [f, "not observed"]]
+    assert study.names("other") == ["d", "e"]
+
+
 # --- a run without a mesh -------------------------------------------------------------------
 
 

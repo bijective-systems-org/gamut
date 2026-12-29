@@ -1053,6 +1053,11 @@ s.addQuantity('blocks', 'm', @(k) reshape(blocks(k, :, :), 2, 3), 'mesh', 'wing'
 ok(isequal(s.block('blocks', s.rows()), blocks) && isequal(gamut.OpenStudy(s).values('blocks'), blocks), 'parts of several axes');
 s.addSupport('floor', 'm', int64([1; 2]), [0 0; 1 0]);
 ok(isequal(s.names('quantities'), {'lift_to_drag'; 'p'; 'w'; 'blocks'}), 'a refused quantity leaves nothing behind');
+said = regexprep(evalc('s.addQuantity(''gap'', ''1'', [NaN; 1]);'), '\s+', ' ');
+ok(count(said, '1 value of gap is NaN and nothing says why') == 1, 'a NaN without a reason is told once');
+said = evalc('s.addQuantity(''none'', ''1'', [NaN; 1], ''reasons'', ''not applicable'');');
+[~, codes] = s.reasons('none');
+ok(isempty(said) && isequal(codes, uint8([5; 0])), 'one reason for all that are NaN');
 flat = [0 0; 1 0; 0 1];
 q = gamutexchange.newStudy();
 q.setRows(int64([5; 9]));

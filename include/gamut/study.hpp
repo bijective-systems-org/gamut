@@ -268,6 +268,15 @@ inline const char* reason_word(int code) {
 
 namespace detail {
 
+inline uint8_t reason_code(const std::string& word) {
+  std::string all;
+  for (uint8_t code = GAMUT_EXCHANGE_PRESENT; code <= GAMUT_EXCHANGE_NOT_APPLICABLE; ++code) {
+    if (word == reason_word(code)) return code;
+    all += std::string(all.empty() ? "" : ", ") + "\"" + reason_word(code) + "\"";
+  }
+  throw Error("", "the reason \"" + word + "\" is none of " + all);
+}
+
 struct Tree {
   gamut_tree* t = nullptr;
   Tree() = default;
@@ -694,8 +703,8 @@ class Entries : public Named<Entry> {
   Entries(const std::string& units) { emplace("units", units); }
 };
 
-// What a run has under one name: a number, an array, the category of a label, or
-// for a result that is missing in gamut/2 its reason, such as "failed", and in gamut/1 NaN.
+// What a run has under one name: a number, an array, or the category of a label.  A
+// result that the run does not have is NaN, or in gamut/2 the reason, such as "failed".
 class RunValue {
  public:
   RunValue(double v) : data_(std::vector<int64_t>{}, std::vector<double>{v}) {}
@@ -718,6 +727,34 @@ class RunValue {
 };
 
 using Run = Named<RunValue>;
+
+// Why values of a result are missing (gamut/2): one word for all that are NaN, such as
+// "failed"; or in the shape of the values a word for each, "" where there is one, or a
+// GAMUT_EXCHANGE_* code, as OpenStudy::reasons gives them.
+class Reasons {
+ public:
+  Reasons() = default;
+  Reasons(const char* word) : word_(detail::words(word)) {}
+  Reasons(std::string word) : word_(std::move(word)) {}
+  Reasons(std::initializer_list<const char*> words) {
+    codes_.shape = {static_cast<int64_t>(words.size())};
+    for (const char* word : words) codes_.values.push_back(detail::reason_code(detail::words(word)));
+  }
+  Reasons(const std::vector<std::string>& words) : Reasons(Array<std::string>{{static_cast<int64_t>(words.size())}, words}) {}
+  Reasons(const Array<std::string>& words) {
+    codes_.shape = words.shape;
+    for (const std::string& word : words.values) codes_.values.push_back(detail::reason_code(word));
+  }
+  Reasons(std::initializer_list<uint8_t> codes) : Reasons(std::vector<uint8_t>(codes)) {}
+  Reasons(std::vector<uint8_t> codes) : codes_{{static_cast<int64_t>(codes.size())}, std::move(codes)} {}
+  Reasons(Array<uint8_t> codes) : codes_(std::move(codes)) {}
+
+ private:
+  friend class NewStudy;
+  std::optional<std::string> word_;
+  Array<uint8_t> codes_;
+  const char* word() const { return word_ ? detail::text(*word_) : nullptr; }
+};
 
 // How the numbers of a run and its shapes are given (gamut/2).
 struct RunIds {
@@ -813,14 +850,22 @@ class NewStudy {
   // run has a mesh of its own in gamut/2, a run without one says why in its place, as
   // add_run(values, "failed"), and leaves out the results on it.  Returns the ID of
   // its row.  A run that is refused leaves nothing behind.
-  int64_t add_run(const Run& values, const RunIds& ids = {}) { return add(values, {}, ids); }
-  int64_t add_run(const Run& values, const Mesh& mesh, const RunIds& ids = {}) {
-    return add(values, {{std::string(), &mesh}}, ids);
+  //
+  // A field can miss some of its values, which are then NaN.  In gamut/2 reasons says
+  // why, by the name of the result, as add_run(values, mesh, {}, {{"cp", "failed"}}).
+  // A NaN without a reason is stored as "unspecified", and close says how many there
+  // are of each result, on stderr or to the function of set_marking_notice.
+  int64_t add_run(const Run& values, const RunIds& ids = {}, const Named<Reasons>& reasons = {}) {
+    return add(values, {}, ids, reasons);
   }
-  int64_t add_run(const Run& values, const Named<Mesh>& meshes, const RunIds& ids = {}) {
+  int64_t add_run(const Run& values, const Mesh& mesh, const RunIds& ids = {}, const Named<Reasons>& reasons = {}) {
+    return add(values, {{std::string(), &mesh}}, ids, reasons);
+  }
+  int64_t add_run(const Run& values, const Named<Mesh>& meshes, const RunIds& ids = {},
+                  const Named<Reasons>& reasons = {}) {
     std::vector<std::pair<std::string, const Mesh*>> given;
     for (const auto& [name, m] : meshes) given.emplace_back(name, &m);
-    return add(values, given, ids);
+    return add(values, given, ids, reasons);
   }
   // What the calls so far remarked on, which is on stderr too.
   std::vector<std::string> remarks() const {
@@ -866,29 +911,31 @@ class NewStudy {
 
   // A quantity for all rows: a value per row, or per row and node or cell; then its
   // axes; and for a vector one per direction.  entries are as for a result, with
-  // "role" "result" or that of an input.  reasons holds a GAMUT_EXCHANGE_* code
-  // for each value, 0 where it is there.
+  // "role" "result" or that of an input.  A missing value is NaN, and reasons says why.
+  // One without a reason is stored as "unspecified", and a notice says how many there
+  // are, as close does of runs.
   template <class T>
   void add_quantity(const std::string& name, const Entries& entries, const Array<T>& values,
-                    const std::vector<uint8_t>& reasons = {}) {
-    column(name, entries, detail::dtype<T>(), [&] { part(name, values, reasons); });
+                    const Reasons& reasons = {}) {
+    column(name, entries, detail::dtype<T>(), reasons.word(), [&] { part(name, values, reasons.codes_); });
   }
   template <class T>
   void add_quantity(const std::string& name, const Entries& entries, const std::vector<T>& values,
-                    const std::vector<uint8_t>& reasons = {}) {
+                    const Reasons& reasons = {}) {
     add_quantity(name, entries, Array<T>{{static_cast<int64_t>(values.size())}, values}, reasons);
   }
-  // One larger than memory: next fills a part, some whole rows or one row, and
-  // returns whether there was one.
+  // One larger than memory: next fills a part, some whole rows or one row, with a
+  // GAMUT_EXCHANGE_* code for each value or none, and returns whether there was one.
+  // reason is why the values that are NaN are missing in the parts without codes.
   template <class T>
   void add_quantity(const std::string& name, const Entries& entries,
-                    const std::function<bool(Array<T>&, std::vector<uint8_t>&)>& next) {
-    column(name, entries, detail::dtype<T>(), [&] {
+                    const std::function<bool(Array<T>&, std::vector<uint8_t>&)>& next, const char* reason = nullptr) {
+    column(name, entries, detail::dtype<T>(), reason, [&] {
       for (;;) {
         Array<T> values;
         std::vector<uint8_t> reasons;
         if (!next(values, reasons)) return;
-        part(name, values, reasons);
+        part(name, values, {{static_cast<int64_t>(reasons.size())}, std::move(reasons)});
       }
     });
   }
@@ -1017,17 +1064,19 @@ class NewStudy {
     call([&](gamut_error* e) { return gamut_writer_rows(need(), ids, n, e); });
     holds_ = true;
   }
-  int64_t add(const Run& values, const std::vector<std::pair<std::string, const Mesh*>>& meshes, const RunIds& ids) {
+  int64_t add(const Run& values, const std::vector<std::pair<std::string, const Mesh*>>& meshes, const RunIds& ids,
+              const Named<Reasons>& reasons) {
     const Turn turn(turn_);
     call([&](gamut_error* e) { return gamut_writer_run(need(), e); });
     try {
-      return add_begun(values, meshes, ids);
+      return add_begun(values, meshes, ids, reasons);
     } catch (...) {
       gamut_writer_drop(w_, nullptr);
       throw;
     }
   }
-  int64_t add_begun(const Run& values, const std::vector<std::pair<std::string, const Mesh*>>& meshes, const RunIds& ids) {
+  int64_t add_begun(const Run& values, const std::vector<std::pair<std::string, const Mesh*>>& meshes, const RunIds& ids,
+                    const Named<Reasons>& reasons) {
     for (const auto& [name, value] : values) {
       const char* n = detail::text(name);
       if (value.data_.is_text()) {
@@ -1038,6 +1087,15 @@ class NewStudy {
       }
       numbers(name, value.data_, [&](int dtype, int rank, const int64_t* shape, const void* v, gamut_error* e) {
         return gamut_writer_value(w_, n, dtype, rank, shape, v, e);
+      });
+    }
+    for (const auto& [name, why] : reasons) {
+      const char* n = detail::text(name);
+      call([&, &r = why](gamut_error* e) {
+        if (r.word_) return gamut_writer_reason(w_, n, r.word(), e);
+        need_shape(n, r.codes_.shape, r.codes_.values.size());
+        return gamut_writer_reasons(w_, n, static_cast<int>(r.codes_.shape.size()), r.codes_.shape.data(),
+                                    r.codes_.values.data(), e);
       });
     }
     for (const auto& [name, m] : meshes) {
@@ -1185,11 +1243,14 @@ class NewStudy {
     }
   }
   template <class Parts>
-  void column(const std::string& name, const Entries& entries, int dtype, Parts parts) {
+  void column(const std::string& name, const Entries& entries, int dtype, const char* reason, Parts parts) {
     const Turn turn(turn_);
     const detail::Tree t = tree(entries);
     call([&](gamut_error* e) { return gamut_writer_begin_quantity(need(), detail::text(name), t.t, dtype, e); });
-    or_drop(parts);
+    or_drop([&] {
+      if (reason != nullptr) call([&](gamut_error* e) { return gamut_writer_reason(w_, detail::text(name), reason, e); });
+      parts();
+    });
   }
   // Ends what was begun, or drops it where it is refused.
   template <class F>
@@ -1203,13 +1264,13 @@ class NewStudy {
     }
   }
   template <class T>
-  void part(const std::string& name, const Array<T>& a, const std::vector<uint8_t>& reasons) {
+  void part(const std::string& name, const Array<T>& a, const Array<uint8_t>& reasons) {
     need_shape(name, a.shape, a.values.size());
-    if (!reasons.empty() && reasons.size() != a.values.size())
-      throw Error("", name + ": give a reason code for each value, or none");
+    if (reasons.size() != 0 && (reasons.size() != a.size() || (reasons.shape.size() > 1 && reasons.shape != a.shape)))
+      throw Error("", name + ": give a reason for each value, in their shape, or none");
     call([&](gamut_error* e) {
       return gamut_writer_part(w_, detail::dtype<T>(), static_cast<int>(a.shape.size()), a.shape.data(), a.values.data(),
-                               detail::or_null(reasons), e);
+                               detail::or_null(reasons.values), e);
     });
   }
 };

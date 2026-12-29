@@ -178,7 +178,7 @@ mktempdir() do folder
             G.add_quantity!(study, "at", "m", position; mesh="late", vector=("x", "y", "z"), role="result")
             G.add_label!(study, "case", ["a", "a", "b"])
             G.add_label!(study, "patch", [4, 5]; mesh="wing", at="cell")
-            for (words, call) in (("Give reasons", () -> G.add_quantity!(study, "x", "1", [1, NaN, 3])), ("rows", () -> G.add_quantity!(study, "x", "1", [1.0, 2])),
+            for (words, call) in (("infinity in row 2", () -> G.add_quantity!(study, "x", "1", [1, Inf, 3])), ("rows", () -> G.add_quantity!(study, "x", "1", [1.0, 2])),
                                   ("the reason \"lost\"", () -> G.add_quantity!(study, "x", "1", [1.0, NaN, 3]; reasons=["", "lost", ""])),
                                   ("add it first", () -> G.add_quantity!(study, "x", "1", [1.0, 2, 3]; of="cd", statistic="std")),
                                   ("2 shapes for 3 rows", () -> G.add_mesh!(study, "x", [bare(), bare(1.0)]; units="m", varies="points", shape_ids=[1, 2])),
@@ -250,7 +250,7 @@ mktempdir() do folder
             stops = Channel{Matrix{Float64}}(c -> (put!(c, ones(1, 3)); error("the solver stopped")))
             for (name, values, words) in (("p", ones(2, 3), (mesh="wing",)), ("t", ones(2), (role="time", run_group="p")),
                                           ("p_std", -ones(2, 3), (mesh="wing", of="p", statistic="std")), ("u", ones(2, 3, 2), (mesh="wing", vector=("x", "y"))),
-                                          ("v", gap, (mesh="wing",)), ("w", ones(2, 3), (mesh="wing", long_name="a\nb")), ("x", (ones(1, 3), ones(2, 3)), (mesh="wing",)),
+                                          ("v", gap, (mesh="wing", role="design")), ("w", ones(2, 3), (mesh="wing", long_name="a\nb")), ("x", (ones(1, 3), ones(2, 3)), (mesh="wing",)),
                                           ("y", (ones(1, 3), ["a"]), (mesh="wing",)), ("z", [1//3, 1], (;)), ("z", [true, false], (;)), ("z", ones(2), (reasons=["", nothing],)))
                 @test_throws GamutError G.add_quantity!(study, name, "Pa", values; words...)
             end
@@ -559,7 +559,7 @@ mktempdir() do folder
         @test refused(() -> G.open(joinpath(folder, "added.gamut"); mode="w"), "mode is")
         study = two(; n_rows=2)
         @test refused(() -> G.add_quantity!(study, "x", "1", "failed"), "array of numbers") && refused(() -> G.add_quantity!(study, "x", "1", (a=1,)), "x")
-        @test refused(() -> G.add_quantity!(study, "x", "1", [1.0, NaN]; reasons=["", 9]), "0 to 5") && refused(() -> G.add_quantity!(study, "x", "1", [1.0, NaN]; reasons="failed"), "size")
+        @test refused(() -> G.add_quantity!(study, "x", "1", [1.0, NaN]; reasons=["", 9]), "0 to 5") && refused(() -> G.add_quantity!(study, "x", "1", [1.0, NaN]; reasons=["failed"]), "size")
         @test refused(() -> G.add_quantity!(study, "x", "1", [(1.0, 2.0), (3.0, 4.0)]), "as a matrix")
         for lost in 1:15                                # none of these was closed, and none has a run
             GC.gc(false)
@@ -663,6 +663,76 @@ mktempdir() do folder
     # n triangles in a row, which have n + 2 points.
     strip(n; more...) = G.Mesh([Float64(c == 1 ? k ÷ 2 : c == 2 ? k % 2 : 0) for k in 0:n+1, c in 1:2],
                                (fill(5, n), 1:3:3n+1, [k + c for k in 1:n for c in 0:2]); more...)
+
+    @testset "a run that misses some values" begin
+        path = joinpath(folder, "taps.gamut")
+        full = (cl=0.5, cp=[0.0, 1, 2, 3], u=reshape(1.0:8, 4, 2), peaks=[1.0, 2, 3])
+        cp, u = [0.0, NaN, 2, NaN], collect(full.u)
+        u[3, 2] = NaN
+        declared = (results=(cl="1", cp=(units="1", at="node"), u=(units="m s-1", at="node", vector=("x", "y")), peaks=(units="Hz", axes=["mode"])),
+                    axes=(mode=3,), meshes=(wing="m",))
+        study = G.create(path; format="gamut/2", declared...)
+        run(; more...) = (; full..., more...)
+        G.add_run!(study, run(; cp, u, peaks=[1.0, NaN, NaN]); mesh=quad(), reasons=(cp=["", "failed", "", "withheld"], u=["" ""; "" ""; "" "not observed"; "" ""], peaks=[0, 5, 5]))
+        G.add_run!(study, run(; cl=NaN, cp=Float32.(cp), u); reasons=Dict(:cp => "failed", "u" => :withheld, "cl" => "not applicable"))
+        G.add_run!(study, (cl=0.5, u=full.u, peaks=full.peaks); mesh=quad(; point_data=(cp=cp,)), reasons=(cp=["", "failed", "", "withheld"],))
+        for (words, more, reasons) in (("holds NaN at node 2, and its reasons have none there", (;), (cp=["", "", "failed", ""],)),
+                                       ("and a reason why it is missing. A missing value is NaN", (;), (cp=["failed", "failed", "", "withheld"],)),
+                                       ("an array of 3 numbers and its values an array of 4 numbers", (;), (cp=["", "failed", ""],)),
+                                       ("an array of 2 x 4 and its values an array of 4 x 2", (;), (u=fill("", 2, 4),)),
+                                       ("lost", (;), (cp="lost",)), ("lost", (;), (cp=["", "lost", "", ""],)), ("0 to 5", (;), (cp=[0, 6, 0, 1],)),
+                                       ("cq has reasons and is no declared result", (;), (cq="failed",)), ("give NaN there, and its reason in reasons", (; cp=[1, missing, 2, 3]), nothing),
+                                       ("has reasons too", (; cl="failed"), (cl="withheld",)), ("reasons gives each by its name", (;), "failed"))
+            @test refused(() -> G.add_run!(study, run(; cp, more...); reasons), words)
+        end
+        @test_logs close(study)                                # each has its reason, so there is nothing to say
+        G.open(path; check="all") do study
+            @test G.reasons(study, "cp") == ["" "failed" "" "withheld"; "" "failed" "" "failed"; "" "failed" "" "withheld"] && isequal(values(study, "cp"; rows=1), cp)
+            @test G.reasons(study, "u"; rows=1) == ["" ""; "" ""; "" "not observed"; "" ""] && G.reasons(study, "u"; rows=2)[3, 2] == "withheld"
+            @test isequal(values(study, "u"; rows=1), u) && G.reasons(study, "peaks"; rows=1) == ["", "not applicable", "not applicable"]
+            @test G.reasons(study, "cl") == ["", "not applicable", ""]
+        end
+        rm(path)
+        # NaN alone is taken too, and counted once when the study is closed.
+        study = G.create(path; format="gamut/2", declared...)
+        G.add_run!(study, run(; cl=NaN, cp); mesh=quad())
+        @test_logs G.add_run!(study, run(; cp=NaN))
+        @test_logs((:info, r"gamut: 1 value of cl is NaN and nothing says why"),
+                   (:info, r"gamut: 6 values of cp are NaN and nothing says why, so the file has the reason \"unspecified\" for them"), close(study))
+        x = "unspecified"
+        G.open(s -> (@test G.reasons(s, "cp") == ["" x "" x; x x x x] && G.reasons(s, "cl") == [x, ""]), path)
+        rm(path)
+        G.create(path; results=(cl="1",)) do study
+            @test refused(() -> G.add_run!(study, (cl=NaN,); reasons=(cl="failed",)), "gamut/1 has no place for why a value is missing")
+            @test refused(() -> G.add_run!(study, (cl=missing,)), "give NaN there")
+            G.add_run!(study, (cl=NaN,))
+        end
+        rm(path)
+    end
+
+    @testset "a column that misses some values" begin
+        path = joinpath(folder, "gaps.gamut")
+        a = [0.0 NaN; 1 2; NaN NaN]
+        G.create(path; format="gamut/2", n_rows=3, axes=(k=2,)) do study
+            words = (axes=["k"], role="result")
+            @test_logs (:info, r"3 values of a are NaN and nothing says why") G.add_quantity!(study, "a", "1", a; words...)
+            @test_logs G.add_quantity!(study, "b", "1", a; words..., reasons="failed")
+            @test_logs G.add_quantity!(study, "c", "1", (a[k, :] for k in 1:3); words..., reasons="failed")
+            @test_logs G.add_quantity!(study, "d", "1", ((a[1:2, :], "withheld"), (a[3:3, :], ["failed" "not observed"])); words...)
+            for (words, given) in (("e holds NaN in row 1", (role="design",)), ("its reasons have none there", (role="result", reasons=["", "", ""])),
+                                   ("lost", (reasons="lost",)))
+                @test refused(() -> G.add_quantity!(study, "e", "1", [NaN, 1, 2]; given...), words)
+            end
+            @test refused(() -> G.add_quantity!(study, "e", "1", [([1.0], "lost"), [1.0, 2]]), "lost")
+            G.add_quantity!(study, "e", "1", [NaN, 1, 2]; reasons="not applicable")
+        end
+        G.open(path; check="all") do study
+            f, x = "failed", "unspecified"
+            @test G.reasons(study, "a") == ["" x; "" ""; x x] && G.reasons(study, "b") == G.reasons(study, "c") == ["" f; "" ""; f f]
+            @test G.reasons(study, "d") == ["" "withheld"; "" ""; f "not observed"] && G.reasons(study, "e") == ["not applicable", "", ""]
+        end
+        rm(path)
+    end
 
     @testset "a run without a mesh" begin
         path = joinpath(folder, "failed.gamut")

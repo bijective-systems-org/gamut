@@ -149,6 +149,24 @@ def _mesh(given: Any, what: str) -> Mesh | str:
                     f"{type(given).__name__}")
 
 
+def _reasons(name: str, given: Any) -> np.ndarray:
+    """Why each value is missing, in words or codes, as codes."""
+    words = np.asarray(given)
+    if words.dtype.kind == "O" and any(not isinstance(w, str) for w in words.flat):
+        raise GamutError("", f"{name}: a reason is text, \"\" where there is a value")
+    if words.dtype.kind in "iu":              # the codes of gamut.exchange, which the core checks
+        if words.size and not 0 <= int(words.min()) <= int(words.max()) < len(REASONS):
+            raise GamutError("", f"{name}: a reason code is 0 to {len(REASONS) - 1}, not "
+                                 f"{words.min() if words.min() < 0 else words.max()}")
+        return np.array(words, dtype=np.uint8, order="C", ndmin=0)
+    known, at = np.unique(words, return_inverse=True)
+    for word in known.tolist():
+        if word not in _CODES:
+            raise GamutError("", f"{name}: the reason {word!r} is none of \"\", " + ", ".join(f'"{w}"' for w in REASONS[1:]))
+    codes = np.array([_CODES[w] for w in known.tolist()] or [0], dtype=np.uint8)
+    return np.asarray(codes[at]).reshape(words.shape)
+
+
 class _Tree:
     """A declaration as the core takes it, for one call."""
 
@@ -321,10 +339,11 @@ class Columns:
         it the study does not say which it is. `dtype` is that of the values unless
         given.
 
-        A missing value is NaN with its reason beside it in `reasons`, an array of the
-        same shape: "" where there is one, "not observed", "failed", "withheld",
-        "unspecified" or "not applicable"; or the codes of `gamut.exchange`. Of parts, each
-        is then a pair, (values, reasons).
+        A missing value is NaN. `reasons` says why, for each in an array of the same shape, ""
+        where there is a value: "not observed", "failed", "withheld", "unspecified" or
+        "not applicable", or the codes of `gamut.exchange`; or one of them, which all the
+        values that are NaN have. Of parts, each can be a pair, (values, reasons). A NaN
+        without a reason is stored as "unspecified", and a notice says how many there are.
 
         The other words are those of a declaration in `create`."""
         self._need_columns()
@@ -340,9 +359,10 @@ class Columns:
         in_parts = isinstance(values, Iterator) or isinstance(values, (list, tuple)) and any(
             isinstance(v, np.ndarray) and v.ndim > 0 or isinstance(v, tuple) and len(v) == 2 and
             isinstance(v[0], (np.ndarray, list, tuple)) for v in values)
-        if in_parts and reasons is not None:
+        every = reasons if isinstance(reasons, str) else None
+        if in_parts and reasons is not None and every is None:
             raise GamutError("", f"{name}: give the reasons of parts with each part, as (values, reasons)")
-        parts = iter(values) if in_parts else iter([(values, reasons)])
+        parts = iter(values) if in_parts else iter([(values, None if every else reasons)])
         code, first = _lib.GAMUT_FLOAT64, None
         if dtype is None and (part := next(parts, None)) is not None:
             first = self._part(name, part)        # its type is that of the quantity
@@ -352,6 +372,8 @@ class Columns:
             with _Tree(entries) as tree:
                 self._call("gamut_writer_begin_quantity", b(name), tree, code)
             begun = True
+            if every is not None:
+                self._call("gamut_writer_reason", b(name), b(every))
             for a, codes in itertools.chain([first] * (first is not None), (self._part(name, part) for part in parts)):
                 self._call("gamut_writer_part", _lib.dtype_code(a), a.ndim, _extents(a), _pointer(a), _pointer(codes))
             ended = True
@@ -368,25 +390,13 @@ class Columns:
     def _part(name: str, part: Any) -> tuple[np.ndarray, np.ndarray | None]:
         values, reasons = part if isinstance(part, tuple) and len(part) == 2 else (part, None)
         a = _numbers(name, values)
-        if reasons is None:
-            return a, None
-        words = np.asarray(reasons)
-        if words.dtype.kind == "O" and any(not isinstance(w, str) for w in words.flat):
-            raise GamutError("", f"{name}: a reason is text, \"\" where there is a value")
-        if words.shape != a.shape:
-            raise GamutError("", f"{name}: reasons have the shape {words.shape} and the values {a.shape}")
-        if words.dtype.kind in "iu":              # the codes of gamut.exchange, which the core checks
-            if words.size and not 0 <= int(words.min()) <= int(words.max()) < len(REASONS):
-                raise GamutError("", f"{name}: a reason code is 0 to {len(REASONS) - 1}, not "
-                                     f"{words.min() if words.min() < 0 else words.max()}")
-            return a, np.array(words, dtype=np.uint8, order="C", ndmin=0)
-        known, at = np.unique(words, return_inverse=True)
-        for word in known.tolist():
-            if word not in _CODES:
-                raise GamutError("", f"{name}: the reason {word!r} is none of \"\", " +
-                                     ", ".join(f'"{w}"' for w in REASONS[1:]))
-        codes = np.array([_CODES[w] for w in known.tolist()] or [0], dtype=np.uint8)
-        return a, np.asarray(codes[at]).reshape(a.shape)
+        if isinstance(reasons, str):
+            word, reasons = reasons, np.zeros(a.shape, np.uint8)
+            reasons[np.isnan(a)] = _reasons(name, [word])[0]
+        codes = None if reasons is None else _reasons(name, reasons)
+        if codes is not None and codes.shape != a.shape:
+            raise GamutError("", f"{name}: reasons have the shape {codes.shape} and the values {a.shape}")
+        return a, codes
 
     @_alone
     def add_label(self, name: str, values: Any, *, role: str | None = None, categories: Sequence[str] | None = None,
@@ -440,14 +450,20 @@ class Runs:
 
     @_alone
     def add_run(self, values: Mapping[str, Any] | None = None, *, mesh: Any = None,
-                meshes: Mapping[str, Any] | None = None, row_id: int | None = None, shape_id: Any = None) -> int:
+                meshes: Mapping[str, Any] | None = None, reasons: Mapping[str, Any] | None = None,
+                row_id: int | None = None, shape_id: Any = None) -> int:
         """Adds one run and returns its row ID.
 
         `values` gives every input, result and label by name, in the units declared: a
         number, an array for a result on a mesh or with axes, and text for a label.
-        For a result that the run does not have, give NaN in gamut/1, and in gamut/2 the
-        reason: "not observed", "failed", "withheld", "unspecified", or "not applicable"
-        where the run has nothing that could have a value.
+        For a result that the run does not have, give NaN; or in gamut/2 the reason, "not
+        observed", "failed", "withheld", "unspecified", or "not applicable" where the run has
+        nothing that could have a value.
+
+        A field can miss some of its values, which are then NaN. In gamut/2 `reasons` says
+        why, by name: an array of these words in the shape of the values, "" where there is
+        one; or one word for all that are NaN. A NaN without a reason is stored as
+        "unspecified", and `close` says how many there are of each result.
 
         `mesh` is the mesh of the run, a `gamut.Mesh` or a PyVista mesh, or `meshes` gives
         each by name where the study has several. A declared result that is an
@@ -466,6 +482,8 @@ class Runs:
             raise GamutError("", "this study is written by column; use add_quantity, or create it without n_rows")
         if values is not None and not isinstance(values, Mapping):
             raise TypeError(f"values gives each by its name, as {{\"angle\": 2.0}}, not {type(values).__name__}")
+        if reasons is not None and not isinstance(reasons, Mapping):
+            raise TypeError(f"reasons gives those of each result by its name, not {type(reasons).__name__}")
         if meshes is not None and not isinstance(meshes, Mapping):
             raise TypeError(f"meshes gives each by its name; give one mesh as mesh=, not meshes={type(meshes).__name__}")
         if mesh is not None and meshes is not None:
@@ -481,6 +499,12 @@ class Runs:
         try:
             for name, value in (values or {}).items():
                 self._value(name, value)
+            for name, why in (reasons or {}).items():
+                if isinstance(why, str):
+                    self._call("gamut_writer_reason", b(name), b(why))
+                else:
+                    codes = _reasons(name, why)
+                    self._call("gamut_writer_reasons", b(name), codes.ndim, _extents(codes), _pointer(codes))
             for name, given_mesh in given.items():
                 m, number = _mesh(given_mesh, name or "mesh"), ids.get(name, ids.get(None))
                 if isinstance(m, str):

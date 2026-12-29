@@ -46,10 +46,18 @@ classdef NewStudy < gamut.internal.Columns
             %   units declared: a number; an array for a result on a mesh, a value
             %   per node or cell first, or for one with axes; and for a label its
             %   category as text, true or false. For a result that the run does not
-            %   have, give NaN in gamut/1, and in gamut/2 the reason: "not
-            %   observed", "failed", "withheld", "unspecified", or "not applicable"
-            %   where the run has nothing that could have a value. A vector can be a
-            %   row or a column.
+            %   have, give NaN; or in gamut/2 the reason, "not observed", "failed",
+            %   "withheld", "unspecified", or "not applicable" where the run has
+            %   nothing that could have a value. A vector can be a row or a column.
+            %
+            %       study.addRun(struct('cp', [0.1 NaN 0.3]), reasons=struct('cp', 'failed'))
+            %
+            %   A field can miss some of its values, which are then NaN. In gamut/2
+            %   reasons is a struct that says why, by name: a string array of these
+            %   words in the size of the values, "" where there is one; or one word
+            %   for all that are NaN. A NaN without a reason is stored as
+            %   "unspecified", and close says how many there are of each result, as
+            %   the warning gamut:remark.
             %
             %   mesh is the mesh of the run, a gamut.Mesh, or meshes is a struct
             %   that gives each by name where the study has several. A declared
@@ -66,12 +74,16 @@ classdef NewStudy < gamut.internal.Columns
             %
             %   A run that is refused leaves nothing behind.
             if nargin < 2, values = []; end
-            o = gamut.internal.options(varargin, {'mesh', 'meshes', 'rowId', 'shapeId'}, 'addRun');
+            o = gamut.internal.options(varargin, {'mesh', 'meshes', 'reasons', 'rowId', 'shapeId'}, 'addRun');
             if s.ByColumn
                 error('gamut:usage', 'this study is written by column; use addQuantity, or create it without nRows and rowIds');
             end
             [names, values] = gamut.internal.byName(values, 'values');
             given = @(name) gamut.internal.field(o, name, []);
+            [missing, why] = gamut.internal.byName(given('reasons'), 'reasons');
+            for k = find(cellfun(@(w) iscell(w) || isstring(w) && ~isscalar(w), why))'
+                why{k} = gamut.internal.reasonCodes(why{k}, missing{k});
+            end
             if ~isempty(given('mesh')) && ~isempty(given('meshes'))
                 error('gamut:usage', 'give mesh, or meshes by name, not both');
             elseif ~isempty(given('mesh'))
@@ -100,7 +112,7 @@ classdef NewStudy < gamut.internal.Columns
             for k = 1:numel(meshes)
                 on(k).mesh = gamut.internal.asMesh(meshes{k}, called{k});
             end
-            [id, remark] = gamut_mex('writer_run', s.open(), names, values, on, given('rowId'));
+            [id, remark] = gamut_mex('writer_run', s.open(), names, values, on, given('rowId'), missing, why);
             s.Runs = s.Runs + 1;
             gamut.internal.remark(s.Path, remark);
         end

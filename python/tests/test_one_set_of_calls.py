@@ -351,7 +351,7 @@ def test_columns(tmp_path):
         for what, name, values, words in (
                 ("x", "x", [1.0, 2.0], {}), ("x", "x", np.ones(4), {}), ("x", "x", np.ones((3, 8)), {"mesh": "wing"}),
                 ("wung", "x", np.ones((3, 9)), {"mesh": "wung"}), ("role", "x", np.ones(3), {"role": "res"}),
-                ("Give reasons", "x", lift, {}), ("angle", "angle", np.ones(3), {}),
+                ("infinity in row 1", "x", [1.0, np.inf, 3.0], {}), ("angle", "angle", np.ones(3), {}),
                 ("x", "x", iter(pressure[:2]), {"mesh": "wing", "at": "cell"}),
                 ("x", "x", [1.0, 2.0, 3.0], {"reasons": ["", "failed", ""]})):
             refused(what, study.add_quantity, name, "1", values, **words)
@@ -654,11 +654,11 @@ def test_a_column_is_refused_when_it_is_begun_or_given(tmp_path):
             refused(what, study.add_quantity, "x", words.pop("units", "1"), never(), dtype="float64", **words)
         refused("negative", study.add_quantity, "x", "1", [0.1, -0.1], of="cl", statistic="std")
         velocity = np.ones((2, 9, 3))
-        velocity[1, 4, 2] = NAN                       # in its last column, once two are written
+        velocity[1, 4, 2] = np.inf                    # in its last column, once two are written
         words = {"vector": ["x", "y", "z"], "mesh": "wing"}
         refused("in row 1", study.add_quantity, "velocity", "m s-1", velocity, **words)
         refused("velocity", study.add_quantity, "velocity_std", "m s-1", np.ones((2, 9, 3)), of="velocity", statistic="std", **words)
-        study.add_quantity("velocity", "m s-1", np.nan_to_num(velocity), **words)
+        study.add_quantity("velocity", "m s-1", np.where(np.isinf(velocity), 0, velocity), **words)
         refused("directions", study.add_quantity, "velocity_std", "m s-1", np.ones((2, 9, 2)), of="velocity", statistic="std",
                 vector=["x", "y"], mesh="wing")
         study.add_quantity("velocity_std", "m s-1", np.ones((2, 9, 3)), of="velocity", statistic="std", **words)
@@ -1015,7 +1015,7 @@ def test_a_refused_column_leaves_nothing(tmp_path, on_disk):
                 ("v", gap[..., None], {"mesh": "wing", "vector": ["x"], "reasons": why[..., None], "role": "design"}),
                 ("w", np.ones((4, n, 1)), {"mesh": "wing", "vector": ["x"], "long_name": "a\nb"}),
                 ("x", iter([np.ones((2, n)), np.ones((1, n))]), {"mesh": "wing"}),
-                ("y", iter([np.ones((2, n)), gap[1:3]]), {"mesh": "wing"})):
+                ("y", iter([np.ones((2, n)), np.where(np.isnan(gap[1:3]), np.inf, 1.0)]), {"mesh": "wing"})):
             units = words.pop("units", "Pa")
             with pytest.raises(gamut.GamutError):
                 s.add_quantity(name, units, values, **words)
