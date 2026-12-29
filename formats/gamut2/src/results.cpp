@@ -11,6 +11,7 @@
 
 #include "align.hpp"
 #include "compose.hpp"
+#include "frames.hpp"
 #include "names.hpp"
 #include "storage.hpp"
 #include "types.hpp"
@@ -62,7 +63,7 @@ std::string one_result(const Study& study, const Quantity& q) {
     if (next == nullptr) break;
     of = next;
   }
-  return of->component.empty() ? "value " + of->name : "vector " + of->component.vector;
+  return of->component.vector.empty() ? "value " + of->name : "vector " + of->component.vector;
 }
 
 const std::size_t kNoRow = std::numeric_limits<std::size_t>::max();
@@ -260,9 +261,23 @@ class Adding {
   void change_status();
   void add_mesh_labels();
   void add_correspondences();
+  void add_frames();
+  // The constants that the base lacks and that come with what is new: named by
+  // a new quantity as what it was made with, or by a new frame.
+  void find_new_constants();
+  // A component of the results has the direction in the base that it has there,
+  // and none joins a vector of which the base says something.
+  void check_component(const Quantity& q, const Quantity* mine) const;
+  void check_named(const std::string& path, const std::string& name) const;
+  bool axis_but_rounded(const Quantity& q, std::size_t r) const;
+  // A mesh of a row and what places it are of one run.
+  void check_places() const;
+  std::size_t rounded_ = 0;                  // values of axes that differ by rounding alone
+  std::vector<std::string> rounded_axes_;
   void add_quantities();
   // A shape that the base has in part is completed by all of itself or not.
-  void check_shapes() const;
+  void check_shapes();
+  std::set<std::string> under_;   // fields that the base has on positions that arrive now
   // The components of one vector in a row, and what describes them, are of one result.
   void check_together() const;
   // Whether the base has any value of `q` in the row `r`, and with `where`, one wherever that has one there.
@@ -299,6 +314,7 @@ class Adding {
   std::map<std::string, SupportPlan> plans_;   // of the supports both hold
   std::map<std::string, std::shared_ptr<const Rows::Places>> places_;   // by what is sampled
   bool any_ = false;                      // something was given for the base's rows
+  std::set<std::string> new_constants_;
   // Of each quantity in the results: the rows in which they give what the
   // base lacks, and those in which they leave out what it has.
   struct Given {
@@ -461,6 +477,7 @@ void Adding::add_supports() {
                                     " of the batch is not in the base",
            path);
     });
+    of_results([&] { same_placement(*mine, theirs); });
     if (mine->selecting()) check_instances(*mine, theirs);
     for (Support& s : out_.next.supports) {
       if (s.name == theirs.name) keep_shown(s.shown, theirs.shown);
@@ -614,6 +631,112 @@ void Adding::add_correspondences() {
   }
 }
 
+void Adding::add_frames() {
+  for (const Frame& theirs : results_.frames) {
+    const std::string path = frame_path(theirs.name);
+    const Frame* mine = shared(base_.frames, theirs.name, path);
+    check_named(path, theirs.origin);
+    for (const std::string& axis : theirs.axes) check_named(path, axis);
+    if (mine == nullptr) {
+      out_.next.frames.push_back(theirs);
+      continue;
+    }
+    of_results([&] { same_frame(*mine, theirs); });
+    for (Frame& f : out_.next.frames) {
+      if (f.name == theirs.name) keep_shown(f.shown, theirs.shown);
+    }
+  }
+}
+
+void Adding::find_new_constants() {
+  std::vector<std::string> names;
+  const auto made_with = [&](const Quantity& q) {
+    for (const auto& entry : q.reference_values) names.push_back(entry.second);
+  };
+  for (const Quantity& q : results_.quantities) {
+    if (q.association != Association::Constant && base_.find_quantity(q.name) == nullptr) made_with(q);
+  }
+  for (const Frame& f : results_.frames) {
+    if (base_.find_frame(f.name) != nullptr) continue;
+    names.push_back(f.origin);
+    names.insert(names.end(), f.axes.begin(), f.axes.end());
+  }
+  // A constant can be made with others.
+  while (!names.empty()) {
+    const std::string name = std::move(names.back());
+    names.pop_back();
+    for (const Quantity* q : named_by(results_, name)) {
+      if (q->association != Association::Constant || base_.find_quantity(q->name) != nullptr) continue;
+      if (new_constants_.insert(q->name).second) made_with(*q);
+    }
+  }
+}
+
+// Something of the results names the vector or quantity `name`: in the base that is all that it is in the results.
+void Adding::check_named(const std::string& path, const std::string& name) const {
+  if (name.empty() || name == kSameAsParent) return;
+  std::set<std::string> here, there;
+  for (const Quantity* q : named_by(base_, name)) here.insert(q->component.axis);
+  for (const Quantity* q : named_by(results_, name)) there.insert(q->component.axis);
+  if (here.empty() || here == there) return;
+  const auto along = [](const std::set<std::string>& all) {
+    std::string out;
+    for (const std::string& a : all) out += (out.empty() ? "" : ", ") + a;
+    return out;
+  };
+  throw Error("R3",
+              path + " names " + quoted(name) + ", which is along " + along(here) + " in the base and along " + along(there) +
+                  " in the results. Give the same components in both",
+              path);
+}
+
+void Adding::check_component(const Quantity& q, const Quantity* mine) const {
+  if (q.component.empty()) return;
+  const std::string path = quantity_path(q.name);
+  const std::string& vector = q.component.vector;
+  if (mine != nullptr || vector.empty() || base_.find_quantity(vector) != nullptr ||
+      named_by(base_, vector).empty()) {
+    return;
+  }
+  // Another component would change what those say that name the vector.
+  const auto refuse = [&](const std::string& by) {
+    throw Error("R3",
+                path + " is a component that the vector " + quoted(vector) + " does not have in the base, and " + by +
+                    " of the base names that vector. Results add nothing to what the base has. Write the study "
+                    "again with this component",
+                path);
+  };
+  for (const Frame& f : base_.frames) {
+    if (f.origin == vector || std::find(f.axes.begin(), f.axes.end(), vector) != f.axes.end()) {
+      refuse(frame_path(f.name));
+    }
+  }
+  for (const Quantity& of : base_.quantities) {
+    for (const auto& entry : of.reference_values) {
+      if (entry.second == vector) refuse(quantity_path(of.name));
+    }
+  }
+}
+
+// Whether `q` is of the direction of an axis that both files have in row `r` of the base, and the same but for rounding.
+bool Adding::axis_but_rounded(const Quantity& q, std::size_t r) const {
+  const std::string& vector = q.component.vector;
+  if (vector.empty() || result_of_[r] == kNoRow) return false;
+  const auto has = [&](const Frame& f) { return std::find(f.axes.begin(), f.axes.end(), vector) != f.axes.end(); };
+  if (std::none_of(base_.frames.begin(), base_.frames.end(), has)) return false;
+  std::vector<double> mine, theirs;
+  const auto take = [](const Quantity& from, std::size_t row, std::vector<double>& to) {
+    if (!from.reasons.empty() && from.reasons[row] != kPresent) return false;
+    from.values.visit([&](const auto& values) { to.push_back(static_cast<double>(values[row])); });
+    return true;
+  };
+  for (const Quantity* part : named_by(base_, vector)) {
+    const Quantity* other = results_.find_quantity(part->name);
+    if (other == nullptr || !take(*part, r, mine) || !take(*other, result_of_[r], theirs)) return false;
+  }
+  return same_but_rounded(mine, theirs);
+}
+
 template <class T>
 void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
                    std::shared_ptr<Rows> rows, const PositionMap* map, std::size_t block) {
@@ -703,6 +826,14 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
           if (!input) ++out_.repeated;
           continue;
         }
+        if (axis_but_rounded(q, r)) {
+          ++rounded_;
+          ++out_.repeated;
+          if (std::find(rounded_axes_.begin(), rounded_axes_.end(), q.component.vector) == rounded_axes_.end()) {
+            rounded_axes_.push_back(q.component.vector);
+          }
+          continue;
+        }
         throw Error(input ? "R3" : "R6",
                     path + ": row ID " + format_i64(base_.rows[r]) + " has " +
                         shown(a[k]) + " in the base and " + shown(b[k]) + " in the results, at " +
@@ -733,6 +864,8 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
 
 void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
   const std::string path = quantity_path(q.name);
+  check_component(q, mine);
+  for (const auto& entry : q.reference_values) check_named(path, entry.second);
   if (mine != nullptr) {
     // A results file that was handed out before the bounds grew has the old.
     of_results([&] { same_quantity(*mine, q, Bounds::Within); });
@@ -743,9 +876,11 @@ void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
                 "designs were run at other conditions, make a new study whose rows are the runs, and "
                 "name this one in derived_from_version_ids",
          path);
-    need(q.association != Association::Constant, "R5",
+    need(q.association != Association::Constant || new_constants_.count(q.name) != 0, "R5",
          path + " is a constant that the base lacks; a constant belongs to the whole study, and "
-                "results add results", path);
+                "results add results. They bring one only where a new quantity names it as a reference "
+                "value or a new frame as its origin or an axis",
+         path);
   }
   Quantity out = mine != nullptr ? *mine : q;
   if (mine != nullptr) {
@@ -798,7 +933,7 @@ void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
   }
 }
 
-void Adding::check_shapes() const {
+void Adding::check_shapes() {
   for (const Support& mine : base_.supports) {
     const Support* theirs = results_.find_support(mine.name);
     if (!mine.position_fields() || theirs == nullptr) continue;
@@ -825,6 +960,12 @@ void Adding::check_shapes() const {
           fills = fills || (present && a != nullptr && a[k] != kPresent);
         }
       }
+      if (fills && !valued) {
+        for (const Quantity& q : base_.quantities) {
+          if (q.support != mine.name || q.component.vector == mine.position_vector || !q.role.empty() || !this->leaves(q, row_of_[r])) continue;
+          under_.insert(quoted(q.name));
+        }
+      }
       need((!fills || !lacks) && (!valued || !leaves), "R5",
            support_path(mine.name) + ": the results give values for row ID " +
                format_i64(results_.rows[r]) +
@@ -832,6 +973,10 @@ void Adding::check_shapes() const {
                "has show that it is the same shape",
            support_path(mine.name));
     }
+  }
+  if (!under_.empty()) {
+    out_.told.push_back("the base has values of " + listed({under_.begin(), under_.end()}) + " at points whose positions the results bring, and the results "
+                        "do not repeat them, so nothing shows that both are of the same run");
   }
 }
 
@@ -875,12 +1020,38 @@ bool Adding::has_values(const Quantity& q, std::size_t r, const Quantity* where)
 
 void Adding::check_together() const {
   std::map<std::string, std::vector<const Quantity*>> together;   // of the base
+  std::map<std::string, std::vector<const Quantity*>> users;       // of the base, by what they depend on
+  for (const Quantity& q : base_.quantities) {
+    if (q.association == Association::Constant) continue;
+    for (const std::string& name : depends_on(base_, q)) users[name].push_back(&q);
+  }
   for (const Quantity& q : base_.quantities) {
     if (q.role.empty() && q.association != Association::Constant) together[one_result(base_, q)].push_back(&q);
   }
   for (const auto& [name, given] : given_) {
     if (given.fills.empty()) continue;
     const Quantity& q = *results_.find_quantity(name);
+    // What it depends on is of its run too, as the pressure that a coefficient was divided by and the
+    // axes that it is along; and so is what depends on it.
+    const auto comes_with = [&, &row_name = name, &fills = given.fills](const Quantity& other, bool on_other) {
+      for (const std::size_t r : fills) {
+        if (!leaves(other, r)) continue;
+        const std::string &user = on_other ? row_name : other.name, &of = on_other ? other.name : row_name;
+        throw Error("R5",
+                    quantity_path(row_name) + ": the results give it in row ID " + format_i64(base_.rows[r]) + " and leave out values of " +
+                        quantity_path(other.name) + " that the base has there. " + quoted(user) + " depends on " + quoted(of) +
+                        ", as a value does on its axes, its place and what it was made with. Give both, and the values that both files "
+                        "have show that it is the same result",
+                    quantity_path(row_name));
+      }
+    };
+    for (const std::string& of : depends_on(results_, q)) {
+      if (const Quantity* other = base_.find_quantity(of)) comes_with(*other, true);
+    }
+    const auto on_it = users.find(name);
+    if (on_it != users.end()) {
+      for (const Quantity* user : on_it->second) comes_with(*user, false);
+    }
     const auto with = together.find(one_result(results_, q));
     if (with == together.end()) continue;
     for (const Quantity* other : with->second) {
@@ -903,6 +1074,38 @@ void Adding::check_together() const {
                              : "One of the two describes the other") +
                  ", so give both, and the values that both files have show that it is the same result",
              quantity_path(name));
+      }
+    }
+  }
+}
+
+void Adding::check_places() const {
+  // Whether row `r` of `s` has a shape of its own.
+  const auto shaped = [](const Support& s, std::size_t r) {
+    return s.moving() || (s.changing() && s.row_offsets[r + 1] != s.row_offsets[r]);
+  };
+  const auto refuse = [&](const std::string& given, const std::string& left, std::size_t r, const std::string& mesh, const std::string& of) {
+    throw Error("R5",
+                given + ": the results give it in row ID " + format_i64(base_.rows[r]) + " and leave out " + left + " that the base has there. " +
+                    quoted(of) + " says where " + quoted(mesh) + " is. Give both, and what both files have shows that it is the same run",
+                given);
+  };
+  for (const Support& s : base_.supports) {
+    if (!s.selecting() || results_.find_support(s.name) != nullptr) continue;
+    for (const std::string& of : depends_on(base_, s)) {
+      const auto given = given_.find(of);
+      if (given == given_.end()) continue;
+      for (const std::size_t r : given->second.fills) {
+        if (shaped(s, r)) refuse(quantity_path(of), support_path(s.name), r, s.name, of);
+      }
+    }
+  }
+  for (const Support& s : results_.supports) {
+    if (!s.selecting() || base_.find_support(s.name) != nullptr) continue;
+    for (const std::string& of : depends_on(results_, s)) {
+      const Quantity* mine = base_.find_quantity(of);
+      for (std::size_t r = 0; mine != nullptr && r < row_of_.size(); ++r) {
+        if (shaped(s, r) && leaves(*mine, row_of_[r])) refuse(support_path(s.name), "values of " + quantity_path(of), row_of_[r], s.name, of);
       }
     }
   }
@@ -934,11 +1137,20 @@ void Adding::tell_reasons() {
 }
 
 void Adding::add_quantities() {
+  find_new_constants();
   for (const Quantity& q : results_.quantities) {
     add_quantity(q, shared(base_.quantities, q.name, quantity_path(q.name)));
   }
   check_together();
+  check_places();
   tell_reasons();
+  if (rounded_ > 0) {
+    std::vector<std::string> names;
+    for (const std::string& name : rounded_axes_) names.push_back(quoted(name));
+    out_.told.push_back("the axes " + listed(names) + " differ from the base's by rounding alone, in " + std::to_string(rounded_) +
+                        (rounded_ == 1 ? " value" : " values") + "; the base's stay, so added_version_ids does not name the results file");
+    out_.next.metadata.added = base_.metadata.added;
+  }
   std::set<std::string> filled;
   for (const auto& [name, given] : given_) {
     if (!given.fills.empty()) filled.insert(name);
@@ -1004,6 +1216,7 @@ AddedResults Adding::add(std::int64_t revision) {
   change_status();
   add_mesh_labels();
   add_correspondences();
+  add_frames();
   add_quantities();
   tell_unchecked_rows();
   check_shapes();
@@ -1013,6 +1226,7 @@ AddedResults Adding::add(std::int64_t revision) {
   place(next.correspondences, base_.correspondences.size());
   place(next.labels, base_.labels.size());
   place(next.mesh_labels, base_.mesh_labels.size());
+  place(next.frames, base_.frames.size());
   // Its values are those of two valid studies. A new support's rows are in
   // another order than they were.
   for (const Support& s : next.supports) {
@@ -1020,6 +1234,8 @@ AddedResults Adding::add(std::int64_t revision) {
   }
   check_links(next);
   check_declarations(next);
+  // One file can have an axis in a row where only the other has another axis.
+  check_frame_numbers(next);
   next.decided = true;
   return std::move(out_);
 }

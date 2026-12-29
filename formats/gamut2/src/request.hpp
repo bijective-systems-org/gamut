@@ -52,19 +52,22 @@ struct ContractView {
 //
 // An input is found by name and is the model's exactly. A quantity has the
 // same association, support, fixed axes in order, element type, units,
-// vector component, and no relation or precision declaration. A query row
+// vector component with its frame, and no relation or precision
+// declaration. A query row
 // quantity may leave the role and limits undeclared; those it declares are
 // the model's, limits bit for bit, and it names no run group. A support has
 // the same kind (fixed), units, width, site IDs in order, points by numeric
 // equality, and cells in order or none on both. An axis has the same kind,
-// units and positions in order. A row label is categorical with the same
+// units and positions in order. A frame that both have, the frame of a support
+// and what an input was made with agree in what both state. A row label is categorical with the same
 // stored width and categories in order. Nothing is realigned, converted or
 // matched by size, and nothing else of the query is read, results and their
 // namesakes included.
 //
 // The study holds the requested rows; the model's marking and no other
 // metadata, no identity included; the model's supports and axes that the
-// inputs use, with the model's bits; each input with the model's
+// inputs use, with the model's bits; the model's frames, without an origin or
+// an axis that its operations compute; each input with the model's
 // declaration and the query's values for the rows, of the same type and
 // bits, without a reason plane; each label with the model's dictionary and
 // the query's codes; and the model's constants. Quantities, supports, axes
@@ -179,13 +182,26 @@ class Request {
   // as it was, to be answered again. Nothing shows which software computed
   // the values or that they belong to the rows and entities beside them.
   Study answered(Borrowed<std::int64_t> rows, const std::vector<Answer>& answers) const;
+  // Where the model computed something else in `answered` than the query states for its rows, of the axes and
+  // origins of their frames and of what its inputs depend on: a sentence, or "".  Strict refuses it (P2).
+  // The model's are known only now.
+  std::string other_meaning(const Study& answered) const;
 
  private:
+  // What the query states for the requested rows and the model computes, of what values depend on.
+  void take_meaning(const Study& layout, const Study& query, const std::vector<std::int64_t>& rows, std::vector<std::string>& told,
+                    std::vector<std::string>& beside);
+
+  std::map<std::string, std::map<std::string, std::vector<double>>> meaning_;   // by vector, or quantity, and component
+  bool strict_ = false;
   Identity identity_;
   Bindings operations_;
   Study inputs_;
-  // The results' declarations, and the supports and axes only they use.
+  // The results' declarations, the supports and axes only they use, and the
+  // frames with all that the model says of them.
   Study results_;
+  // What the model says that each quantity of inputs_ was made with.
+  std::vector<ReferenceValues> made_with_;
   // Each result's shape for the request's rows, beside results_.quantities.
   std::vector<QuantityShape> shapes_;
   std::vector<std::string> remarks_;

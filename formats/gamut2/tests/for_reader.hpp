@@ -15,7 +15,7 @@ namespace gamut_test {
 // The version that new studies are held to, which only tests change.
 inline void write_for(const std::string& version) {
   using gamut_core::exchange::Version;
-  gamut_core::exchange::set_writing_version(version == "3.0" ? Version::V3_0 : Version::V3_1);
+  gamut_core::exchange::set_writing_version(version == "3.0" ? Version::V3_0 : gamut_core::exchange::kLatest);
 }
 
 inline bool for_3_0() {
@@ -64,6 +64,7 @@ T without_places(T x) {
     clear(x.correspondences);
     clear(x.labels);
     clear(x.mesh_labels);
+    clear(x.frames);
   }
   return x;
 }

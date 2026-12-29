@@ -2,8 +2,8 @@
 (formats/gamut2/include/gamut/exchange.h): gamut.exchange in an
 installed package, and Library for the examples of a source checkout,
 which load it through examples/exchange_ctypes.py with the path of their
-build. They need no installed package: without one, only add_mesh and the
-words of add_quantity are missing.
+build. They need no installed package: without one, only add_mesh,
+add_frame and the words of add_quantity are missing.
 
 It converts types and nothing more: every rule is the library's. Arrays
 cross as they are, never converted or flattened. Use plain native-order,
@@ -57,11 +57,12 @@ FORMAT = "gamut/2"
 NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
 LONG_NAME_SIZE = 1025  # GAMUT_EXCHANGE_LONG_NAME_SIZE
 TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
-SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 3, 4, 5, 6
+SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS, FRAMES = 1, 2, 3, 4, 5, 6, 7
 # GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD, _UNSPECIFIED, _NOT_APPLICABLE
 PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED, NOT_APPLICABLE = 0, 1, 2, 3, 4, 5
 REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
                 WITHHELD: "withheld", UNSPECIFIED: "unspecified", NOT_APPLICABLE: "not applicable"}
+_SAME = "gamut_same"                               # the origin or the axis of the parent, for the core
 _AXIS_KINDS = {1: "coordinates", 2: "labels", 3: "index"}
 _ROW_VALUES, _SITE_VALUES, _CELL_VALUES = 1, 2, 3
 _ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples", 5: "cells", 6: "cell_samples"}
@@ -320,6 +321,16 @@ _SIGNATURES = {
     "gamut_exchange_set_component": (C.c_int, [_H, _S, _S, _S, _ERR]),
     "gamut_exchange_quantity_component": (
         C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _ERR]),
+    "gamut_exchange_add_frame": (C.c_int, [_H, *[_S] * 7, _ERR]),
+    "gamut_exchange_frame": (C.c_int, [_H, _I64, *[_BUF, _SZ] * 7, _ERR]),
+    "gamut_exchange_set_support_frame": (C.c_int, [_H, _S, _S, _S, _ERR]),
+    "gamut_exchange_support_frame": (C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _ERR]),
+    "gamut_exchange_set_frame_component": (C.c_int, [_H, _S, _S, _S, _S, _ERR]),
+    "gamut_exchange_quantity_frame_component": (
+        C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _ERR]),
+    "gamut_exchange_set_reference_values": (C.c_int, [_H, _S, _SP, _SP, _I64, _ERR]),
+    "gamut_exchange_reference_value_count": (C.c_int, [_H, _I64, _I64P, _ERR]),
+    "gamut_exchange_reference_value": (C.c_int, [_H, _I64, _I64, _BUF, _SZ, _BUF, _SZ, _ERR]),
     "gamut_exchange_set_relation": (
         C.c_int, [_H, _S, _S, _S, _S, C.c_int, C.c_double, _S, _ERR]),
     "gamut_exchange_quantity_relation": (
@@ -1113,8 +1124,8 @@ class Study(_Handle):
             study.add_quantity("pressure", "Pa", values, mesh="wing", at="cell", role="result")
 
         This is `gamut.NewStudy.add_quantity`, which says what `values` can be and lists
-        the words: role, mesh, at, axes, dtype, reasons, lower, upper, vector, of,
-        statistic, q, method, with_respect_to, run_group, long_name and description.
+        the words: role, mesh, at, axes, dtype, reasons, lower, upper, vector, frame,
+        component, reference_values, of, statistic, q, method, with_respect_to, run_group, long_name and description.
         `support` is the earlier word for a mesh whose nodes have the values."""
         if words and support is not None:
             raise ValueError(f"{name}: say mesh, not support, beside {', '.join(words)}")
@@ -1126,10 +1137,44 @@ class Study(_Handle):
     def add_mesh(self, name: str, mesh, **words) -> None:
         """One mesh, the same in every row, or one for each row or shape, as
         `gamut.NewStudy.add_mesh` takes it, with the words units, varies,
-        shape_ids, shape_of_row, group, positions, reference, counts, long_name and
-        description. The rows are set first. Use `positions` for a shape that a model
+        shape_ids, shape_of_row, group, positions, reference, counts, frame, coordinates,
+        long_name and description. The rows are set first. Use `positions` for a shape that a model
         computes or takes, or one measured with an uncertainty."""
         self._columns().add_mesh(name, mesh, **words)
+
+    def add_frame(self, name: str, description: str | None = None, **words) -> None:
+        """A right-handed coordinate frame, as `gamut.NewStudy.add_frame` takes it, with the
+        words parent, origin, axes, cylindrical_axis and long_name. Its parent comes before it, and
+        what names it after it. The vectors that it names can follow."""
+        self._columns().add_frame(name, description, **words)
+
+    def frame(self, name: str) -> dict[str, str | dict[str, str]]:
+        """What a frame states of parent, origin, axes and cylindrical_axis. The origin and each
+        axis are the name of a vector, or "same" for that of the parent."""
+        buffers = [C.create_string_buffer(NAME_SIZE) for _ in range(6)]
+        self._call("gamut_exchange_frame", self._find(FRAMES, name), None, 0,
+                   *(part for b in buffers for part in (b, NAME_SIZE)))
+        parent, origin, x, y, z, about = ("same" if (word := b.value.decode("utf-8")) == _SAME else word for b in buffers)
+        axes = {axis: part for axis, part in zip("xyz", (x, y, z)) if part}
+        stated = {"parent": parent, "origin": origin, "axes": axes, "cylindrical_axis": about}
+        return {key: part for key, part in stated.items() if part}
+
+    def set_support_frame(self, support: str, frame: str | None,
+                          coordinates: list[str] | tuple[str, ...] | None) -> None:
+        """Say which frame the points of a support are in and which of its coordinates they
+        have, as ["x", "z"]. Pass two None values to clear both."""
+        self._call("gamut_exchange_set_support_frame", _text(support, "support"), _optional_text(frame, "frame"),
+                   None if coordinates is None else _text("/".join(coordinates), "coordinates"))
+
+    def support_frame(self, name: str) -> tuple[str, list[str]] | None:
+        """Return (frame, coordinates) of a support if the producer declared them."""
+        frame, coordinates = (C.create_string_buffer(NAME_SIZE) for _ in range(2))
+        present = C.c_int()
+        self._call("gamut_exchange_support_frame", self._find(SUPPORTS, name), C.byref(present),
+                   frame, NAME_SIZE, coordinates, NAME_SIZE)
+        if not present.value:
+            return None
+        return frame.value.decode("utf-8"), coordinates.value.decode("utf-8").split("/")
 
     def add_label(self, name: str, values, **words) -> None:
         """A label: a category for each row, as text, or with mesh and at one for each
@@ -1236,7 +1281,8 @@ class Study(_Handle):
                    _optional_text(vector, "vector"), _optional_text(axis, "axis"))
 
     def component(self, name: str) -> tuple[str, str] | None:
-        """Return (vector name, axis) if the producer declared both."""
+        """Return (vector name, axis) if the producer declared both. It is refused for a direction of
+        a frame, which frame_component gives."""
         vector = C.create_string_buffer(NAME_SIZE)
         axis = C.create_string_buffer(NAME_SIZE)
         present = C.c_int()
@@ -1245,6 +1291,44 @@ class Study(_Handle):
         if not present.value:
             return None
         return vector.value.decode("utf-8"), axis.value.decode("utf-8")
+
+    def set_frame_component(self, name: str, vector: str | None, frame: str | None,
+                            direction: str | None) -> None:
+        """Say along which direction of a frame a quantity is given: "x", "y", "z", "r" or
+        "theta", or "-z" for the opposite of one. vector names the vector that it is a component
+        of, None for one by itself. Pass three None values to clear them."""
+        self._call("gamut_exchange_set_frame_component", _text(name, "name"), _optional_text(vector, "vector"),
+                   _optional_text(frame, "frame"), _optional_text(direction, "direction"))
+
+    def frame_component(self, name: str) -> tuple[str | None, str | None, str] | None:
+        """Return (vector, frame, direction) of any component, or None for a quantity that is
+        none. The frame is None where it names none and is along a coordinate of its support."""
+        vector, frame, direction = (C.create_string_buffer(NAME_SIZE) for _ in range(3))
+        present = C.c_int()
+        self._call("gamut_exchange_quantity_frame_component", self._find(QUANTITIES, name), C.byref(present),
+                   vector, NAME_SIZE, frame, NAME_SIZE, direction, NAME_SIZE)
+        if not present.value:
+            return None
+        return vector.value.decode("utf-8") or None, frame.value.decode("utf-8") or None, direction.value.decode("utf-8")
+
+    def set_reference_values(self, name: str, values: Mapping[str, str]) -> None:
+        """Say what a quantity, or every component of a vector, was made with: the names of
+        constants, of quantities with one value per row or of vectors of them, by words
+        such as "area". They replace those that it had, and none clears them."""
+        words, names = (_names(list(part), f"{name} reference values") for part in (values, values.values()))
+        self._call("gamut_exchange_set_reference_values", _text(name, "name"), _strings(words), _strings(names),
+                   len(words))
+
+    def reference_values(self, name: str) -> dict[str, str]:
+        """What a quantity was made with, the names by the producer's words."""
+        i, n = self._find(QUANTITIES, name), _I64()
+        self._call("gamut_exchange_reference_value_count", i, C.byref(n))
+        out = {}
+        for k in range(n.value):
+            word, of = (C.create_string_buffer(NAME_SIZE) for _ in range(2))
+            self._call("gamut_exchange_reference_value", i, k, word, NAME_SIZE, of, NAME_SIZE)
+            out[word.value.decode("utf-8")] = of.value.decode("utf-8")
+        return out
 
     def set_relation(self, name: str, of: str | None, *, statistic: str | None = None,
                      q: float | None = None, method: str | None = None,
@@ -1619,7 +1703,7 @@ class Study(_Handle):
     def names(self, what: int) -> list[str]:
         """The names of the supports (SUPPORTS), quantities (QUANTITIES),
         correspondences (CORRESPONDENCES), fixed axes (AXES), row labels
-        (ROW_LABELS) or mesh labels (MESH_LABELS)."""
+        (ROW_LABELS), mesh labels (MESH_LABELS) or frames (FRAMES)."""
         listed = {
             SUPPORTS: ("gamut_exchange_support_info", [None, 0, None, None, None, None]),
             QUANTITIES: ("gamut_exchange_quantity_info", [None, 0, None, 0, None, None]),
@@ -1627,10 +1711,11 @@ class Study(_Handle):
             ROW_LABELS: ("gamut_exchange_row_label", [None, 0, None, None, None]),
             MESH_LABELS: ("gamut_exchange_mesh_label", [None, 0, None, None, None, None]),
             AXES: ("gamut_exchange_axis", [None, None, 0, None]),
+            FRAMES: ("gamut_exchange_frame", [None, 0] * 6),
         }
         if what not in listed:
-            raise ValueError(f"names takes SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS or "
-                             f"MESH_LABELS of gamut.exchange, as names(exchange.QUANTITIES), not {what!r}")
+            raise ValueError(f"names takes SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, "
+                             f"MESH_LABELS or FRAMES of gamut.exchange, as names(exchange.QUANTITIES), not {what!r}")
         fn, rest = listed[what]
         n = _I64()
         self._call("gamut_exchange_count", what, C.byref(n))

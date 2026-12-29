@@ -919,7 +919,8 @@ refuses(@() w.addRun(struct('a', 1, 'g', string(missing))), 'gamut:E5', 'one mis
 w.addRun(struct('a', 1, 'g', "A"));
 w.abandon(true);
 shared = @(tmp, ok, ~) check_shared_calls(tmp, ok);
-for check = {@check_strings, @check_unset, @check_unicode, @check_tables, @check_saved, shared}
+frames = @(tmp, ok, ~) check_frames(tmp, ok);
+for check = {@check_strings, @check_unset, @check_unicode, @check_tables, @check_saved, shared, frames}
     try
         check{1}(tmp, @ok, @refuses);
     catch err
@@ -941,7 +942,8 @@ if isfile(fullfile(examples, 'one_mesh.m'))
     unpath = onCleanup(@() rmpath(examples));
     for example = {'run_table', 'polar'; 'family', 'family'; 'refinement', 'refinement'; ...
                    'transient', 'transient'; 'uncertain', 'uncertain'; 'models', 'lift_model'; ...
-                   'parts', 'parts'; 'combining', 'converged'; 'missing', 'brackets'; 'forces', 'forces'}'
+                   'parts', 'parts'; 'combining', 'converged'; 'missing', 'brackets'; 'forces', 'forces'; ...
+                   'frames', 'wing'}'
         folder = fullfile(exampleDir, example{1}); mkdir(folder);    % each its own: they share names
         run_example(fullfile(examples, [example{1} '.m']), folder);
         found = gamut.validate(fullfile(folder, [example{2} '.gamut']));

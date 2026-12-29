@@ -243,6 +243,8 @@ The prediction itself does not repeat these remarks. Say in it what a reader
 should know before you publish: `request.set_text("source", ...)` names the
 program that computed it, and `"note"` takes any text.
 
+What a model takes and gives can name the [frame](13-frames.md) that it is given in, as in a study.
+
 The [duct example](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#run-the-duct-receiver-in-five-languages)
 in `formats/gamut2/examples` does the same with scalars and an axis, in five
 languages.

@@ -1219,6 +1219,47 @@ ok(contains(shown, 'which quantities are results') && isfile(fullfile(tmp, 'said
     'a warning made an error does not hide that the file was written');
 q.release();
 
+% --- frames and reference values ----------------------------------------------
+s = gamutexchange.newStudy();
+s.setRows(int64([3 4]));
+s.addFrame('duct', cylindricalAxis='x');
+s.addFrame('tail', 'behind the duct', parent='duct', origin='same', axes=struct('x', 'same', 'z', [0 0 1]));
+s.addSupport('wall', 'm', int64([0 1]), [0 1; 1 1]);
+ok(isequal(s.names('frames'), {'duct'; 'tail'}) && isempty(s.supportFrame('wall')), 'frames by name');
+s.setSupportFrame('wall', 'duct', {'r', 'x'});
+s.addConstant('sref', 'm2', 2);
+s.addTypedQuantity('load', 'N', [1; 2]);
+ok(isempty(s.frameComponent('load')) && isempty(fieldnames(s.referenceValues('load'))), 'a quantity without a frame');
+s.setFrameComponent('load', [], 'duct', '-z');
+s.setReferenceValues('load', struct('ref_area', 'sref'));
+refused(@() s.setFrameComponent('load', [], 'dcut', 'z'), 'gamutexchange:', 'a frame that is not there');
+refused(@() s.setFrameComponent('load', 'v', 'duct', []), 'gamutexchange:usage', 'a frame without a direction');
+refused(@() s.setSupportFrame('wall', 'duct', []), 'gamutexchange:usage', 'a frame without its coordinates');
+refused(@() s.setReferenceValues('load', 'sref'), 'gamutexchange:usage', 'reference values without their words');
+refused(@() s.setReferenceValues('load', struct('area', 2)), 'gamutexchange:usage', 'a number as a reference value');
+s.create(fullfile(tmp, 'frames.nc'));
+s.release();
+s = gamutexchange.openStudy(fullfile(tmp, 'frames.nc'));
+ok(isequal(s.supportFrame('wall'), struct('frame', 'duct', 'coordinates', {{'r'; 'x'}})) && ...
+    isequal(s.frameComponent('load'), struct('vector', [], 'frame', 'duct', 'direction', '-z')) && ...
+    isequal(s.referenceValues('load'), struct('ref_area', 'sref')), 'what the study says of frames');
+tail = s.frame('tail');
+ok(isequal(tail, struct('parent', 'duct', 'origin', 'same', 'axes', struct('x', 'same', 'y', [], 'z', 'tail_z_axis'), 'cylindricalAxis', [])) && ...
+    strcmp(s.frame('duct').cylindricalAxis, 'x') && isempty(s.frame('duct').parent), 'a frame reopened');
+t = gamutexchange.newStudy();                     % and given to another study
+t.setRows(int64(3));
+t.addFrame('duct');
+t.addFrame('tail', parent=tail.parent, origin=tail.origin, axes=tail.axes, cylindricalAxis=tail.cylindricalAxis);
+ok(isequal(t.frame('tail'), tail), 'a frame as it was read');
+t.addConstant('k', '1', 2);
+t.setFrameComponent('k', [], 'duct', 'x');
+t.setReferenceValues('k', containers.Map({'other'}, {'later'}));
+t.setReferenceValues('k', struct());
+t.setFrameComponent('k', [], [], []);
+ok(isempty(t.frameComponent('k')) && isempty(fieldnames(t.referenceValues('k'))), 'both cleared');
+s.release();
+t.release();
+
 % --- handles across a reload of the gateway -----------------------------------
 % A reloaded gateway numbers its objects from 1 again. A view reads its
 % owner's handle on every call and nothing saved keeps one, so neither can

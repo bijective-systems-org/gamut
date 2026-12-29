@@ -41,8 +41,9 @@ const TEXT_SIZE = 65536      # GAMUT_EXCHANGE_TEXT_SIZE
 const LONG_NAME_SIZE = 1025    # GAMUT_EXCHANGE_LONG_NAME_SIZE
 const CATEGORY_SIZE = 4097   # GAMUT_EXCHANGE_CATEGORY_SIZE
 # The collections names lists: GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES,
-# _CORRESPONDENCES, _AXES, _ROW_LABELS, _MESH_LABELS
-const SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 3, 4, 5, 6
+# _CORRESPONDENCES, _AXES, _ROW_LABELS, _MESH_LABELS, _FRAMES
+const SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS, FRAMES = 1, 2, 3, 4, 5, 6, 7
+const SAME = "gamut_same"    # the origin or the axis of the parent, for the core
 # Why a value is missing: GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED,
 # _WITHHELD, _UNSPECIFIED, _NOT_APPLICABLE
 const PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED, NOT_APPLICABLE = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05
@@ -857,6 +858,63 @@ function set_component!(s::Study, name, vector, axis)
 end
 
 """
+    add_frame!(study, name; parent=nothing, origin=nothing, x_axis=nothing, y_axis=nothing, z_axis=nothing,
+               cylindrical_axis=nothing)
+
+A right-handed coordinate frame. `origin` and the axes, given in the frame `parent`, are each the
+name of a vector, or "same" for that of the parent. The parent and the vectors can come after it,
+and what names the frame cannot. `GamutFile.add_frame!` takes numbers too, and a description.
+"""
+function add_frame!(s::Study, name; parent=nothing, origin=nothing, x_axis=nothing, y_axis=nothing, z_axis=nothing,
+                    cylindrical_axis=nothing)
+    part(x) = opt(x == "same" ? SAME : x)
+    @call gamut_exchange_add_frame (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}) s cs(name) opt(parent) part(origin) part(x_axis) part(y_axis) part(z_axis) opt(cylindrical_axis)
+    return nothing
+end
+
+"""
+    set_support_frame!(study, support, frame, coordinates)
+
+Says which frame the points of a support are in and which of its coordinates they have, as
+`["x", "z"]`; two `nothing`s clear both.
+"""
+function set_support_frame!(s::Study, support, frame, coordinates)
+    joined = coordinates === nothing ? nothing : join(ordered_names(coordinates, "$support coordinates"), "/")
+    @call gamut_exchange_set_support_frame (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Ptr{UInt8}) s cs(support) opt(frame) opt(joined)
+    return nothing
+end
+
+"""
+    set_frame_component!(study, name, vector, frame, direction)
+
+Says along which direction of a frame a quantity is given: "x", "y", "z", "r" or "theta", or "-z" for
+the opposite of one. `vector` names the vector that it is a component of, `nothing` for one by itself.
+Three `nothing`s clear them.
+"""
+function set_frame_component!(s::Study, name, vector, frame, direction)
+    @call gamut_exchange_set_frame_component (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}) s cs(name) opt(vector) opt(frame) opt(direction)
+    return nothing
+end
+
+"""
+    set_reference_values!(study, name, values)
+
+Says what a quantity, or every component of a vector, was made with: the names of constants, of
+quantities with one value per row or of vectors of them, by words such as `"area"`, as a Dict or a
+named tuple. They replace those that it had, and none clears them.
+"""
+function set_reference_values!(s::Study, name, values)
+    values isa Union{AbstractDict,NamedTuple} ||
+        throw(GamutError("", "$name reference values: a Dict or a named tuple is required, not $(typeof(values))"))
+    words, w = ordered([string(k) for k in keys(values)], "$name reference values")
+    names, n = ordered(collect(Any, Base.values(values)), "$name reference values")
+    GC.@preserve words names begin
+        @call gamut_exchange_set_reference_values (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Ptr{Ptr{UInt8}}, Int64) s cs(name) w n length(w)
+    end
+    return nothing
+end
+
+"""
     add_row_label!(study, name, role, categories, codes)
 
 One category per row, after the rows: `codes[r]` is the 0-based position
@@ -1098,11 +1156,11 @@ function rows(s::Study)
     return ids
 end
 
-"""    names(study, what)    The names of the SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS or MESH_LABELS."""
+"""    names(study, what)    The names of the SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS or FRAMES."""
 function names(s::Study, what::Integer)
-    what in (SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS) ||
-        throw(GamutError("", "names lists SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS or " *
-                             "MESH_LABELS, not $what"))
+    what in (SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS, FRAMES) ||
+        throw(GamutError("", "names lists SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, " *
+                             "MESH_LABELS or FRAMES, not $what"))
     n, buf, out = Ref{Int64}(0), zeros(UInt8, NAME_SIZE), String[]
     @call gamut_exchange_count (Ptr{Cvoid}, Cint, Ref{Int64}) s what n
     for i in 0:n[]-1
@@ -1116,6 +1174,8 @@ function names(s::Study, what::Integer)
             @call gamut_exchange_mesh_label (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Cint}, Ptr{Int64}, Ptr{Cint}, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL C_NULL C_NULL C_NULL
         elseif what == CORRESPONDENCES
             @call gamut_exchange_correspondence (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL 0 C_NULL
+        elseif what == FRAMES
+            @call gamut_exchange_frame (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s i buf NAME_SIZE C_NULL 0 C_NULL 0 C_NULL 0 C_NULL 0 C_NULL 0 C_NULL 0
         else
             @call gamut_exchange_axis (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{Cint}, Ptr{UInt8}, Csize_t, Ptr{Int64}) s i buf NAME_SIZE C_NULL C_NULL 0 C_NULL
         end
@@ -1196,17 +1256,62 @@ function relation(s::Study, name)
     method = zeros(UInt8, LONG_NAME_SIZE)
     @call gamut_exchange_quantity_relation (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Cint}, Ref{Cdouble}, Ptr{UInt8}, Csize_t) s find(s, QUANTITIES, name) present of NAME_SIZE statistic NAME_SIZE method LONG_NAME_SIZE has_q q wrt NAME_SIZE
     present[] == 0 && return nothing
-    # C writes "" for a part not declared; the core never holds an empty one.
-    part(buf) = (t = from_buffer(buf); isempty(t) ? nothing : t)
-    return (of=from_buffer(of), statistic=part(statistic), q=has_q[] == 0 ? nothing : q[], method=part(method),
-            with_respect_to=part(wrt))
+    return (of=from_buffer(of), statistic=stated(statistic), q=has_q[] == 0 ? nothing : q[], method=stated(method),
+            with_respect_to=stated(wrt))
 end
 
-"""    component(study, name)    `(vector, axis)` of a field's vector component, or `nothing`."""
+# C writes "" for a part not declared; the core never holds an empty one.
+stated(buf) = (t = from_buffer(buf); isempty(t) ? nothing : t)
+
+"""    component(study, name)    `(vector, axis)` of a field's vector component, or `nothing`. Refused for a direction of a frame, which `frame_component` gives."""
 function component(s::Study, name)
     present, vector, axis = Ref{Cint}(0), zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE)
     @call gamut_exchange_quantity_component (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s find(s, QUANTITIES, name) present vector NAME_SIZE axis NAME_SIZE
     return present[] == 0 ? nothing : (vector=from_buffer(vector), axis=from_buffer(axis))
+end
+
+"""
+    frame(study, name)
+
+`(parent, origin, x_axis, y_axis, z_axis, cylindrical_axis)` of a frame, each `nothing` when not
+stated. The origin and each axis are the name of a vector, or "same" for that of the parent.
+"""
+function frame(s::Study, name)
+    parent, origin, x, y, z, about = (zeros(UInt8, NAME_SIZE) for _ in 1:6)
+    @call gamut_exchange_frame (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s find(s, FRAMES, name) C_NULL 0 parent NAME_SIZE origin NAME_SIZE x NAME_SIZE y NAME_SIZE z NAME_SIZE about NAME_SIZE
+    part(buf) = (t = stated(buf); t == SAME ? "same" : t)
+    return (parent=stated(parent), origin=part(origin), x_axis=part(x), y_axis=part(y), z_axis=part(z), cylindrical_axis=stated(about))
+end
+
+"""    support_frame(study, name)    `(frame, coordinates)` of a support, or `nothing`."""
+function support_frame(s::Study, name)
+    present, frame, coordinates = Ref{Cint}(0), zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE)
+    @call gamut_exchange_support_frame (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s find(s, SUPPORTS, name) present frame NAME_SIZE coordinates NAME_SIZE
+    return present[] == 0 ? nothing : (frame=from_buffer(frame), coordinates=String.(split(from_buffer(coordinates), "/")))
+end
+
+"""
+    frame_component(study, name)
+
+`(vector, frame, direction)` of any component, or `nothing` for a quantity that is none. The vector is
+`nothing` for one by itself, and the frame where the direction is a coordinate of its support.
+"""
+function frame_component(s::Study, name)
+    present, vector, frame, direction = Ref{Cint}(0), zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE)
+    @call gamut_exchange_quantity_frame_component (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s find(s, QUANTITIES, name) present vector NAME_SIZE frame NAME_SIZE direction NAME_SIZE
+    return present[] == 0 ? nothing : (vector=stated(vector), frame=stated(frame), direction=from_buffer(direction))
+end
+
+"""    reference_values(study, name)    What a quantity was made with, the names by the producer's words."""
+function reference_values(s::Study, name)
+    i, n, out = find(s, QUANTITIES, name), Ref{Int64}(0), Dict{String,String}()
+    @call gamut_exchange_reference_value_count (Ptr{Cvoid}, Int64, Ref{Int64}) s i n
+    for k in 0:n[]-1
+        word, of = zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE)
+        @call gamut_exchange_reference_value (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s i k word NAME_SIZE of NAME_SIZE
+        out[from_buffer(word)] = from_buffer(of)
+    end
+    return out
 end
 
 """    run_group(study, name)    The group row label a time input names as its run group, or `nothing`."""

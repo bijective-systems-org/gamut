@@ -637,7 +637,7 @@ function axes_of(kw)
 end
 
 """
-    GamutFile.create(path; inputs, results, labels, meshes, mesh_labels, constants, axes, notes,
+    GamutFile.create(path; inputs, results, labels, meshes, mesh_labels, constants, axes, frames, notes,
                      format="gamut/1", n_rows, row_ids, source, writer, title, license, references,
                      portion_marking, generalisation_group, compression, ...)
 
@@ -664,12 +664,16 @@ stored by the alphabet. A word that a declaration does not know is refused.
   "quantile" with `q`, and a `method`; or `with_respect_to` an input.
 - Of both: `dtype`, "float32", "float64" or "int64". Without it numbers are stored as Float64,
   whole ones too, or as Float32 where all are given so; one that would be rounded is
-  refused. `vector`, as `("x", "y", "z")`, for one column per direction; `axes`, the names
-  of others in `axes`; `long_name` and `description`. `gamut/1` has no axes, long names or
+  refused. `vector`, as `("x", "y", "z")`, for one column per direction; `frame`, whose
+  directions these are, which a vector that is not on a mesh needs; or with a frame
+  `component`, the one direction that a single value is along, "-z" for the opposite of z;
+  `reference_values`, as `(area="sref",)`, the names of what the numbers were made with, by
+  words of yours; `axes`, the names of others in `axes`; `long_name` and `description`. `gamut/1` has no axes, long names or
   descriptions, has whole numbers in inputs alone, and gives an input with several values
   a `length`.
 - `meshes`: `units` of the points; `varies`, "points" where only they move from run to run,
-  "mesh" where each run has a mesh of its own, left out where every run has the same. Where
+  "mesh" where each run has a mesh of its own, left out where every run has the same; `frame`,
+  that the points are in, and `coordinates`, which of its coordinates they have, as `("x", "z")`. Where
   runs share shapes, `group` names the label, of the role "group", that says which shape
   each has: every run brings its mesh, and each shape is stored once.
   `gamut/1` has one, called "mesh", which takes a `dtype` of its points.
@@ -677,10 +681,19 @@ stored by the alphabet. A word that a declaration does not know is refused.
   categories=["converged", "failed"])`; `Bool` declares a false/true label.
 - `mesh_labels`: zones or patches, by `mesh` and `at`, with `categories` as text or without
   for whole numbers. They come with the arrays on the mesh.
-- `constants`: one number for the whole study and its units, as `(area=(12.5, "m2"),)`.
+- `constants`: one number for the whole study and its units, as `(area=(12.5, "m2"),)`, or in
+  `gamut/2` a vector, as `(hinge=(value=[6.0, 0.0, 0.5], units="m", vector=("x", "y", "z"), frame="body"),)`.
 - `axes` (`gamut/2`): `(frequency=(values, "Hz"), part=["real", "imaginary"], mode=3)`.
+- `frames` (`gamut/2`): right-handed coordinate frames, each by a description alone, as
+  `(body="x aft, y to starboard, z up",)`, or by its words. `parent` is the frame that `origin` and
+  `axes` are given in, as `(parent="body", origin="same", axes=(x="drag_direction", z="lift_direction"))`.
+  Each of these is the name of a vector, "same" for that of the parent, or numbers:
+  `[1.0, 0.0, 0.0]` for an axis and `([6.0, 0.0, 0.5], "m")` for an origin. An axis is a direction of
+  length 1. A vector that an axis names and nothing declares has one value per run, which
+  `add_run!` takes. `cylindrical_axis`, "x", "y" or "z", is the one that the directions "r" and
+  "theta" are about. `long_name` and `description`.
 - `n_rows` or `row_ids` (`gamut/2`): the rows, to write the study a column at a time with
-  `add_mesh!`, `add_quantity!` and `add_label!` in place of `add_run!`. Inputs, results and
+  `add_mesh!`, `add_quantity!`, `add_label!` and `add_frame!` in place of `add_run!`. Inputs, results and
   meshes are then not declared here.
 - `source` is where the numbers come from, such as your program. `notes`, `title`, `license`,
   `references` and `portion_marking` are about the file. `file_id`, `revision`,

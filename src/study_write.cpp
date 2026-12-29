@@ -26,6 +26,7 @@
 #include "study_common.hpp"
 #include "value.hpp"
 #include "../formats/gamut2/src/exchange_capi.hpp"
+#include "../formats/gamut2/src/frames.hpp"
 
 namespace ex = gamut_core::exchange;
 using namespace gamut_core;
@@ -50,6 +51,8 @@ std::string shape_words(const Shape& s) {
   for (const std::int64_t n : s) out += (out.empty() ? "" : " x ") + std::to_string(n);
   return "an array of " + out + (s.size() == 1 ? " numbers" : "");
 }
+
+std::int64_t n64(std::size_t n) { return static_cast<std::int64_t>(n); }
 
 std::size_t product(const Shape& s) {
   std::uint64_t n = 1;
@@ -260,12 +263,14 @@ class Entries {
     }
     throw Error("", what_ + ": dtype is \"float32\", \"float64\" or \"int64\", not \"" + t + "\"", what_);
   }
-  void done() const {
+  // advice: what to say of a word that is not known, besides those that are.
+  void done(const std::string& advice = {}) const {
     for (const auto& [key, v] : d_) {
       if (std::find(known_.begin(), known_.end(), key) != known_.end()) continue;
       Names all = known_;
       std::sort(all.begin(), all.end());
-      throw Error("", what_ + ": \"" + key + "\" is none of " + listed(all), what_);
+      all.erase(std::unique(all.begin(), all.end()), all.end());
+      throw Error("", what_ + ": \"" + key + "\" is none of " + listed(all) + advice, what_);
     }
     require(!units_missing_, what_ + ": units is missing. A number without units has \"1\"", what_);
   }
@@ -291,29 +296,42 @@ Words words(Entries& e, bool gamut1, const std::string& what) {
   return w;
 }
 
+// Along what the numbers of one name are given, and what they were made with.
+struct Placed {
+  std::string name;
+  Names directions;                   // of a vector, one for each column
+  std::string frame, component;       // component: of one that is no vector
+  ex::ReferenceValues made_with;
+
+  std::size_t columns() const { return directions.empty() ? 1 : directions.size(); }
+  // The name in the file of column c.  It shows a minus sign, for programs that read the name alone.
+  std::string field(std::size_t c) const {
+    if (directions.empty()) return name;
+    return name + (directions[c][0] == '-' ? "_minus_" : "_") + ex::unsigned_direction(directions[c]);
+  }
+  const std::string& direction(std::size_t c) const { return directions.empty() ? component : directions[c]; }
+};
+
 // An input or a result, as the caller declared it: a vector is one.
-struct Quantity {
-  std::string name, units, role;      // role: of an input, "result", or empty
+struct Quantity : Placed {
+  std::string units, role;            // role: of an input, "result", or empty
   std::string place = "row", mesh;    // or "node" or "cell"
   std::optional<DType> dtype;
   std::optional<double> lower, upper;
-  Names axes, directions;             // directions: of a vector
+  Names axes;
   std::int64_t length = 0;            // of a gamut/1 array
   std::string of, statistic, method, with_respect_to, axis, run_group;
   std::optional<double> q;
   Words shown;
 
   bool input() const { return !role.empty() && role != "result"; }
-  std::size_t columns() const { return directions.empty() ? 1 : directions.size(); }
-  // The name in the file of column c.
-  std::string field(std::size_t c) const {
-    return directions.empty() ? name : name + "_" + directions[c];
-  }
 };
 
 struct DeclaredMesh {
   std::string name, units, varies;
   std::string group;                  // the label of the rows whose categories each have one shape
+  std::string frame;                  // that its points are in, and the names of their coordinates there
+  Names coordinates;
   std::optional<DType> dtype;         // of its points, in gamut/1
   Words shown;
 };
@@ -326,11 +344,18 @@ struct LabelGiven {
   bool on_mesh() const { return !place.empty(); }
 };
 
-struct ConstantGiven {
-  std::string name, units;
+struct ConstantGiven : Placed {
+  std::string units;
   DType dtype = DType::Float64;
-  double real = 0;
-  std::int64_t whole = 0;
+  std::vector<double> real;           // one for each column
+  std::vector<std::int64_t> whole;
+  Words shown;
+};
+
+// A frame, its parts as they are stored: ex::kSameAsParent for what is that of the parent.
+struct FrameGiven {
+  ex::Frame frame;
+  std::vector<ConstantGiven> fixed;   // the vectors that it was given as numbers
   Words shown;
 };
 
@@ -516,6 +541,7 @@ struct gamut_writer {
   std::vector<LabelGiven> labels;
   std::vector<ConstantGiven> constants;
   std::vector<AxisGiven> axes;
+  std::vector<FrameGiven> frames;
 
   // Run by run.
   std::optional<Run> run;             // begun and not added
@@ -657,6 +683,66 @@ void need_axes(const gamut_writer& w, const Quantity& q) {
   }
 }
 
+// What refuses frames for a study that has none.
+void need_frames(const gamut_writer& w, const std::string& what, const std::string& name) {
+  require(!w.gamut1, name + ": gamut/1 has no " + what + "; use format gamut/2", name);
+}
+
+// The place of a direction in a vector, whatever its sign: that of its column.
+std::size_t place_of(const std::string& direction) {
+  static const Names order = {"r", "theta", "x", "y", "z"};
+  return static_cast<std::size_t>(std::find(order.begin(), order.end(), ex::unsigned_direction(direction)) - order.begin());
+}
+
+// Reads what a declaration says of directions, a frame and reference values.  field: its values are on a mesh.
+void placed_in(const gamut_writer& w, Entries& e, Placed& q, bool field) {
+  const std::string& name = q.name;
+  const bool several = e.find("vector") != nullptr;
+  if (several) q.directions = e.list("vector");
+  if (e.find("frame") != nullptr || e.find("component") != nullptr) need_frames(w, "frames", name);
+  q.frame = e.text("frame");
+  q.component = e.text("component");
+  if (const Value* v = e.find("reference_values")) {
+    need_frames(w, "reference values", name);
+    require(v->kind() == Value::Kind::Dict,
+            name + ": reference_values gives the name of each by a word of yours, as {\"area\": \"sref\"}", name);
+    for (const auto& [word, of] : v->as_dict()) {
+      if (of.kind() == Value::Kind::Null) continue;
+      require(!word.empty(), name + ": a reference value has an empty word; say what it is, such as \"area\"", name);
+      require(of.kind() == Value::Kind::Str,
+              name + ": the reference value " + word + " is the name of a constant or of a quantity with one value per row, and no "
+                     "number; declare the number in constants and name it here", name);
+      q.made_with[word] = of.as_text();
+    }
+  }
+  require(!several || q.component.empty(), name + ": vector is for several directions and component for one; give one of the two", name);
+  require(q.component.empty() || !q.frame.empty(), name + ": component is a direction of a frame; name the frame", name);
+  require(q.frame.empty() || several || !q.component.empty(),
+          name + ": a frame goes with the directions that the values are along in it, vector for several or component for one. What has no "
+                 "direction, such as a pressure, names no frame", name);
+  const bool describes = e.find("of") != nullptr;   // then the frame is that of the vector which it describes
+  require(!several || field || !q.frame.empty() || describes,
+          name + (w.gamut1 ? ": a vector is a field; say which mesh it is on, and at its nodes or cells"
+                           : ": a vector that is not on a mesh needs the frame that its directions are of, which frames declares, if only by "
+                             "a description; or use axes, with names such as \"x aft\". One on a mesh says which, and at its nodes or cells"), name);
+  std::set<std::size_t> once;
+  Names all = several ? q.directions : q.component.empty() ? Names() : Names{q.component};
+  for (const std::string& d : all) {
+    const std::size_t place = place_of(d);
+    require(place < 5 && once.insert(place).second && !(w.gamut1 && (place < 2 || d[0] == '-')),
+            name + (several ? ": vector lists its directions, each once, of " : ": component is one of ") +
+                (w.gamut1 || (q.frame.empty() && w.frames.empty()) ? "\"x\", \"y\" and \"z\"" : "\"r\", \"theta\", \"x\", \"y\" and \"z\", with a minus sign for the opposite one, as \"-z\""),
+            name);
+    require(d[0] != '-' || !q.frame.empty() || describes, name + ": the direction " + d + " is one of a frame; name the frame", name);
+    require(place > 1 || field, name + ": r and theta point another way at each place, so only a value on a mesh is along them", name);
+  }
+  require(!several || !all.empty(), name + ": vector lists its directions, as [\"x\", \"y\", \"z\"]", name);
+  // Its columns are read in this order, whatever order they were given in.
+  std::sort(all.begin(), all.end(), [](const std::string& a, const std::string& b) { return place_of(a) < place_of(b); });
+  require(!several || all == q.directions, name + ": give the directions of a vector, and its columns, in the order " +
+                                               (once.count(0) + once.count(1) == 0 ? "" : "r, theta, ") + "x, y, z, here " + listed(all), name);
+}
+
 // Reads a declaration of an input or result, in either way of writing.  The meshes
 // and axes it names can be declared after it, so start looks for them.
 Quantity quantity_in(const gamut_writer& w, const std::string& name, const Dict& d, bool input, bool by_column) {
@@ -678,17 +764,7 @@ Quantity quantity_in(const gamut_writer& w, const std::string& name, const Dict&
     q.axes = e.list("axes");
     if (by_column) need_axes(w, q);
   }
-  if (e.find("vector") != nullptr) {
-    q.directions = e.list("vector");
-    require(q.place != "row", name + ": a vector is a field; say which mesh it is on, and at its nodes or cells", name);
-    std::set<std::string> once(q.directions.begin(), q.directions.end());
-    require(!q.directions.empty() && once.size() == q.directions.size() &&
-                std::all_of(once.begin(), once.end(), [](const std::string& v) { return v == "x" || v == "y" || v == "z"; }),
-            name + ": vector lists its directions, each once, of \"x\", \"y\" and \"z\"", name);
-    // Its columns are read in this order, whatever order they were given in.
-    require(std::is_sorted(q.directions.begin(), q.directions.end()),
-            name + ": give the directions of a vector, and its columns, in the order x, y, z", name);
-  }
+  placed_in(w, e, q, q.place != "row");
   q.shown = words(e, w.gamut1, name);
   const std::string role = input || by_column ? e.text("role") : "result";
   if (by_column) {
@@ -746,6 +822,10 @@ DeclaredMesh mesh_declared(const gamut_writer& w, const std::string& name, Entri
   require(m.group.empty() || !m.varies.empty(),
           name + " is one mesh for every row until varies says what differs, \"points\" or \"mesh\"; then " + m.group +
               " says which shape each row has", name);
+  if (e.find("frame") != nullptr || e.find("coordinates") != nullptr) need_frames(w, "frames", name);
+  m.frame = e.text("frame");
+  m.coordinates = e.list("coordinates");
+  require(m.coordinates.empty() || !m.frame.empty(), name + ": its coordinates are those of a frame; name the frame", name);
   m.dtype = e.dtype();
   require(m.dtype != DType::Int64 && (w.gamut1 || m.dtype != DType::Float32),
           name + (w.gamut1 ? ": the dtype of points is \"float32\" or \"float64\"" : ": gamut/2 stores points as float64"), name);
@@ -776,32 +856,115 @@ LabelGiven label_in(const gamut_writer& w, const std::string& name, const Dict& 
   return l;
 }
 
+// The numbers of a constant, one for each of its columns.
+void take_numbers(ConstantGiven& c, const Value& v, bool gamut1) {
+  const std::string& name = c.name;
+  const auto kind = v.kind();
+  Numbers n;
+  if (kind == Value::Kind::Numbers) {
+    require(!c.directions.empty(), name + ": value is one number. " +
+                                       (gamut1 ? "Give several as constants of their own, or use format gamut/2, which takes a vector"
+                                               : "Several are a vector: list its directions in vector, and name the frame that they are of"), name);
+    n = numbers(static_cast<int>(v.dtype()), v.shape(), v.bytes().data(), name);
+    require(n.shape == Shape{n64(c.columns())}, name + ": value needs " + std::to_string(c.columns()) + " numbers, along " +
+                                                    listed(c.directions) + ", not " + shape_words(n.shape), name);
+  } else {
+    const bool whole = kind == Value::Kind::Int;
+    require(whole || kind == Value::Kind::Float, name + ": value is a number", name);
+    require(c.directions.empty(), name + ": value needs " + std::to_string(c.columns()) + " numbers, along " + listed(c.directions) +
+                                      ", not one", name);
+    n.dtype = whole ? DType::Int64 : DType::Float64;
+    n.bytes.resize(8);
+    const std::int64_t x = v.as_int();
+    const double y = v.as_float();
+    std::memcpy(n.bytes.data(), whole ? static_cast<const void*>(&x) : static_cast<const void*>(&y), 8);
+  }
+  need_fits(n, c.dtype, name);
+  for (std::size_t i = 0; i < n.size(); ++i) {
+    c.real.push_back(n.real(i));
+    c.whole.push_back(n.dtype == DType::Int64 ? n.at<std::int64_t>(i)
+                                              : static_cast<std::int64_t>(c.dtype == DType::Int64 ? n.real(i) : 0));
+  }
+}
+
 ConstantGiven constant_in(const gamut_writer& w, const std::string& name, const Dict& d) {
   Entries e(d, name);
   ConstantGiven c;
   c.name = name;
   c.units = e.units();
+  if (e.find("vector") != nullptr) need_frames(w, "constant that is a vector", name);
+  placed_in(w, e, c, false);
   const Value* v = e.find("value");
   require(v != nullptr, name + ": value is missing", name);
-  const bool whole = v->kind() == Value::Kind::Int;
-  require(whole || v->kind() == Value::Kind::Float, name + ": value is a number", name);
   c.dtype = e.dtype().value_or(DType::Float64);
-  Numbers n;
-  n.dtype = whole ? DType::Int64 : DType::Float64;
-  n.bytes.resize(8);
-  if (whole) {
-    const std::int64_t x = v->as_int();
-    std::memcpy(n.bytes.data(), &x, 8);
-  } else {
-    const double x = v->as_float();
-    std::memcpy(n.bytes.data(), &x, 8);
-  }
-  need_fits(n, c.dtype, name);
-  c.real = n.real(0);
-  c.whole = whole ? v->as_int() : static_cast<std::int64_t>(c.dtype == DType::Int64 ? c.real : 0);
   c.shown = words(e, w.gamut1, name);
   e.done();
+  take_numbers(c, *v, w.gamut1);
   return c;
+}
+
+const Names kXyz = {"x", "y", "z"};
+
+// Reads the origin of a frame, or one of its axes, whose units are 1: the name of a vector, "same", or three numbers,
+// which become a constant called `as`.
+std::string frame_part(FrameGiven& f, const Value& v, const std::string& what, const std::string& as, bool origin) {
+  const std::string& name = f.frame.name;
+  const std::string whose = name + ": its " + what;
+  if (v.kind() == Value::Kind::Str) {
+    require(!v.as_text().empty(), whose + " is empty; leave it out where it is not known", name);
+    return v.as_text() == "same" ? std::string(ex::kSameAsParent) : v.as_text();
+  }
+  const Value* given_numbers = &v;
+  std::string units = origin ? "" : "1";
+  if (v.kind() == Value::Kind::Dict) {
+    Entries e(v.as_dict(), whose);
+    given_numbers = e.find("value");
+    units = e.text("units", units);
+    e.done();
+    require(given_numbers != nullptr, whose + " has no value", name);
+  }
+  const std::string& parent = f.frame.parent;
+  require(given_numbers->kind() == Value::Kind::Numbers && given_numbers->shape() == Shape{3},
+          whose + " is the name of a vector, \"same\", or three numbers, " +
+              (origin ? "its position in " : "its direction in ") + parent +
+              (origin ? " with their units" : ". An angle is turned into directions first: turned by a about y, x is [cos a, 0, -sin a] and z is [sin a, 0, cos a]"), name);
+  require(!units.empty(), whose + " is three numbers without units; give them as {\"value\": [6.0, 0.0, 0.5], \"units\": \"m\"}", name);
+  require(origin || units == "1", whose + " is a direction of length 1, whose units are \"1\" and not \"" + units + "\"", name);
+  ConstantGiven c;
+  c.name = as;
+  c.units = units;
+  c.directions = kXyz;
+  c.frame = parent;
+  take_numbers(c, *given_numbers, false);
+  f.fixed.push_back(std::move(c));
+  return as;
+}
+
+FrameGiven frame_in(const std::string& name, const Dict& d) {
+  Entries e(d, name);
+  FrameGiven f;
+  f.frame.name = name;
+  f.frame.parent = e.text("parent");
+  f.frame.cylindrical_axis = e.text("cylindrical_axis");
+  const Value *origin = e.find("origin"), *axes = e.find("axes");
+  f.shown = words(e, false, name);
+  require(d.count("handedness") == 0, name + ": every frame is right-handed, z along x cross y, so handedness is left out. Components that "
+                                             "were measured along left-handed axes are given with a minus sign for the axis that is turned around, as in \"vector\": [\"x\", \"-y\", \"z\"]", name);
+  e.done(". Axes are given as directions, not as angles or a matrix. A frame that is turned by a about y of its parent, by the "
+         "right-hand rule, has x = [cos a, 0, -sin a] and z = [sin a, 0, cos a]");
+  require((origin == nullptr && axes == nullptr) || !f.frame.parent.empty(),
+          name + ": its origin and axes are given in another frame; name that as its parent", name);
+  if (origin != nullptr) f.frame.origin = frame_part(f, *origin, "origin", name + "_origin", true);
+  if (axes == nullptr) return f;
+  require(axes->kind() == Value::Kind::Dict, name + ": axes gives the direction of each axis by its letter, as {\"x\": \"drag_direction\", "
+                                                    "\"z\": \"lift_direction\"}", name);
+  for (const auto& [axis, v] : axes->as_dict()) {
+    const auto k = static_cast<std::size_t>(std::find(kXyz.begin(), kXyz.end(), axis) - kXyz.begin());
+    require(k < 3, name + ": the axes of a frame are x, y and z, not \"" + axis + "\"", name);
+    if (v.kind() == Value::Kind::Null) continue;
+    f.frame.axes[k] = frame_part(f, v, axis + " axis", name + "_" + axis + "_axis", false);
+  }
+  return f;
 }
 
 AxisGiven axis_in(const std::string& name, const Dict& d) {
@@ -856,7 +1019,57 @@ const LabelGiven* label_named(const gamut_writer& w, const std::string& name) {
 bool declared(const gamut_writer& w, const std::string& name) {
   return quantity_named(w, name) != nullptr || w.mesh(name) != nullptr || label_named(w, name) != nullptr ||
          std::any_of(w.constants.begin(), w.constants.end(), [&](const ConstantGiven& c) { return c.name == name; }) ||
-         std::any_of(w.axes.begin(), w.axes.end(), [&](const AxisGiven& a) { return a.name == name; });
+         std::any_of(w.axes.begin(), w.axes.end(), [&](const AxisGiven& a) { return a.name == name; }) ||
+         std::any_of(w.frames.begin(), w.frames.end(), [&](const FrameGiven& f) { return f.frame.name == name; });
+}
+
+const ConstantGiven* constant_named(const gamut_writer& w, const std::string& name) {
+  for (const ConstantGiven& c : w.constants) {
+    if (c.name == name) return &c;
+  }
+  return nullptr;
+}
+
+// What the vector `name` is to a frame, "the x axis of wind", or "".
+std::string use_of(const ex::Frame& f, const std::string& name) {
+  if (f.origin == name) return "the origin of " + f.name;
+  for (std::size_t k = 0; k < 3; ++k) {
+    if (f.axes[k] == name) return "the " + kXyz[k] + " axis of " + f.name;
+  }
+  return {};
+}
+std::string use_of(const gamut_writer& w, const std::string& name) {
+  for (const FrameGiven& f : w.frames) {
+    const std::string use = use_of(f.frame, name);
+    if (!use.empty()) return use;
+  }
+  return {};
+}
+
+// The frame that something names is one of the study.
+void need_frame(const gamut_writer& w, const std::string& frame, const std::string& what) {
+  if (frame.empty()) return;
+  Names all;
+  if (w.columns != nullptr) {
+    for (const ex::Frame& f : w.columns->study.frames) all.push_back(f.name);
+  } else {
+    for (const FrameGiven& f : w.frames) all.push_back(f.frame.name);
+  }
+  require(std::find(all.begin(), all.end(), frame) != all.end(),
+          what + ": \"" + frame + "\" is not declared as a frame" +
+              (all.empty() ? std::string("; declare it in frames, if only by a description") : "; the frames are " + listed(all)), what);
+}
+
+// The names of the coordinates of a mesh whose points have so many.
+Names coordinates_of(const DeclaredMesh& m, int dimensions) {
+  if (!m.coordinates.empty()) {
+    require(n64(m.coordinates.size()) == dimensions, m.name + ": coordinates names " + listed(m.coordinates) + ", and its points have " +
+                                                         std::to_string(dimensions), m.name);
+    return m.coordinates;
+  }
+  require(m.frame.empty() || dimensions == 3, m.name + ": its points have " + std::to_string(dimensions) + (dimensions == 1 ? " coordinate" : " coordinates") +
+                                                  "; say which of " + m.frame + " in coordinates, as [\"x\", \"z\"]", m.name);
+  return Names(kXyz.begin(), kXyz.begin() + dimensions);
 }
 
 // What each column of `q` describes: the column of the same direction where its
@@ -865,7 +1078,7 @@ Names targets(const std::vector<Quantity>& all, const Quantity& q) {
   for (const Quantity& x : all) {
     if (x.name != q.of || x.directions.empty()) continue;
     require(x.directions == q.directions,
-            q.name + ": " + q.of + " is a vector, so what describes it has the same directions", q.name);
+            q.name + ": " + q.of + " is a vector, so what describes it is one too, with the same directions in vector: " + listed(x.directions), q.name);
     Names out;
     for (std::size_t c = 0; c < x.columns(); ++c) out.push_back(x.field(c));
     return out;
@@ -886,8 +1099,17 @@ Names targets(const ex::Study& study, const Quantity& q) {
     if (fields.count(d) != 0) out.push_back(fields.at(d));
   }
   require(out.size() == fields.size() && out.size() == q.directions.size(),
-          q.name + ": " + q.of + " is a vector, so what describes it has the same directions", q.name);
+          q.name + ": " + q.of + " is a vector, so what describes it is one too, with the same directions in vector", q.name);
   return out;
+}
+
+// A vector that describes another is in its frame, which it need not say again.
+void take_frame(Quantity& q, const std::string& frame_of_target) {
+  if (q.of.empty() || q.directions.empty() || !q.frame.empty()) return;
+  q.frame = frame_of_target;
+  require(!q.frame.empty() || q.place != "row", q.name + ": it describes " + q.of + ", which is no vector", q.name);
+  require(!q.frame.empty() || std::none_of(q.directions.begin(), q.directions.end(), [](const std::string& d) { return d[0] == '-'; }),
+          q.name + ": a direction with a minus sign is one of a frame, and " + q.of + " names none", q.name);
 }
 
 const char* or_null(const std::string& s) { return s.empty() ? nullptr : s.c_str(); }
@@ -897,8 +1119,6 @@ std::vector<const char*> pointers(const Names& v) {
   for (const std::string& s : v) out.push_back(s.c_str());
   return out;
 }
-
-std::int64_t n64(std::size_t n) { return static_cast<std::int64_t>(n); }
 
 // --- gamut/2: into the builder ------------------------------------------------------------
 
@@ -1015,17 +1235,65 @@ void add_axes(const gamut_writer& w, gamut_exchange* x) {
   }
 }
 
-void add_constants(const gamut_writer& w, gamut_exchange* x) {
-  for (const ConstantGiven& c : w.constants) {
-    const auto narrow = static_cast<float>(c.real);
-    const void* value = c.dtype == DType::Int64     ? static_cast<const void*>(&c.whole)
-                        : c.dtype == DType::Float32 ? static_cast<const void*>(&narrow)
-                                                    : static_cast<const void*>(&c.real);
-    with(x, [&](auto* s, auto* e) {
-      return gamut_exchange_add_constant(s, c.name.c_str(), c.units.c_str(), static_cast<int>(c.dtype), value, e);
-    });
-    show(x, c.name, c.shown);
+// Along what column c is given, once it is there.
+void place(gamut_exchange* x, const Placed& q, std::size_t c) {
+  if (q.direction(c).empty()) return;
+  with(x, [&](auto* s, auto* e) {
+    return gamut_exchange_set_frame_component(s, q.field(c).c_str(), q.directions.empty() ? nullptr : q.name.c_str(),
+                                              or_null(q.frame), q.direction(c).c_str(), e);
+  });
+}
+
+// What it was made with, once all its columns are there, which have that in common.
+void make_with(gamut_exchange* x, const Placed& q) {
+  if (q.made_with.empty()) return;
+  Names words, named;
+  for (const auto& [word, name] : q.made_with) {
+    words.push_back(word);
+    named.push_back(name);
   }
+  const auto p = pointers(words), of = pointers(named);
+  with(x, [&](auto* s, auto* e) {
+    return gamut_exchange_set_reference_values(s, q.name.c_str(), p.data(), of.data(), n64(p.size()), e);
+  });
+}
+
+void add_constant(gamut_exchange* x, const ConstantGiven& c) {
+  for (std::size_t i = 0; i < c.columns(); ++i) {
+    const auto narrow = static_cast<float>(c.real[i]);
+    const void* value = c.dtype == DType::Int64     ? static_cast<const void*>(&c.whole[i])
+                        : c.dtype == DType::Float32 ? static_cast<const void*>(&narrow)
+                                                    : static_cast<const void*>(&c.real[i]);
+    with(x, [&](auto* s, auto* e) {
+      return gamut_exchange_add_constant(s, c.field(i).c_str(), c.units.c_str(), static_cast<int>(c.dtype), value, e);
+    });
+    place(x, c, i);
+    show(x, c.field(i), c.shown);
+  }
+  make_with(x, c);
+}
+
+void add_constants(const gamut_writer& w, gamut_exchange* x) {
+  for (const ConstantGiven& c : w.constants) add_constant(x, c);
+}
+
+// Before what names one.  The vectors of a frame can follow it.
+void add_frame(gamut_exchange* x, const FrameGiven& given_frame) {
+  const ex::Frame& f = given_frame.frame;
+  with(x, [&](auto* s, auto* e) {
+    return gamut_exchange_add_frame(s, f.name.c_str(), or_null(f.parent), or_null(f.origin), or_null(f.axes[0]), or_null(f.axes[1]),
+                                    or_null(f.axes[2]), or_null(f.cylindrical_axis), e);
+  });
+  show(x, f.name, given_frame.shown);
+}
+
+// In which frame the points of a mesh are, once it is there.
+void place_mesh(gamut_exchange* x, const DeclaredMesh& m, int dimensions) {
+  if (m.frame.empty()) return;
+  const std::string names = ex::join_names(coordinates_of(m, dimensions));
+  with(x, [&](auto* s, auto* e) {
+    return gamut_exchange_set_support_frame(s, m.name.c_str(), m.frame.c_str(), names.c_str(), e);
+  });
 }
 
 // Where the value i is, for a message: " in row 3, node 5".
@@ -1113,11 +1381,7 @@ void state(gamut_exchange* x, const Quantity& q, std::size_t c) {
   } else if (q.role == "result") {
     with(x, [&](auto* s, auto* e) { return gamut_exchange_declare_result(s, name.c_str(), 1, e); });
   }
-  if (!q.directions.empty()) {
-    with(x, [&](auto* s, auto* e) {
-      return gamut_exchange_set_component(s, name.c_str(), q.name.c_str(), q.directions[c].c_str(), e);
-    });
-  }
+  place(x, q, c);
   show(x, name, q.shown);
 }
 
@@ -1313,6 +1577,7 @@ void assemble(const gamut_writer& w, gamut_exchange* x, const std::vector<Run>& 
   for (std::size_t i = 0; i < runs.size(); ++i) ids.push_back(runs[i].id.value_or(n64(i)));
   with(x, [&](auto* s, auto* e) { return gamut_exchange_set_rows(s, ids.data(), n64(ids.size()), e); });
   add_axes(w, x);
+  for (const FrameGiven& f : w.frames) add_frame(x, f);
   Shaped point;
   point.n_points = point.n_cells = 1;
   point.dimensions = 3;
@@ -1340,9 +1605,12 @@ void assemble(const gamut_writer& w, gamut_exchange* x, const std::vector<Run>& 
   // The shapes of each mesh in the order they are stored.
   std::map<std::string, std::vector<const Shaped*>> stored;
   for (const DeclaredMesh& m : w.meshes) {
+    point.dimensions = m.coordinates.empty() ? 3 : static_cast<int>(m.coordinates.size());
+    point.points.bytes.assign(static_cast<std::size_t>(point.dimensions) * 8, 0);
     if (declarations_only) {
       add_fixed(x, m, point);
       show(x, m.name, m.shown);
+      place_mesh(x, m, point.dimensions);
       continue;
     }
     const auto known = all_known.find(m.name);
@@ -1353,6 +1621,7 @@ void assemble(const gamut_writer& w, gamut_exchange* x, const std::vector<Run>& 
     if (m.varies.empty()) {
       add_fixed(x, m, first);
       show(x, m.name, m.shown);
+      place_mesh(x, m, first.dimensions);
       stored[m.name] = {&first};
       continue;
     }
@@ -1396,6 +1665,7 @@ void assemble(const gamut_writer& w, gamut_exchange* x, const std::vector<Run>& 
     with(x, [](auto* s, auto* e) { return gamut_exchange_finish_support(s, e); });
     if (m.varies == "points") set_cells(x, m.name, first);
     show(x, m.name, m.shown);
+    place_mesh(x, m, first.dimensions);
   }
   for (const Quantity& q : w.quantities) {
     DType t = q.dtype.value_or(DType::Float64);
@@ -1431,6 +1701,7 @@ void assemble(const gamut_writer& w, gamut_exchange* x, const std::vector<Run>& 
       finish_values(x);
       state(x, q, c);
     }
+    make_with(x, q);
   }
   for (const Quantity& q : w.quantities) relate(x, q, targets(w.quantities, q));
   for (const LabelGiven& l : w.labels) {
@@ -1549,7 +1820,7 @@ void begin_file(gamut_writer& w) {
     }
     for (const ConstantGiven& c : w.constants) {
       into(w, [&](auto* f, auto* e) {
-        return gamut_set_constant(f, c.name.c_str(), c.units.c_str(), static_cast<int>(c.dtype), c.real, c.whole, e);
+        return gamut_set_constant(f, c.name.c_str(), c.units.c_str(), static_cast<int>(c.dtype), c.real[0], c.whole[0], e);
       });
     }
   } catch (...) {
@@ -1856,9 +2127,48 @@ void take_declared(gamut_writer& w, const std::string& path) {
 
 // --- Runs --------------------------------------------------------------------------------
 
-void start(gamut_writer& w) {
-  need_open(w);
-  if (w.state != State::Declaring) return;
+// "same" says of an origin or an axis that it is that of the parent, so in a study with frames that say it nothing
+// else is called so.
+void need_no_same(const gamut_writer& w) {
+  for (const FrameGiven& f : w.frames) {
+    const bool says = !use_of(f.frame, ex::kSameAsParent).empty();
+    require(!says || !declared(w, "same"), f.frame.name + ": \"same\" says that a part is that of the parent, and is also a name here; call that "
+                                                          "something else", f.frame.name);
+  }
+}
+
+// Checks what the frames name, and declares the directions that nothing else declared: an axis says all there is to
+// know of its vector.  An origin does not say its units.
+void settle_frames(gamut_writer& w) {
+  need_no_same(w);
+  for (const FrameGiven& given_frame : w.frames) {
+    const ex::Frame& f = given_frame.frame;
+    need_frame(w, f.parent, f.name);
+    const std::string in = "\"vector\": [\"x\", \"y\", \"z\"] and \"frame\": \"" + f.parent + "\"";
+    require(f.origin.empty() || f.origin == ex::kSameAsParent || declared(w, f.origin),
+            f.name + ": its origin is \"" + f.origin + "\", which is not declared. Declare it as a result or a constant, with its units, " + in, f.name);
+    for (std::size_t k = 0; k < 3; ++k) {
+      const std::string& axis = f.axes[k];
+      if (axis.empty() || axis == ex::kSameAsParent) continue;
+      if (!declared(w, axis)) {
+        Quantity q;
+        q.name = axis;
+        q.units = "1";
+        q.directions = kXyz;
+        q.frame = f.parent;
+        w.quantities.push_back(std::move(q));
+        continue;
+      }
+      const Quantity* q = quantity_named(w, axis);
+      const ConstantGiven* c = constant_named(w, axis);
+      require((q != nullptr && !q->directions.empty()) || (c != nullptr && !c->directions.empty()),
+              f.name + ": its " + kXyz[k] + " axis is \"" + axis + "\", which is declared and is no vector. Declare it with " + in +
+                  ", or not at all", f.name);
+    }
+  }
+}
+
+void begin_study(gamut_writer& w) {
   if (!w.gamut1) {
     FileState there;
     const std::string problem = state_of(w.target, there);
@@ -1876,15 +2186,23 @@ void start(gamut_writer& w) {
     add_texts(w, b.x);
     with(b.x, [&](auto* s, auto* e) { return gamut_exchange_set_rows(s, w.rows->data(), n64(w.rows->size()), e); });
     add_axes(w, b.x);
+    need_no_same(w);
+    for (const FrameGiven& f : w.frames) add_frame(b.x, f);
     add_constants(w, b.x);
+    ex::check_frames(b.x->study, ex::Named::Whole);
     w.columns = b.release();
     w.state = State::Columns;
     return;
   }
+  settle_frames(w);
   for (Quantity& q : w.quantities) {
     if (q.place != "row") q.mesh = mesh_in(w, q.mesh, q.name);
     need_axes(w, q);
+    const auto of = std::find_if(w.quantities.begin(), w.quantities.end(), [&](const Quantity& x) { return x.name == q.of; });
+    if (of != w.quantities.end()) take_frame(q, of->frame);
+    need_frame(w, q.frame, q.name);
   }
+  for (const ConstantGiven& c : w.constants) need_frame(w, c.frame, c.name);
   for (LabelGiven& l : w.labels) {
     if (l.on_mesh()) l.mesh = mesh_in(w, l.mesh, l.name);
   }
@@ -1892,17 +2210,24 @@ void start(gamut_writer& w) {
     const LabelGiven* group = label_named(w, m.group);
     require(m.group.empty() || (group != nullptr && group->role == "group"),
             m.name + ": the group \"" + m.group + "\" is not declared as a label of the role \"group\"", m.name);
+    need_frame(w, m.frame, m.name);
   }
   Names fields;
-  for (const Quantity& q : w.quantities) {
-    fields.push_back(q.name);
+  const auto parts = [&](const Placed& q) {
+    Names out;
     for (std::size_t c = 0; !q.directions.empty() && c < q.columns(); ++c) {
       const std::string part = q.field(c);
       require(!declared(w, part), "\"" + part + "\" is declared, and is also the " + q.directions[c] + " of " + q.name +
                                       "; every name is of one thing", part);
-      fields.push_back(part);
+      out.push_back(part);
     }
+    return out;
+  };
+  for (const Quantity& q : w.quantities) {
+    fields.push_back(q.name);
+    for (const std::string& part : parts(q)) fields.push_back(part);
   }
+  for (const ConstantGiven& c : w.constants) parts(c);
   for (const Quantity& q : w.quantities) {
     const Quantity* of = quantity_named(w, q.of);
     require(of == nullptr || q.statistic.empty() || of->units == q.units,
@@ -1938,6 +2263,19 @@ void start(gamut_writer& w) {
   w.state = State::Runs;
 }
 
+void start(gamut_writer& w) {
+  need_open(w);
+  if (w.state != State::Declaring) return;
+  const std::size_t given_by_caller = w.quantities.size();
+  try {
+    begin_study(w);
+  } catch (...) {
+    // The directions that a frame declared are declared again with what is given next.
+    w.quantities.resize(given_by_caller);
+    throw;
+  }
+}
+
 Run& run_of(gamut_writer& w) {
   need_open(w);
   require(w.run.has_value(), "no run was begun; gamut_writer_run begins one");
@@ -1963,6 +2301,15 @@ void need_no_vector(const gamut_writer& w, const std::string& name) {
   const auto& all = w.columns->study.quantities;
   require(w.borrowed || std::none_of(all.begin(), all.end(), [&](const ex::Quantity& q) { return q.component.vector == name; }),
           "\"" + name + "\" is a vector of the study; every name is of one thing", name);
+}
+
+// What a frame names as its origin or an axis is a vector, which nothing else can become later.
+void need_no_axis(const gamut_writer& w, const std::string& name) {
+  for (const ex::Frame& f : w.columns->study.frames) {
+    const std::string use = use_of(f, name);
+    require(use.empty(), name + " is " + use + ", so it is a vector: give it with \"vector\": [\"x\", \"y\", \"z\"] and \"frame\": \"" +
+                             f.parent + "\"", name);
+  }
 }
 
 // The fields of a vector of the file, by their names there, from one array with a column for each.
@@ -2100,6 +2447,34 @@ std::string moved(const Shaped& m, const Shaped& before, const std::string& name
   return "the points of " + name + " moved. Declare varies as \"points\"";
 }
 
+// The axes that the run states of a frame: of length 1, at right angles and right-handed.  Its message names the run,
+// which that of the whole study could not.
+void check_axes(const gamut_writer& w, const ex::Frame& f, const Run& r) {
+  ex::FrameAxes axes;
+  for (std::size_t k = 0; k < 3; ++k) {
+    const std::string& name = f.axes[k];
+    if (name.empty()) continue;
+    ex::AxisNumbers v = {};
+    if (name == ex::kSameAsParent) {
+      v[k] = 1;
+    } else if (const ConstantGiven* c = constant_named(w, name)) {
+      std::copy(c->real.begin(), c->real.end(), v.begin());
+    } else {
+      const Given& g = *r.values.at(name);
+      const bool whole = g.reason == ex::kPresent && std::all_of(g.codes.begin(), g.codes.end(), [](std::uint8_t code) { return code == ex::kPresent; });
+      if (!whole) continue;
+      const bool narrow = quantity_named(w, name)->dtype == DType::Float32;
+      for (std::size_t i = 0; i < 3; ++i) v[i] = narrow ? static_cast<double>(static_cast<float>(g.values.real(i))) : g.values.real(i);
+    }
+    axes[k] = v;
+  }
+  try {
+    ex::check_frame_axes(f, axes, "");
+  } catch (const Error& e) {
+    throw Error(e.rule(), plain(e.what()), e.path());
+  }
+}
+
 // Checks a run whole, and gives it the values that came on its meshes.
 // left: what lies on them and was not declared.
 void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
@@ -2165,6 +2540,14 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
       check_stored(m.points, {}, DType::Float64, name, [&](std::size_t i) {
         return " at point " + std::to_string(n64(i) / m.dimensions + w.first);
       });
+    }
+    const Names has = none ? Names() : coordinates_of(d, m.dimensions);
+    const auto radius = static_cast<std::size_t>(std::find(has.begin(), has.end(), "r") - has.begin());
+    for (std::size_t i = radius; radius < has.size() && i < m.points.size(); i += has.size()) {
+      require(!(m.points.real(i) < 0), [&, &called = name] {
+        return "point " + std::to_string(n64(i / has.size()) + w.first) + " of " + called + " has r " + format_f64(m.points.real(i)) +
+               ", and r is the distance from the cylindrical axis, never negative";
+      }, name);
     }
     // Its labels, and the arrays that are the run's values.
     for (const LabelGiven& l : w.labels) {
@@ -2243,8 +2626,10 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
       continue;
     }
     if (at == r.values.end()) {
-      const std::string found = elsewhere(w, r, q);
+      const std::string found = elsewhere(w, r, q), use = use_of(w, q.name);
       throw Error("", q.name + (!found.empty() ? " is not where it was declared" + found
+                                : !use.empty() ? " is missing; it is " + use + (q.input() ? "" : ". Where a run does not have it, give the "
+                                                                                                "reason, such as \"failed\"")
                                 : q.input()    ? " is missing; every run has its inputs" + by_column(w)
                                 : w.gamut1     ? " is missing; for a result that the run does not have, give NaN"
                                                : " is missing; for a result that the run does not have, give the reason, "
@@ -2291,9 +2676,16 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
       want.push_back(m->sites(q.place));
       require(q.place != "cell" || m->n_cells > 0 || w.mesh(q.mesh)->varies == "mesh",
               q.name + " is declared in the cells of " + q.mesh + ", which has none", q.name);
-      const std::string last = q.directions.empty() ? "x" : q.directions.back();
-      require(w.gamut1 || last[0] - 'x' < m->dimensions, q.name + " has the direction " + last + ", and the points of " + q.mesh +
-                                                 " have " + std::to_string(m->dimensions) + " coordinates", q.name);
+      // Without a frame of its own it is along the coordinates of the mesh.
+      if (!w.gamut1 && q.frame.empty() && !q.directions.empty()) {
+        const Names has = coordinates_of(*w.mesh(q.mesh), m->dimensions);
+        for (const std::string& d : q.directions) {
+          require(std::find(has.begin(), has.end(), d) != has.end(),
+                  q.name + " has the direction " + d + ", and the points of " + q.mesh + " have " +
+                      (w.mesh(q.mesh)->coordinates.empty() ? std::to_string(m->dimensions) + " coordinates"
+                                                           : "the coordinates " + listed(has) + ". One along another direction names the frame"), q.name);
+        }
+      }
     }
     for (const std::string& a : q.axes) {
       for (const AxisGiven& x : w.axes) {
@@ -2306,7 +2698,7 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
       std::string per;
       if (m != nullptr) per = ", one per " + q.place + " of " + q.mesh;
       if (!q.directions.empty()) {
-        per += " and direction " + listed(q.directions);
+        per += (m != nullptr ? " and direction " : ", one along each of ") + listed(q.directions);
         if (v.values.shape.size() == want.size() && v.values.shape.front() == want.front()) {
           throw Error("", q.name + " needs " + std::to_string(q.directions.size()) + " columns, " + listed(q.directions) +
                               ", and has " + std::to_string(v.values.shape.back()), q.name);
@@ -2338,6 +2730,7 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
     if (!w.gamut1) check_stored(v.values, v.codes, q.dtype.value_or(v.values.dtype), q.name, where);
     check_deviations(v.values, q);
   }
+  for (const FrameGiven& f : w.frames) check_axes(w, f.frame, r);
   for (const auto& [name, why] : r.reasons) {
     const Quantity* q = quantity_named(w, name);
     Names results;
@@ -2541,6 +2934,7 @@ void rehearse(gamut_exchange* x, const Quantity& q, DType t) {
       all.push_back(std::move(declared));
       state(x, q, c);
     }
+    make_with(x, q);
     relate(x, q, targets(x->study, q));
     group_runs(x, q);
   } catch (...) {
@@ -2725,6 +3119,7 @@ void end_column(gamut_writer& w) {
         if (c.mesh.varies == "points") set_cells(w.columns, name, *c.one);
       }
       show(w.columns, name, c.mesh.shown);
+      place_mesh(w.columns, c.mesh, c.dimensions);
     } else {
       const Quantity& q = c.quantity;
       finish_values(w.columns);
@@ -2737,6 +3132,7 @@ void end_column(gamut_writer& w) {
         }
         state(w.columns, q, i + 1);
       }
+      make_with(w.columns, q);
       relate(w.columns, q, targets(w.columns->study, q));
       group_runs(w.columns, q);
       for (const ex::Support& m : w.columns->study.supports) {   // whose points it is, all of them by now
@@ -2749,11 +3145,37 @@ void end_column(gamut_writer& w) {
       }
       if (c.each && *c.each != ex::kPresent && !c.missing && c.rows > 0) tell(w.path, without_missing(*c.each, q.name));
     }
+    // While it can still be put right.
+    if (!w.borrowed) ex::check_frames_about(w.columns->study, name, ex::Named::Whole);
   } catch (...) {
     w.drop();
     throw;
   }
   w.column.reset();
+}
+
+// A frame of a study that is written by column, with the vectors that it gives as numbers.
+void add_frame_to(gamut_writer& w, const std::string& name, const Dict& d) {
+  need_none(w);
+  need_no_vector(w, name);
+  need_no_axis(w, name);
+  require(!declared(w, name), "\"" + name + "\" is declared already; every name is of one thing", name);   // as a label without its values yet
+  const FrameGiven f = frame_in(name, d);
+  need_frame(w, f.frame.parent, name);
+  const ex::Study& s = w.columns->study;
+  require(use_of(f.frame, ex::kSameAsParent).empty() ||
+              (!s.find_quantity("same") && !s.find_support("same") && !s.find_axis("same") && !s.find_label("same") &&
+               !s.find_mesh_label("same") && !s.find_frame("same") && !declared(w, "same")),
+          name + ": \"same\" says that a part is that of the parent, and is also a name here", name);
+  const ex::Before before(w.columns->study);
+  try {
+    add_frame(w.columns, f);
+    for (const ConstantGiven& c : f.fixed) add_constant(w.columns, c);
+    if (!w.borrowed) ex::check_frames(w.columns->study, ex::Named::Whole);
+  } catch (...) {
+    before.restore(w.columns->study);
+    throw;
+  }
 }
 
 const Dict& entries_in(const gamut_tree* t) {
@@ -2901,10 +3323,15 @@ int gamut_writer_declare(gamut_writer* w, const char* kind, const char* name, co
                          gamut_error* err) {
   return guarded(err, [&] {
     const std::string k = given(kind), n = given(name);
+    const Dict& d = entries_in(entries);
+    if (k == "frame" && of(w).state == State::Columns) {
+      add_frame_to(columns_of(*w), n, d);
+      return;
+    }
     need_declaring(of(w), n);
     require(!n.empty(), "a declaration needs a name");
-    const Dict& d = entries_in(entries);
-    require(!declared(*w, n), "\"" + n + "\" is declared twice; every name is of one thing", n);
+    require(!declared(*w, n), "\"" + n + "\" is declared twice; every name is of one thing" +
+                                  (constant_named(*w, n) == nullptr || use_of(*w, n).empty() ? "" : ". The numbers of " + use_of(*w, n) + " are a constant of that name"), n);
     if (k == "input" || k == "result") {
       w->quantities.push_back(quantity_in(*w, n, d, k == "input", false));
     } else if (k == "mesh") {
@@ -2923,8 +3350,18 @@ int gamut_writer_declare(gamut_writer* w, const char* kind, const char* name, co
     } else if (k == "axis") {
       require(!w->gamut1, "gamut/1 has no axes; use format gamut/2", n);
       w->axes.push_back(axis_in(n, d));
+    } else if (k == "frame") {
+      need_frames(*w, "frames", n);
+      FrameGiven f = frame_in(n, d);
+      for (const ConstantGiven& c : f.fixed) {
+        require(!declared(*w, c.name) && c.name != n,
+                n + ": " + use_of(f.frame, c.name) + " is given as numbers, whose constant is called \"" + c.name + "\", and that name is taken", n);
+      }
+      for (ConstantGiven& c : f.fixed) w->constants.push_back(std::move(c));
+      f.fixed.clear();
+      w->frames.push_back(std::move(f));
     } else {
-      throw Error("", "a declaration is of an input, result, label, mesh, mesh_label, constant or axis, not \"" + k + "\"");
+      throw Error("", "a declaration is of an input, result, label, mesh, mesh_label, constant, axis or frame, not \"" + k + "\"");
     }
   });
 }
@@ -3055,6 +3492,39 @@ int gamut_writer_mesh(gamut_writer* w, const char* mesh, const char* units, std:
   }); });
 }
 
+int gamut_writer_mesh_frame(gamut_writer* w, const char* mesh, const char* where, const char* name, const char* frame,
+                            const char* const* directions, std::int64_t n_directions, gamut_error* err) {
+  return guarded(err, [&] {
+    const gamut_writer& at = of(w);
+    require(n_directions >= 0 && (n_directions == 0 || (directions != nullptr &&
+                                                       std::find(directions, directions + n_directions, nullptr) == directions + n_directions)),
+            "a direction is NULL");
+    const bool column = at.column && at.column->what == gamut_writer::Column::What::Mesh;
+    const DeclaredMesh& m = column ? at.column->mesh : *at.mesh(mesh_in(at, given(mesh), "a mesh of the run"));
+    const std::string known = given(frame);
+    const Names along(directions, directions + n_directions);
+    const auto in = [](const std::string& f) { return f.empty() ? std::string("without a frame") : "in the frame " + f; };
+    const auto compare = [&](const std::string& what, const std::string& declared, const Names& wanted, const std::string& convert) {
+      require(known.empty() || known == declared,
+              what + " is " + in(known) + " where it comes from, and is declared " + in(declared) + ". " + convert, what);
+      require(along.empty() || wanted.empty() || along == wanted,
+              what + " is along " + listed(along) + " where it comes from, and is declared along " + listed(wanted) + ". " + convert, what);
+    };
+    if (name == nullptr) {
+      compare(m.name, m.frame, m.frame.empty() ? Names() : coordinates_of(m, m.coordinates.empty() ? 3 : static_cast<int>(m.coordinates.size())),
+              m.frame.empty() ? "If its points are right as they are, say so with mesh.frame, empty; or declare the frame"
+                              : "Give its points in the declared one and say so with mesh.frame and mesh.coordinates, or declare the mesh as it is");
+      return;
+    }
+    (void)place_in(given(where));
+    const std::string n = name;
+    const Quantity* q = quantity_named(at, n);
+    if (q == nullptr) return;
+    compare(n, q->frame.empty() ? m.frame : q->frame, !q->directions.empty() ? q->directions : q->component.empty() ? Names() : Names{q->component},
+            "Convert it and put the new array on the mesh, or declare it as it is");
+  });
+}
+
 int gamut_writer_no_mesh(gamut_writer* w, const char* mesh, const char* reason, int has_shape_id, std::int64_t shape_id,
                          gamut_error* err) {
   return guarded(err, [&] { piece(w, [&](Run& r) {
@@ -3164,6 +3634,8 @@ int gamut_writer_begin_mesh(gamut_writer* w, const char* name, const gamut_tree*
     Entries e(entries_in(entries), n);
     c.mesh = mesh_declared(*w, n, e);
     need_no_vector(*w, n);
+    need_no_axis(*w, n);
+    need_frame(*w, c.mesh.frame, n);
     c.positions = e.text("positions");
     if (const Value* v = e.find("reference")) {
       require(v->kind() == Value::Kind::Bool && !c.positions.empty(),
@@ -3174,6 +3646,7 @@ int gamut_writer_begin_mesh(gamut_writer* w, const char* name, const gamut_tree*
     c.before.emplace(w->columns->study);
     c.dimensions = dimensions;
     require(dimensions >= 1 && dimensions <= 3, n + ": a point has 1, 2 or 3 coordinates", n);
+    coordinates_of(c.mesh, dimensions);
     const std::int64_t rows = w->n_rows();
     require(c.mesh.varies == "mesh" || (n_points == nullptr && n_cells == nullptr && n_corners == 0),
             n + ": the counts of points and cells are for a mesh that varies as \"mesh\"; leave them out", n);
@@ -3279,6 +3752,12 @@ int gamut_writer_begin_quantity(gamut_writer* w, const char* name, const gamut_t
     const std::string n = given(name);
     gamut_writer::Column c;
     c.quantity = quantity_in(*w, n, entries_in(entries), false, true);
+    for (const ex::Quantity& x : w->columns->study.quantities) {
+      if (x.component.vector.empty() || x.component.vector != c.quantity.of) continue;
+      take_frame(c.quantity, x.component.frame);
+      break;
+    }
+    take_frame(c.quantity, "");
     const Quantity& q = c.quantity;
     DType t = DType::Float64;
     require(dtype_from_int(dtype, &t) && t != DType::String, n + ": dtype " + std::to_string(dtype) +
@@ -3299,9 +3778,13 @@ int gamut_writer_begin_quantity(gamut_writer* w, const char* name, const gamut_t
     }
     for (const std::string& a : q.axes) c.row.push_back(n64(study.find_axis(a)->size()));
     need_no_vector(*w, n);
-    if (!q.directions.empty()) {
+    need_frame(*w, q.frame, n);
+    if (q.directions.empty()) {
+      need_no_axis(*w, n);
+    } else {
       const ex::Study& s = w->columns->study;
-      require(!s.find_quantity(n) && !s.find_support(n) && !s.find_axis(n) && !s.find_label(n) && !s.find_mesh_label(n),
+      require(!s.find_quantity(n) && !s.find_support(n) && !s.find_axis(n) && !s.find_label(n) && !s.find_mesh_label(n) &&
+                  !s.find_frame(n),
               "\"" + n + "\" is there already; every name is of one thing", n);
     }
     rehearse(w->columns, q, c.dtype);
@@ -3346,6 +3829,7 @@ int gamut_writer_label(gamut_writer* w, const char* name, const gamut_tree* entr
       l.mesh = all.front().name;
     }
     need_no_vector(*w, called);
+    need_no_axis(*w, called);
     require(l.name != text_of(*w, "generalisation_group") || l.role == "group",
             called + " is the generalisation_group, so its role is \"group\", not \"" + l.role + "\"", called);
     require((texts != nullptr) != (codes != nullptr) || n == 0, called + ": give texts or numbers", called);
@@ -3376,6 +3860,7 @@ int gamut_writer_label(gamut_writer* w, const char* name, const gamut_tree* entr
       require(!categories.empty(), called + ": a label without rows needs its categories", called);
       add_row_label(w->columns, l, categories, std::vector<std::int32_t>(own.begin(), own.end()));
     }
+    if (!w->borrowed) ex::check_frames_about(w->columns->study, called, ex::Named::Whole);
     } catch (...) {
       before.restore(w->columns->study);
       throw;

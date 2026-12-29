@@ -817,7 +817,8 @@ int collection(const std::string& what) {
   if (what == "axes") return GAMUT_EXCHANGE_AXES;
   if (what == "row_labels") return GAMUT_EXCHANGE_ROW_LABELS;
   if (what == "mesh_labels") return GAMUT_EXCHANGE_MESH_LABELS;
-  usage("the collection is supports, quantities, correspondences, axes, row_labels or mesh_labels");
+  if (what == "frames") return GAMUT_EXCHANGE_FRAMES;
+  usage("the collection is supports, quantities, correspondences, axes, row_labels, mesh_labels or frames");
 }
 
 // --- writing -------------------------------------------------------------------
@@ -1072,6 +1073,33 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     std::optional<gx::Component> component;
     if (vector) component = gx::Component{*vector, *axis};
     s.set_component(name, component);
+  } else if (cmd == "set_support_frame") {
+    // s, support, frame and coordinates, or [] for both to clear
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the support");
+    const std::optional<std::string> frame = text_or_none(arg(3), "the frame");
+    if (frame.has_value() == is_none(arg(4))) usage(name + ": give the frame and the coordinates, or [] for both");
+    std::optional<gx::SupportFrame> placed;
+    if (frame) placed = gx::SupportFrame{*frame, texts(arg(4), "the coordinates")};
+    s.set_support_frame(name, placed);
+  } else if (cmd == "set_frame_component") {
+    // s, name, vector or [], frame and direction, or [] for all to clear
+    gx::Study& s = builder(arg(1));
+    const std::string name = text(arg(2), "the name");
+    const std::optional<std::string> vector = text_or_none(arg(3), "the vector"), frame = text_or_none(arg(4), "the frame"),
+                                     direction = text_or_none(arg(5), "the direction");
+    if (!direction && (vector || frame)) usage(name + ": give the direction, or [] for the vector and the frame too");
+    std::optional<gx::FrameComponent> component;
+    if (direction) component = gx::FrameComponent{*direction, frame, vector};
+    s.set_frame_component(name, component);
+  } else if (cmd == "set_reference_values") {
+    // s, name, the words, the name that belongs to each
+    gx::Study& s = builder(arg(1));
+    const std::vector<std::string> words = texts(arg(3), "the words"), names = texts(arg(4), "the names");
+    if (words.size() != names.size()) usage("one name belongs to each word");
+    std::map<std::string, std::string> values;
+    for (std::size_t i = 0; i < words.size(); ++i) values[words[i]] = names[i];
+    s.set_reference_values(text(arg(2), "the name"), values);
   } else if (cmd == "set_run_group") {
     // s, name, label ([] clears)
     builder(arg(1)).set_run_group(text(arg(2), "the name"), text_or_none(arg(3), "the label"));
@@ -1354,6 +1382,49 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
       plhs[0] = mxCreateStructMatrix(1, 1, 2, fields);
       mxSetField(plhs[0], 0, "vector", mxCreateString(c->vector.c_str()));
       mxSetField(plhs[0], 0, "axis", mxCreateString(c->axis.c_str()));
+    }
+  } else if (cmd == "frame") {
+    const gx::Frame f = study_view(arg(1)).frame(text(arg(2), "the name"));
+    const auto part = [](std::optional<std::string> of) {
+      if (of && *of == gx::kSame) of = "same";
+      return text_out(of);
+    };
+    const char* fields[] = {"parent", "origin", "axes", "cylindricalAxis"};
+    plhs[0] = mxCreateStructMatrix(1, 1, 4, fields);
+    mxSetField(plhs[0], 0, "parent", text_out(f.parent));
+    mxSetField(plhs[0], 0, "origin", part(f.origin));
+    const char* letters[] = {"x", "y", "z"};
+    mxArray* axes = mxCreateStructMatrix(1, 1, 3, letters);
+    mxSetField(axes, 0, "x", part(f.x_axis));
+    mxSetField(axes, 0, "y", part(f.y_axis));
+    mxSetField(axes, 0, "z", part(f.z_axis));
+    mxSetField(plhs[0], 0, "axes", axes);
+    mxSetField(plhs[0], 0, "cylindricalAxis", text_out(f.cylindrical_axis));
+  } else if (cmd == "support_frame") {
+    const std::optional<gx::SupportFrame> f = study_view(arg(1)).support_frame(text(arg(2), "the name"));
+    if (!f) {
+      plhs[0] = none();
+    } else {
+      const char* fields[] = {"frame", "coordinates"};
+      plhs[0] = mxCreateStructMatrix(1, 1, 2, fields);
+      mxSetField(plhs[0], 0, "frame", mxCreateString(f->frame.c_str()));
+      mxSetField(plhs[0], 0, "coordinates", cell_column(f->coordinates));
+    }
+  } else if (cmd == "frame_component") {
+    const std::optional<gx::FrameComponent> c = study_view(arg(1)).frame_component(text(arg(2), "the name"));
+    if (!c) {
+      plhs[0] = none();
+    } else {
+      const char* fields[] = {"vector", "frame", "direction"};
+      plhs[0] = mxCreateStructMatrix(1, 1, 3, fields);
+      mxSetField(plhs[0], 0, "vector", text_out(c->vector));
+      mxSetField(plhs[0], 0, "frame", text_out(c->frame));
+      mxSetField(plhs[0], 0, "direction", mxCreateString(c->direction.c_str()));
+    }
+  } else if (cmd == "reference_values") {
+    plhs[0] = mxCreateStructMatrix(1, 1, 0, nullptr);
+    for (const auto& [word, name] : study_view(arg(1)).reference_values(text(arg(2), "the name"))) {
+      mxSetFieldByNumber(plhs[0], 0, mxAddField(plhs[0], word.c_str()), mxCreateString(name.c_str()));
     }
   } else if (cmd == "run_group") {
     plhs[0] = text_out(study_view(arg(1)).run_group(text(arg(2), "the name")));

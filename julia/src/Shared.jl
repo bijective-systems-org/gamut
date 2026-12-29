@@ -76,6 +76,10 @@ c_order_of(a::AbstractArray) = c_order(all(r -> first(r) == 1, axes(a)) ? a : co
 
 # --- the mesh -----------------------------------------------------------------------------
 
+# Of the values on a mesh that are along directions in the study it came from: the array, its frame
+# and those directions.
+const Along = Dict{String,Tuple{Any,Union{Nothing,String},Vector{String}}}
+
 """
     GamutFile.Mesh(points, cells=nothing; point_data, cell_data, point_ids, cell_ids)
 
@@ -88,8 +92,10 @@ triangles are `([5, 5], [1, 4, 7], [1, 2, 3, 2, 4, 3])`.
 `point_data` and `cell_data` hold arrays by name, a value per point or cell first.
 `point_ids` and `cell_ids` are your own numbers for them, counted from 0 unless
 given. A mesh from a study also has the `units` of its points, its `name` there,
-and the `shape_id` of the stored shape it is, where the study gives one. A study
-whose mesh is declared in other units refuses it. `copy(mesh)` is a mesh of its own.
+and the `shape_id` of the stored shape it is, where the study gives one; and the
+`frame` that its points are in, with `coordinates`, the names of theirs in that
+frame, where the study says so. A study whose mesh is declared in other units or
+another frame refuses it. `copy(mesh)` is a mesh of its own.
 """
 mutable struct Mesh
     points::Matrix{<:Union{Float32,Float64}}
@@ -103,6 +109,9 @@ mutable struct Mesh
     units::Union{Nothing,String}
     name::Union{Nothing,String}
     shape_id::Union{Nothing,Int64}
+    frame::Union{Nothing,String}
+    coordinates::Union{Nothing,Vector{String}}
+    from::Along
     function Mesh(points, cells=nothing; point_data=nothing, cell_data=nothing, point_ids=nothing, cell_ids=nothing)
         m = new()
         m.points = points
@@ -113,7 +122,8 @@ mutable struct Mesh
         m.celltypes, m.cell_offsets, m.cell_connectivity = cells
         m.point_data, m.cell_data = point_data, cell_data
         m.point_ids, m.cell_ids = point_ids, cell_ids
-        m.units = m.name = m.shape_id = nothing
+        m.units = m.name = m.shape_id = m.frame = m.coordinates = nothing
+        setfield!(m, :from, Along())
         return m
     end
 end
@@ -142,9 +152,10 @@ function Base.setproperty!(m::Mesh, name::Symbol, v)
     name === :point_ids && return set(mesh_ids(v, m.n_points, "point_ids"))
     name === :cell_ids && return set(mesh_ids(v, m.n_cells, "cell_ids"))
     name in (:point_data, :cell_data) && return set(Dict{String,Any}(named(name, v)))
-    name in (:units, :name) && return set(v === nothing ? nothing : cs(v))
+    name in (:units, :name, :frame) && return set(v === nothing ? nothing : cs(v))
+    name === :coordinates && return set(v === nothing ? nothing : String[cs(c) for c in (is_word(v) ? [v] : one_axis(v, "coordinates"))])
     name === :shape_id && return set(v === nothing ? nothing : as_int64(v, "shape_id"))
-    name === :celltypes || throw(GamutError("", "a mesh has no $name to set; it has $(join(fieldnames(Mesh), ", "))"))
+    name === :celltypes || throw(GamutError("", "a mesh has no $name to set; it has $(join(MESH_FIELDS, ", "))"))
     types = one_list(v, "celltypes")
     all(t -> 0 <= t <= 255, types) || throw(GamutError("", "a cell type is a VTK type from 0 to 255"))
     return set(UInt8.(types))
@@ -157,13 +168,15 @@ function Base.getproperty(m::Mesh, name::Symbol)
     name === :cell_ids && return something(getfield(m, name), 0:m.n_cells-1)
     return getfield(m, name)
 end
-Base.propertynames(::Mesh) = (fieldnames(Mesh)..., :n_points, :n_cells)
+const MESH_FIELDS = filter(!=(:from), fieldnames(Mesh))
+Base.propertynames(::Mesh) = (MESH_FIELDS..., :n_points, :n_cells)
 Base.copy(m::Mesh) = deepcopy(m)
 
 function Base.show(io::IO, m::Mesh)
     list(d) = isempty(d) ? "none" : join(sort!(collect(keys(d))), ", ")
     print(io, "Mesh", m.name === nothing ? "" : " $(repr(m.name))",
           "\n  points      $(m.n_points), $(size(m.points, 2)) coordinates each", m.units === nothing ? "" : " in $(m.units)",
+          m.frame === nothing ? "" : ", $(join(something(m.coordinates, String[]), ", ")) of $(m.frame)",
           "\n  cells       $(m.n_cells)", "\n  point data  ", list(m.point_data), "\n  cell data   ", list(m.cell_data))
 end
 
@@ -284,7 +297,7 @@ Base.propertynames(::OpenStudy) = (:path, :format, :n_rows, :row_ids, :notes)
 
 The names of one kind: "inputs", "results", "other" (quantities whose producer said
 neither), "labels" (with those that are inputs, of the role "design" or "condition"), "constants", "meshes", "mesh_labels", "axes", "vectors"
-(fields that are the components of one) or "correspondences". The inputs of a `gamut/1` model come in
+(quantities that are the components of one), "correspondences" or "frames". The inputs of a `gamut/1` model come in
 the order in which it reads them, and of a file with several models in that of the first. A `gamut/1` study also
 takes "parameters", "arrays", "scalars", "node_fields" and its other groups, each by alphabet.
 """
@@ -325,11 +338,15 @@ properties.
 A quantity or label has `units`; `at`, "row", "node" or "cell", `nothing` for a
 constant; `mesh`; `role`, of an input or label or "result"; `dtype`; `bounds`; `axes`;
 `categories`; `relation`, what it is the standard deviation, quantile or derivative
-of; `vector` and `component`; `run_group`; `long_name` and `description`. A vector has
-`components`. A mesh has `units`, `dimensions`, `varies` (`nothing` where it is the same
-in every row, "points" or "mesh"), `n_shapes`, `n_points`, `n_cells`, and `positions`, the
-vector whose components are its points, if any. A property that does not apply is
-`nothing`, and is no entry. The entries that `gamut/1` stores as text stay text.
+of; `vector` and `component`; `frame`, whose direction the component is; `reference_values`,
+the names of what it was made with; `run_group`; `long_name` and `description`. A vector has
+`components`, and `directions`, those of its columns. A mesh has `units`, `dimensions`,
+`varies` (`nothing` where it is the same in every row, "points" or "mesh"), `n_shapes`,
+`n_points`, `n_cells`, and `positions`, the vector whose components are its points, if any;
+and `frame` and `coordinates`, which of the coordinates of that frame they are. A frame has `parent`, `origin`, `axes` and
+`cylindrical_axis`: the names of the vectors that hold its origin and its axes, or "same"
+for that of the parent. A property that does not apply is `nothing`, and is no entry. The
+entries that `gamut/1` stores as text stay text.
 """
 describe(s::Union{OpenStudy,Exchange.Study}, name=nothing) = core(h -> Info(facts(h, name === nothing ? "" : string(name))), s)
 
@@ -492,13 +509,16 @@ function mesh(s::Readable, name=nothing; row=nothing, row_id=nothing, shape_id=n
         @mes gamut_study_mesh (Ptr{Cvoid}, Cstring, Cint, Int64, Int64, Cint, Int64, Int64, Ptr{Cdouble}, Ptr{Int64}, Ptr{UInt8}, Ptr{Int64}, Ptr{Int64}, Ptr{Int64}) h cs(given) which of n[] width[] cells[] corners[] points ids types offsets corner cell_ids
         m = Mesh(permutedims(reshape(points, Int(width[]), :)), (types, offsets, corner); point_ids=ids, cell_ids=cell_ids)
         m.name = isempty(given) ? core_names(h, "meshes")[1] : given
-        m.units = facts(h, m.name)["units"]
+        of_mesh = facts(h, m.name)
+        m.units, m.frame, m.coordinates = of_mesh["units"], of_mesh["frame"], of_mesh["coordinates"]
         m.shape_id = has[] == 0 ? nothing : id[]
         on(place) = which == 1 && data ? core_strings(out -> @mes gamut_study_mesh_data (Ptr{Cvoid}, Cstring, Cstring, Ref{Ptr{Cvoid}}) h m.name place out) : String[]
-        m, ((m.point_data, of, on("node")), (m.cell_data, of, on("cell")))
+        m, [(to, of, [(field, facts(h, field)) for field in on(place)]) for (to, place) in ((m.point_data, "node"), (m.cell_data, "cell"))]
     end
-    for (to, of, fields) in on, field in fields
+    for (to, of, fields) in on, (field, d) in fields
         to[field] = values(s, field; rows=of)
+        along = something(get(d, "directions", nothing), get(d, "component", nothing), Some(nothing))
+        along === nothing || (m.from[field] = (to[field], d["frame"], along isa String ? [along] : along))
     end
     return m
 end
@@ -723,8 +743,11 @@ function plain(name, key, x)
     all(is_word, list) && return String[cs(i) for i in list]
     key in ("categories", "labels", "axes", "vector") &&
         throw(GamutError("", "$name: $key are texts, not $(repr(list[findfirst(!is_word, list)]))"))
+    key == "value" && return (a = exactly(list, "$name: value"); eltype(a) === Float32 ? Float64.(a) : a)
     return floats(list, "$name: $key")
 end
+# Names by the caller's words, such as those of reference values.
+plain(name, key, x::Union{AbstractDict,NamedTuple}) = plain_entries("$name: $key", named("$name: $key", x))
 plain_entries(name, d) = Dict{String,Any}(k => plain(name, k, v) for (k, v) in d if v !== nothing)
 
 # A declaration by its entries: units alone, or a Dict or NamedTuple.
@@ -748,9 +771,25 @@ function constant_entries(name, v)
         throw(GamutError("", "$name: a constant is its value and its units, as (12.5, \"m2\")"))
     given = Dict{String,Any}(d)
     out = plain_entries(name, d)
-    get(given, "value", 0) isa Union{Float16,Float32} && get!(out, "dtype", "float32")
+    get(given, "value", 0) isa Union{Float16,Float32,AbstractArray{<:Union{Float16,Float32}}} && get!(out, "dtype", "float32")
     get(given, "units", "") === 1 && (out["units"] = "1")          # a number without units
     return out
+end
+
+# A frame by its description alone or by its entries. Numbers go to the core as they are given, which
+# says what is wrong with them.
+function frame_entries(name, v)
+    is_word(v) && return Dict{String,Any}("description" => cs(v))
+    v isa Union{AbstractDict,NamedTuple} ||
+        throw(GamutError("", "$name: give the description of the frame, or a named tuple or Dict, as (parent=\"body\", origin=\"same\")"))
+    return Dict{String,Any}(k => frame_part(name, k, x) for (k, x) in named(name, v) if x !== nothing)
+end
+function frame_part(name, key, x)
+    x isa Tuple && length(x) == 2 && is_word(x[2]) && !is_word(x[1]) && (x = (value=x[1], units=x[2]))
+    x isa Union{AbstractDict,NamedTuple} &&
+        return Dict{String,Any}(k => frame_part(name, k, y) for (k, y) in named("$name: $key", x) if y !== nothing)
+    x isa Union{AbstractArray,Tuple} && !any(is_word, x) || return plain(name, key, x)
+    return floats(x isa Tuple ? collect(x) : x, "$name: $key")
 end
 
 function axis_entries(name, v)
@@ -774,13 +813,13 @@ end
 
 const ORIGIN = (:file_id, :revision, :parent_revision, :computed_from_version_id, :derived_from_version_ids)
 const NEW_TEXTS = (ORIGIN..., :writer, :title, :license, :references, :source, :portion_marking, :generalisation_group)
-# Axes and meshes first: quantities name them.
-const NEW_KINDS = (:axes => ("axis", axis_entries), :meshes => ("mesh", entries_of), :labels => ("label", label_entries),
-                   :mesh_labels => ("mesh_label", mesh_label_entries), :inputs => ("input", entries_of),
-                   :results => ("result", entries_of), :constants => ("constant", constant_entries))
+# Axes, frames and meshes first: quantities name them.
+const NEW_KINDS = (:axes => ("axis", axis_entries), :frames => ("frame", frame_entries), :meshes => ("mesh", entries_of),
+                   :labels => ("label", label_entries), :mesh_labels => ("mesh_label", mesh_label_entries),
+                   :inputs => ("input", entries_of), :results => ("result", entries_of), :constants => ("constant", constant_entries))
 # What only the older form of create takes, and what only this one does.
 const OLDER_WORDS = (:parameters, :arrays, :scalars, :fields, :mesh, :per, :coordinates, :precision, :round_bits)
-const NEWER_WORDS = (:format, :inputs, :results, :meshes, :axes, :notes, :n_rows, :row_ids, ORIGIN...)
+const NEWER_WORDS = (:format, :inputs, :results, :meshes, :axes, :frames, :notes, :n_rows, :row_ids, ORIGIN...)
 
 function new_study(path, format, kw)
     mixed = intersect(keys(kw), OLDER_WORDS)
@@ -944,11 +983,18 @@ end
 
 function give_value(w::Writer, format, declared, name, v)
     is_category(v) && return @put w gamut_writer_text (Cstring, Cstring) cs(name) cs(v)
-    # The core refuses a name that no number is given for.
-    get(declared, name, "") in ("input", "result", "field", "vector") || (v = 0.0)
     a = v isa AbstractArray ? v : fill(v)
-    buf = present_numbers(format, a, name)
+    buf, wrong = try
+        present_numbers(format, a, name), nothing
+    catch e
+        e isa GamutError || rethrow()
+        # The core refuses a name that is not declared, and knows those that a frame declared.
+        zeros(prod(size(a); init=1)), e
+    end
+    wrong !== nothing && get(declared, name, "") in ("input", "result", "field", "vector") && throw(wrong)
     @put w gamut_writer_value (Cstring, Cint, Cint, Ptr{Int64}, Ptr{Cvoid}) cs(name) DTYPE[eltype(buf)] ndims(a) Int64[size(a)..., 0] buf
+    wrong === nothing || throw(wrong)
+    return nothing
 end
 
 function give_reasons(w::Writer, name, why)
@@ -957,12 +1003,23 @@ function give_reasons(w::Writer, name, why)
     @put w gamut_writer_reasons (Cstring, Cint, Ptr{Int64}, Ptr{UInt8}) cs(name) length(dims) Int64[dims..., 0] codes
 end
 
+# Has the core compare the frame and the directions that a mesh, or a value on it, came with and those declared.
+function in_frame(w::Writer, name, place, field, frame, along)
+    strs, ptrs = cstrings(along)
+    GC.@preserve strs @put w gamut_writer_mesh_frame (Cstring, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}, Ptr{Ptr{UInt8}}, Int64) cs(name) place field frame ptrs length(ptrs)
+end
+in_frame(w::Writer, name, m::Mesh) =
+    m.frame === nothing || in_frame(w, name, C_NULL, C_NULL, m.frame, something(m.coordinates, String[]))
+
 function give_mesh(w::Writer, format, declared, name, m, shape_id)
     numbered, number = shape_id === nothing ? (0, 0) : (1, as_int64(shape_id, "shape_id"))
     is_word(m) && return @put w gamut_writer_no_mesh (Cstring, Cstring, Cint, Int64) cs(name) cs(m) numbered number
     g = mesh_arrays(m)
+    in_frame(w, name, m)
     @put w gamut_writer_mesh (Cstring, Ptr{UInt8}, Int64, Cint, Cint, Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}, Cint, Int64) cs(name) g.units m.n_points size(m.points, 2) DTYPE[eltype(g.points)] g.points g.point_ids m.n_cells m.celltypes m.cell_offsets length(m.cell_connectivity) m.cell_connectivity g.cell_ids numbered number
     for (place, data) in (("node", m.point_data), ("cell", m.cell_data)), (field, v) in data
+        array, frame, along = get(m.from, field, (nothing, nothing, String[]))
+        array === v && in_frame(w, name, place, field, something(frame, C_NULL), along)       # of a new array nothing is known
         haskey(declared, field) || (v = [0.0])            # named, for the core to say that it is left out
         v isa AbstractArray && ndims(v) > 0 || throw(GamutError("", "$field: an array on a mesh has a value per point or cell, not $(repr(v))"))
         if !isempty(v) && all(is_category, v)
@@ -1051,7 +1108,8 @@ end
 
 """
     add_mesh!(study, name, mesh; units, varies=nothing, shape_ids=nothing, shape_of_row=nothing, group=nothing,
-              positions=nothing, reference=true, counts=nothing, long_name=nothing, description=nothing)
+              positions=nothing, reference=true, counts=nothing, frame=nothing, coordinates=nothing, long_name=nothing,
+              description=nothing)
 
 Adds a mesh to a study written by column, or to one being built with
 `GamutFile.Exchange`.
@@ -1072,10 +1130,14 @@ counted.
 uncertainty: it names the vector that holds the points of each row, which is then
 added as a quantity on this mesh. `mesh` gives the cells, and its own points are a shape
 to compare with, unless `reference` is false.
+
+`frame` names the frame that the points are in, and `coordinates` which of its coordinates
+they have, as in `create`.
 """
 function add_mesh!(s::Columned, name, mesh; units, varies=nothing, shape_ids=nothing, shape_of_row=nothing, group=nothing,
-                   positions=nothing, reference::Bool=true, counts=nothing, long_name=nothing, description=nothing)
-    entries = given_words(name; units, varies, positions, group, long_name, description, reference=reference ? nothing : false)
+                   positions=nothing, reference::Bool=true, counts=nothing, frame=nothing, coordinates=nothing, long_name=nothing,
+                   description=nothing)
+    entries = given_words(name; units, varies, positions, group, frame, coordinates, long_name, description, reference=reference ? nothing : false)
     each_own = varies !== nothing && string(varies) == "mesh"
     counts === nothing || each_own || throw(GamutError("", "$name: counts are for a mesh that varies as \"mesh\"; leave them out"))
     counts === nothing || counts isa Union{Tuple,AbstractVector} && length(counts) == 3 ||
@@ -1121,6 +1183,7 @@ function add_mesh!(s::Columned, name, mesh; units, varies=nothing, shape_ids=not
         function shape(m)
             is_word(m) && return @put w gamut_writer_no_shape (Cstring,) cs(m)
             g = mesh_arrays(m)
+            in_frame(w, name, m)
             @put w gamut_writer_shape (Ptr{UInt8}, Int64, Cint, Cint, Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}) g.units m.n_points size(m.points, 2) DTYPE[eltype(g.points)] g.points g.point_ids m.n_cells m.celltypes m.cell_offsets length(m.cell_connectivity) m.cell_connectivity g.cell_ids
         end
         end_or_drop(w) do
@@ -1137,9 +1200,30 @@ function add_mesh!(s::Columned, name, mesh; units, varies=nothing, shape_ids=not
 end
 
 """
+    add_frame!(study, name, description=nothing; parent=nothing, origin=nothing, axes=nothing, cylindrical_axis=nothing,
+               long_name=nothing)
+
+Adds a frame to a study written by column, or to one being built with `GamutFile.Exchange`, by the
+words of `frames` in `create`.
+
+It comes after its parent, and before the meshes and quantities that name it. The vectors that
+hold its origin and its axes can follow, with `add_quantity!`, and are needed when the study is
+closed.
+"""
+function add_frame!(s::Columned, name, description=nothing; parent=nothing, origin=nothing, axes=nothing, cylindrical_axis=nothing,
+                    long_name=nothing)
+    entries = frame_entries(name, (; description, parent, origin, axes, cylindrical_axis, long_name))
+    return columns(s) do w
+        with_tree(t -> (@put w gamut_writer_declare (Cstring, Cstring, Ptr{Cvoid}) "frame" cs(name) t), entries)
+        nothing
+    end
+end
+
+"""
     add_quantity!(study, name, units, values; role=nothing, mesh=nothing, at=nothing, axes=nothing, dtype=nothing,
-                  reasons=nothing, lower=nothing, upper=nothing, vector=nothing, of=nothing, statistic=nothing, q=nothing,
-                  method=nothing, with_respect_to=nothing, run_group=nothing, long_name=nothing, description=nothing)
+                  reasons=nothing, lower=nothing, upper=nothing, vector=nothing, frame=nothing, component=nothing,
+                  reference_values=nothing, of=nothing, statistic=nothing, q=nothing, method=nothing,
+                  with_respect_to=nothing, run_group=nothing, long_name=nothing, description=nothing)
 
 Adds a quantity for all rows to a study written by column, or to one being built with
 `GamutFile.Exchange`.
@@ -1161,11 +1245,11 @@ NaN have. Of parts, each can be a tuple, `(values, reasons)`. A NaN without a re
 stored as "unspecified", and the call logs how many there are.
 """
 function add_quantity!(s::Columned, name, units, values; role=nothing, mesh=nothing, at=nothing, axes=nothing, dtype=nothing,
-                       reasons=nothing, lower=nothing, upper=nothing, vector=nothing, of=nothing, statistic=nothing,
-                       q=nothing, method=nothing, with_respect_to=nothing, run_group=nothing, long_name=nothing,
-                       description=nothing)
-    entries = given_words(name; units, role, mesh, at, axes, dtype, lower, upper, vector, of, statistic, q, method,
-                          with_respect_to, run_group, long_name, description)
+                       reasons=nothing, lower=nothing, upper=nothing, vector=nothing, frame=nothing, component=nothing,
+                       reference_values=nothing, of=nothing, statistic=nothing, q=nothing, method=nothing,
+                       with_respect_to=nothing, run_group=nothing, long_name=nothing, description=nothing)
+    entries = given_words(name; units, role, mesh, at, axes, dtype, lower, upper, vector, frame, component, reference_values,
+                          of, statistic, q, method, with_respect_to, run_group, long_name, description)
     values isa AbstractVector{<:Tuple{Number,Vararg{Number}}} &&
         throw(GamutError("", "$name: give a table as a matrix, a row for each row"))
     values isa Union{AbstractString,Symbol,Nothing,Missing,AbstractDict} &&

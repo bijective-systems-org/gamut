@@ -11,7 +11,7 @@ what is valid and what it means are those of this document's edition in
 Gamut 3.0.2. Two kinds of text apply to marked files alone.
 
 - A section whose heading ends in (3.1).
-- Text after the sign **3.1**, up to the end of its paragraph, list item or
+- Text after the sign **3.1**, up to the next sign or the end of its paragraph, list item or
   table cell. In a table whose first cell has the sign, the whole row.
 
 Where such text conflicts with other text, it replaces that text for marked
@@ -52,6 +52,8 @@ The following declarations describe the rows and their observations.
   coordinates are Cartesian: `x` and `y` can be a radius and a height. The
   producer states it in a description (section 2.1.2).
   Each kind can also declare cells (sections 2.9 and 2.10).
+  A support can name the frame that its points are in and which of
+  its coordinates they have (section 2.11.1).
 - **mesh labels** give one signed ID or category per stored site or cell.
   They describe the geometry even when there are no rows.
 - **axes**: zero or more named, fixed axes, independent of rows and
@@ -83,6 +85,9 @@ The following declarations describe the rows and their observations.
   same site differently, as two ways to match two meshes do. A reader takes one
   by its name, and neither joins several nor follows them from support to
   support.
+- **frames** (**3.1**): zero or more named coordinate frames. A support names
+  one to say where its points are, and a quantity to say along which axis it
+  is given (sections 2.11 and 2.5.5).
 - **metadata** (all optional): a `file_id`, a `revision`, the
   `parent_revision` this file derives from directly, version ids (**3.1**,
   section 2.4.1), a `note`, a whole-file `marking`, descriptive fields and
@@ -136,7 +141,7 @@ release that introduced it. `format` stays `"gamut/2"` in all of them.
 | Version | What it adds |
 |---|---|
 | 3.0 | The format of this document without the parts headed **3.1**. Its files are unmarked. |
-| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), long names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), the reason "not applicable" (2.6), rows without a geometry (2.9), supports whose positions are fields (2.9.2) and results files (6.4) |
+| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), long names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), the reason "not applicable" (2.6), rows without a geometry (2.9), supports whose positions are fields (2.9.2), frames (2.11, 2.5.5), reference values (2.5.8) and results files (6.4) |
 
 Every version includes everything of the versions before it. Its meaning
 never changes, and a bug-fix release never adds one.
@@ -237,10 +242,13 @@ for layout), and is not `row`. The other root names that section reserves,
 such as `mesh`, are legal here. A legal name never holds `/`, which joins
 lists of names in one attribute (section 3).
 
+**3.1** Frames share this namespace. So does the name of a vector whose
+components name a frame (section 2.5.5): no object has it.
+
 ### 2.1.1 Long names (3.1)
 
-A support, axis, quantity, constant, row or mesh label or correspondence
-can carry a long name for people, such as `L/D` or `Max. stress (von
+A support, axis, quantity, constant, row or mesh label, correspondence or
+frame can carry a long name for people, such as `L/D` or `Max. stress (von
 Mises)`. It is UTF-8 text of 1 to 1024 bytes without control characters
 (U+0000 to U+001F and U+007F to U+009F). It need not be unique.
 Declarations and references always use names, never long names. A
@@ -251,9 +259,10 @@ its `repr` instead (section 7.4).
 
 The same objects can carry a description: UTF-8 text of 1 to 4096 bytes
 without NUL that says what the object is. Units and names leave open what two
-people can take to be opposite. Examples are the positive direction of a moment or
-a flux, gauge or absolute pressure, the frame and the origin of coordinates,
-the reference point of a coefficient, the scale and sign of a mode shape,
+people can take to be opposite. Examples are how the axes of a frame lie on the
+object and where its origin is (section 2.11), the positive direction of a flux,
+relative to what a velocity was measured, gauge or absolute pressure, the scale
+and sign of a mode shape,
 whether a cell value is an average or a value at the center, and what a mean
 or a standard deviation was taken over.
 
@@ -264,7 +273,7 @@ their bytes are.
 
 The same objects can state their place in the order in which the producer
 lists the objects of their collection: supports, axes, quantities with the
-constants among them, correspondences, row labels or mesh labels. The place is
+constants among them, correspondences, row labels, mesh labels or frames. The place is
 an int64, zero or more. A reader lists a collection by ascending place. Objects
 of equal place, and after the others those without one, come in byte order of
 their names. In an unmarked file nothing has a place.
@@ -429,7 +438,8 @@ taken over, under the same row IDs and with the same values, inputs, constants, 
 and row labels. The objects have the same names and units. Three things may differ. A status
 label can be changed when results are added. The bounds of an input can be
 wider. And where one version misses a value, another can have the value, or another reason why it is
-missing (section 6.4). The lists promise nothing about whether a category was set or found or whether a quantity is
+missing (section 6.4). Results that were added can also have brought frames and constants that
+the version lacks. The lists promise nothing about whether a category was set or found or whether a quantity is
 declared a result. The revision says what its base said, or less (section 6.1), and one of the files
 can have said something else. An operation that changes, removes or renumbers anything else writes
 neither list. So does `gamut repack` for a file that gets a new id: it names the
@@ -572,7 +582,9 @@ input without `gamut_run_group` does not say which rows are one run.
 A constant holds exactly one value even in a study with no rows. Its
 rank is zero. It has units and a numeric type, with no support, fixed
 axis, input role, bounds, relation or missing value. Use its typed value
-directly. A request for a row block of a constant is invalid.
+directly. A request for a row block of a constant is invalid. **3.1** It can be
+a component along a direction of a frame (section 2.5.5), such as a coordinate
+of a hinge, and have reference values (section 2.5.8).
 
 ### 2.5.4 Relationships between results
 
@@ -610,6 +622,13 @@ as two standard deviations without a method. The file then does not say how they
 differ, and a reader reports that. A writer should give each its method, and
 this library does not declare a second one that says the same as a first.
 
+**3.1** A quantity that describes a component along a direction of a frame (section 2.5.5) is the
+statistic or the derivative of that component, in the direction that the component has. It can
+leave out its component, or state one that is along the same direction of the same frame, with the name of a vector of its
+own or none. A component without a frame is along that of its support, as always. Others are refused (X2), as is a frame where the target is in none. A standard deviation is not
+turned like a vector: a program that writes vectors in another frame leaves out those that describe
+others.
+
 The declaration does not say what the statistic was taken over, such
 as repeated runs, the noise of a sensor or the uncertainty of a fitted mean. The
 method or the description (section 2.1.2) says it. Quantiles are the
@@ -646,6 +665,39 @@ storage order.
 **3.1** This declaration alone says that fields are parts of one spatial
 vector. An axis with the labels `x` and `y` does not.
 
+**3.1** A quantity can name a frame (section 2.11) and with it its component:
+`x`, `y`, `z`, `r` or `theta`, or one of these after a minus sign. Its values
+are the amounts along that direction of that frame, or with `-` along the
+opposite one. Lift in a frame with z down is along `-z`.
+
+- **3.1** With a frame, any quantity can be a component: a constant, a scalar or
+  an array too. These are never along `r` or `theta`, which have no direction
+  without a place (X3).
+- **3.1** With a frame, `gamut_vector` may be absent. The quantity is then one
+  component by itself, such as a drag coefficient along x of the wind frame.
+  A frame without a component is refused (X2).
+- **3.1** A field that is a component and names no frame is along a coordinate of
+  its support, and its component is the name of that coordinate. Where the
+  support names a frame (section 2.11.1), the names are those of its
+  coordinates there, `r` among them, and the field is along that frame.
+- **3.1** The components of one vector are of one kind, constants, per row or fields of one support, with the
+  same axes and units. They name the same frame, or none, and have the
+  same reference values (section 2.5.8). They are along different axes, where `x`
+  and `-x` are the same axis (X2). With `r` and `theta` goes only the cylindrical
+  axis of the frame. Three moment coefficients that were divided by
+  different lengths are not one vector: each is a component by itself.
+- **3.1** The components of a vector have one order, `r`, `theta`, `x`, `y`, `z`,
+  whatever their signs. A reader that returns the vector as one array uses it.
+  Each component is an object of its own, so a file holds no other order.
+- **3.1** The components of a position vector (section 2.9.2) name no frame (X2).
+  They are in that of the support.
+
+**3.1** A component of a force, moment, angular velocity or vorticity is that of
+the physical vector along the direction it names. A moment is r × F, by the
+right-hand rule. A quantity whose sign follows another convention names the
+direction in which it is positive, or no frame. A rolling moment that is
+positive with the starboard wing down, for example, is along `-x` of a frame with x aft.
+
 An absent direction says nothing about its value. A missing reading
 of a declared component follows section 2.6. The format performs no
 coordinate transformation or vector arithmetic.
@@ -681,6 +733,29 @@ label uses one form.
 
 Wherever this document compares dictionaries or axis labels, it compares
 their entries in order, whichever form holds them.
+
+### 2.5.8 Reference values (3.1)
+
+A quantity can name what it was made with, such as the area and the dynamic
+pressure that a force was divided by. Each entry has a word and a name. The word is spelled as section 2.1
+says. These eight have the meaning given here, and any other is the producer's.
+
+| Word | The value that was used |
+|---|---|
+| `area`, `length` | the area or the length that a coefficient was divided by |
+| `dynamic_pressure` | the dynamic pressure that it was divided by |
+| `density`, `speed`, `pressure`, `temperature` | those of the reference state |
+| `moment_center` | the point that a moment is about: a position in the frame that it names |
+
+The name is that of a constant, of a quantity `[row]` or of a vector whose
+components are such. A name that is both a quantity and a vector is the quantity. Those of a constant are constants. No quantity names
+itself or the vector that it is a component of (X3). Two can name each other.
+
+An entry says which value was used. It gives no formula, and a reader derives
+none.
+
+In C, `gamut_exchange_set_reference_values` gives a quantity or a whole vector
+its entries, and `gamut_exchange_reference_value` reads one.
 
 ### 2.6 Missing values
 
@@ -992,7 +1067,8 @@ quantile of a position is then declared like that of any other field
 (section 2.5.4).
 
 The support names one vector of section 2.5.5, its **position vector**, and
-has 1, 2 or 3 directions: `x`, `x` and `y`, or `x`, `y` and `z`. The
+has 1, 2 or 3 directions: `x`, `x` and `y`, or `x`, `y` and `z`. Where it names a
+frame, they are its coordinates there (section 2.11.1). The
 component of that vector along each direction is a **position field**. Its
 value at row r and site s is the absolute coordinate of s in row r.
 
@@ -1096,6 +1172,125 @@ Use `GAMUT_EXCHANGE_MESH_LABELS` to count and find these labels.
 Supply both to `gamut_exchange_mesh_label_codes`. A category count of
 zero means the label has no dictionary.
 
+### 2.11 Frames (3.1)
+
+A frame is a named coordinate frame: an origin and three perpendicular axes, x, y
+and z. **Every frame is right-handed**: z is along x × y by the right-hand rule. A
+frame is an object of the study. It has no values. Everything below is optional,
+and what a frame lacks is not stated: a missing origin is not "at zero", and a
+missing axis is not "parallel".
+
+- **Parent.** The frame in which this one's origin and axes are given. The chain of
+  parents ends at a frame without one and never returns to a frame (X3).
+- **Origin.** The name of a vector (section 2.5.5) that holds the position of
+  this frame's origin, or the word *same*. Its units are a length, which this library does not check. The components are among x, y and z.
+  One that the vector lacks is not stated.
+- **x axis, y axis, z axis.** Each by itself: the name of a vector that holds the
+  direction of that axis of this frame, or *same*. The vector has all of x, y and
+  z (X3) and the units `1` (X9).
+- **Cylindrical axis.** `x`, `y` or `z`: the axis that `r` and `theta` are about.
+
+All components of one of these vectors are constants, or all have one value per row (X3). They name
+the parent as their frame and have no minus sign (X3). One axis can be
+constant and another vary by row. An origin or an axis needs a parent (X2). *Same*
+says that the origin, or the direction of that axis, is that of the parent. The
+vector of that axis is then (1, 0, 0), (0, 1, 0) or (0, 0, 1) in what follows.
+
+**A frame without a parent** is what others are measured from. By definition its
+origin is (0, 0, 0) and its axes are (1, 0, 0), (0, 1, 0) and (0, 0, 1), in its own
+coordinates, and a writer does not store them. Where they lie on the real
+object only its description or a mesh that names the frame can tell. Two frames
+whose chains have no frame in common are not related by the file. A
+support that names no frame is in none, and so is a quantity, unless section 2.5.5 puts it in that of its support.
+
+**Coordinates.** Let `o` be the origin and `X`, `Y`, `Z` the axes of frame F, all
+written in its parent P. A point with the coordinates (a, b, c) in F has in P the
+coordinates `o + a X + b Y + c Z`, all lengths in one unit. A direction or a free
+vector with the components (a, b, c) in F has in P the components
+`a X + b Y + c Z`. Stored axes stand for exactly
+perpendicular ones of length 1. Where they were rounded, a conversion is no better than their rounding, and
+going to F by the products with its axes and by solving for (a, b, c) can differ by as much. Two frames are related in a row where the origin, with all
+three components, and at least two axes of each frame on the way between them are
+stated there. Free vectors need the axes alone.
+
+A vector is known to be a position where a frame names it as its origin or a
+support as its position vector, or where a reference value with the word `moment_center` names it. Of any other,
+such as a displacement or a center of gravity, the file does not say which it is. A reader does not add an origin
+to it unless its user says so.
+
+The origin and the axes of a row hold for everything in that row. Where a value of
+one is missing (section 2.6), the row does not state it. Axes that differ from
+place to place on a mesh, or within a row that holds a history, are no frame
+of this version. A component along them names no frame.
+
+**Numbers of the axes** (X7). In each row, and for constant axes also where there are no rows, for the axes that are stated, let d be
+`(a₁b₁ + a₂b₂) + a₃b₃`, in float64 arithmetic with each operation rounded. For an
+axis with itself d differs from 1 by at most 0.002. For two different ones it
+differs from 0 by at most 0.002. The limit is the float64 number nearest to
+0.002. Directions rounded to three decimals pass. Where all three axes are stated,
+`X · (Y × Z)` is positive.
+
+Where two axes are stated the third follows: `X = Y × Z`, `Y = Z × X`,
+`Z = X × Y`. A reader can use it and says that it was calculated. A writer does
+not add it. A frame without a parent has no numbers to check. A
+description that tells of left-handed axes does not change what the frame is.
+Components that were measured along such axes can be given with a minus sign for the
+axis that is turned around, or without a frame.
+
+**r and theta.** `r` is the distance from the cylindrical axis and never negative.
+`theta` is the angle about it, 0 on the next axis in the cycle x, y, z, x and
+growing toward the one after. About x it is 0 on y and grows toward z, about y 0
+on z and toward x, about z 0 on x and toward y. The directions `r` and `theta` at
+a place are those in which r and theta grow there, each of length 1, so a velocity along theta is in m/s and not
+in rad/s. They are known where the
+support is in this frame or in one related to it in that row, and not on the
+cylindrical axis itself. For a cell the file does not say at which point of the
+cell they are taken.
+
+**What a frame does not say.** It says along which axes components are given, and
+not relative to what a motion is measured. The velocity relative to a blade and
+the velocity relative to the casing can both be along the axes of the
+rotor. The description of the quantity says which. A frame does not say either about which point a moment is
+taken: its origin is not that point by itself, and a moment written in another frame is turned and keeps its
+point. The reference value `moment_center` (section 2.5.8) names it. A frame does not say that
+it is inertial, that a flow is axisymmetric or how fast it turns.
+
+In C, `gamut_exchange_add_frame` declares a frame. Its parent and its vectors can
+follow. They are needed when the study is written.
+`gamut_exchange_set_frame_component` gives a quantity its direction, and
+`gamut_exchange_quantity_frame_component` reads it. No call converts from one
+frame to another.
+
+### 2.11.1 Coordinates of a support (3.1)
+
+A support of any kind can name a frame. It then names its coordinates too, one for each
+that its points have, in stored order (X5): of `x`, `y` and `z`, in this order; or
+`r`, alone or followed by the cylindrical axis of the frame. So the coordinates of a point and the components of a
+vector there have one order. Both are
+given or neither (X2). Only a position-field support has directions without a
+frame, `x`, `x/y` or `x/y/z`.
+
+The points, the reference shape of a position-field support included, are positions
+in that frame. When a frame moves, the stored points do not change, and a reader
+returns them as stored. An `r` below 0 is refused (X7). `theta` is not a coordinate
+of a support in this version.
+
+In C, `gamut_exchange_set_support_frame` gives both and
+`gamut_exchange_support_frame` reads them.
+
+### 2.11.2 Files for 3.0 (3.1)
+
+This section is informative. An unmarked file has no frame and no reference value.
+This library leaves them out of a file that it writes for 3.0, and reports it. A
+field stays a component where that means the same without a frame:
+
+- it names a vector, and no frame or that of its support;
+- its component is `x`, `y` or `z`, without a minus sign, and is a coordinate of
+  its support;
+- the support does not name its coordinates, or they are `x`, `x/y` or `x/y/z`.
+
+Every other component becomes a plain quantity, and the report names it.
+
 ## 3. HDF5 layout
 
 The file is HDF5 laid out as netCDF-4. A writer keeps to the HDF5 library
@@ -1134,6 +1329,7 @@ that group in a model.
 | `gamut_pairs_C` | dimension without variable, length = pairs of `C` | |
 | **3.1** `gamut_table_L` (category table of the label or label axis `L`) | fixed-length UTF-8 text `[gamut_entry_L]` | `gamut_kind` = `"table"` |
 | **3.1** `gamut_entry_L` | dimension without variable, length = entries of the table | |
+| **3.1** `F` (frame) | int32, HDF5 scalar. Its value has no meaning: a writer stores 0 and a reader does not read it | `gamut_kind` = `"frame"`; optional `gamut_parent`, `gamut_origin`, `gamut_x_axis`, `gamut_y_axis`, `gamut_z_axis`, `gamut_cylindrical_axis` |
 
 For each support, `D` is `gamut_x` (length 1), `gamut_xy` (length 2)
 or `gamut_xyz` (length 3), including when there are no sites. The last
@@ -1141,14 +1337,24 @@ dimension of the points variable names the count. It cannot be replaced
 by any dimension of the same length. Include each of these dimensions
 exactly once if used and omit it otherwise. The names specify the number
 and order of coordinates. They do not prescribe a coordinate frame.
+**3.1** They stay as they are where a support names its coordinates.
 
 Node and cell quantities may also carry the paired text attributes
 `gamut_vector` and `gamut_component` of section 2.5.5.
 
+**3.1** Any quantity can carry the text attributes `gamut_frame` and
+`gamut_component`, with or without `gamut_vector` (section 2.5.5), and for each of
+its reference values the text attribute `gamut_reference_value_<word>`, the
+name (section 2.5.8). Any support `S` can carry the text attributes `gamut_frame`
+and `gamut_coordinates`, the names of its coordinates joined by `/` (section 2.11.1).
+In `gamut_origin` and the axes of a frame, *same* is the text
+`gamut_same`, which no object can be called. A part that is not stated has no
+attribute, never an empty one (X2).
+
 **3.1** The text attribute `long_name` holds a long name (section
 2.1.1), where netCDF tools look for one, the text attribute `gamut_description` a description (2.1.2) and the
 int64 attribute `gamut_order` a place (2.1.3). They may stand on `S`, `A`, `L`,
-`Q` and `C` above and nowhere else.
+`Q`, `C` and `F` above and nowhere else.
 For a changing or moving support it stands on `S`.
 
 **3.1** A label or label axis `L` whose categories stand in a table has the
@@ -1182,7 +1388,7 @@ shape (X5).
 
 | Name | Type and dimensions | Attributes |
 |---|---|---|
-| `S` | int64 `[S]`, site IDs | `gamut_kind` = `"position_fields"`, `gamut_position_vector` = the vector's name, `gamut_coordinates` = `"x"`, `"x/y"` or `"x/y/z"` |
+| `S` | int64 `[S]`, site IDs | `gamut_kind` = `"position_fields"`, `gamut_position_vector` = the vector's name, `gamut_coordinates` = `"x"`, `"x/y"` or `"x/y/z"`, or beside `gamut_frame` the names of its coordinates |
 | `gamut_reference_S` (only with a reference shape) | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` |
 
 For any support `S` with cells, include all six entries below.
@@ -1395,7 +1601,7 @@ operator data.
 
 | Array | Layout | Fill value |
 |---|---|---|
-| Scalar dataset (a constant) | Compact: in the object header | netCDF's default for its type, set by the writer, with the fill time "on allocation" or "if set" |
+| Scalar dataset (a constant or a frame) | Compact: in the object header | netCDF's default for its type, set by the writer, with the fill time "on allocation" or "if set" |
 | Numeric, one or more dimensions, no extent 0 | Chunked, a single element included. A decoded chunk has at most 2²⁶ bytes. No chunk is longer than the array on any dimension. Every chunk of the grid is stored | netCDF's default for its type, set by the writer, with the fill time "on allocation" or "if set" |
 | Text, no extent 0 (category tables, string lists of operator data) | As the row above | Not set. HDF5's own default reads as empty text |
 | An array of section 3 with an extent 0 | Contiguous, with fixed extents and no filter. Nothing is stored | None, or netCDF's default for its type |
@@ -1486,7 +1692,7 @@ A file that is already valid is accepted as it is. In another file it accepts
 There it refuses a numeric array with at least one value, constants
 included, whose fill value is neither netCDF's default for its type nor, for
 floating point, NaN, or whose fill time is "never", unless the caller names
-the array as complete. Values that a program forgot to write could not be
+the array as complete. A frame, whose value has no meaning, is not among them. Values that a program forgot to write could not be
 told from zeros. It also refuses a missing chunk and netCDF's fill value in
 an array.
 
@@ -1542,6 +1748,21 @@ old for it. V2 says that reading takes more than the reader's budget
 - X2, X3, X4, X5 and X9 also cover a position-field support without its
   position vector or directions, or whose position fields are not as section
   2.9.2 says.
+- X2 also covers an origin or an axis of a frame without a parent, a cylindrical
+  axis or a direction of another form than section 2.11 allows, a frame without a
+  component, a support with a frame and no coordinates or the reverse,
+  coordinates of another form or order than section 2.11.1 allows, a frame on a
+  position field, another direction on a quantity than that of the one it describes, and an empty
+  attribute of a frame. X5 also covers a support that names more or fewer
+  coordinates than its points have.
+- X3 also covers parents that return to a frame, a parent, a frame, an origin, an
+  axis or a reference value that names nothing of the kind it needs, `r` or `theta`
+  where section 2.5.5 or 2.11.1 does not allow them or the frame has no
+  cylindrical axis, different frames or reference values within one vector,
+  a vector in a frame that has the name of an object or is called `same` or `gamut_same`, and the word of a reference
+  value that is no legal name.
+- X7 also covers axes of a frame of another length than 1, not perpendicular or
+  left-handed, and a coordinate `r` below 0. X9 also covers an axis with other units than `1`.
 - X3 also covers a long name with control characters or too many bytes, a
   description that is empty or has too many bytes,
   and a table entry with control characters or that is not UTF-8. A display
@@ -1572,15 +1793,18 @@ This library checks in steps unless the caller asks for the other way.
 
 | Step | Checked | Rules |
 |---|---|---|
-| **Open** | The root, every object, link, attribute, type, extent, dimension, unit, role, name and reference, how each array is stored, `gamut_labels`, and for models and predictions the bindings. No array is read | X1 to X6, X9, X10, X11, the M rules, P1, P5, P7, V1. Of X7, X8, X12, X13 and X14 what the attributes, extents and present objects decide |
+| **Open** | The root, every object, link, attribute, type, extent, dimension, unit, role, name and reference, all that is said of frames and reference values, how each array is stored, `gamut_labels`, and for models and predictions the bindings. No array is read | X1 to X6, X9, X10, X11, the M rules, P1, P5, P7, V1. Of X7, X8, X12, X13 and X14 what the attributes, extents and present objects decide |
 | **First use of rows** | All row IDs | X7, X8, V3 |
 | **First use of a row label** | Its categories, and its codes for all rows | X3, X7, V3 |
-| **First use of a support** | Rows as above, and the label of its group. Instance IDs, why instances have no sites, geometry offsets, cell boundaries, selectors, row offsets and the group link, whole. Site IDs, whole for a fixed or moving support. On a changing support the site IDs of an instance with the first of its sites, points, cells or values. Points, cells and mesh labels when returned or needed, for the instances used, with all categories of a mesh label | X3, X5, X7, X8, X12, X13, X14, V3 |
+| **First use of a support** | Rows as above, and the label of its group. Instance IDs, why instances have no sites, geometry offsets, cell boundaries, selectors, row offsets and the group link, whole. Site IDs, whole for a fixed or moving support. On a changing support the site IDs of an instance with the first of its sites, points, cells or values. Points, an `r` among them, cells and mesh labels when returned or needed, for the instances used, with all categories of a mesh label | X3, X5, X7, X8, X12, X13, X14, V3 |
 | **First use of an axis or correspondence** | All of its positions, coordinates, categories or pairs, and for a correspondence the site IDs of both supports | X3, X7, X8, V3 |
-| **Read** | Every value returned and its reason code. In a model, every value of operator data returned | X7, X8, X12, V3, E18 |
-| **Validate** | Every rule for every value and every chunk, the ones no other step reaches included, such as a reason plane of zeros | All |
+| **Read** | Every value returned and its reason code, and that a position along `r` is not negative. In a model, every value of operator data returned | X7, X8, X12, V3, E18 |
+| **Validate** | Every rule for every value and every chunk, the ones no other step reaches included, such as a reason plane of zeros or the numbers of the axes of a frame | All |
 
 - A read of a quantity uses the rows, its support and its axes.
+- The numbers of the axes of a frame are checked when the study is validated and by
+  every operation that writes a study. Reading them as values does not check
+  them.
 - "First" is meant for each part: a check made for one instance, row or
   object says nothing about the next one reached.
 - Before a program uses any chunk, also in a step that only prepares a read,
@@ -1759,6 +1983,11 @@ version ids of section 2.4.1.
   base's now covers the batch's rows. It reports the same of the note, `title`, `license` and `references`.
 - Rows: the base's row IDs in their order, then the batch's in theirs.
   IDs are never renumbered, so a row keeps its ID through the lineage.
+- **3.1** Frames with their descriptions, the frame and coordinates of each support, the frame, component
+  and vector of each quantity, and its reference values are the same in both,
+  absence included (R3). The base says nothing of them for the rows of a batch
+  that is silent, or the reverse, and only its producer can. Origins and axes
+  that vary by row are quantities, and grow as such.
 - **3.1** Position-field supports stay as in the base, with the same position
   vector and the same reference shape, or none in both. The reference shapes
   are compared as fixed points are. The position fields are quantities and
@@ -1842,6 +2071,7 @@ What counts as equal depends on what is compared.
 | A value that both hold, inputs and position fields included | Bit for bit | Not compared |
 | Units, names, categories, descriptions | Byte for byte | Byte for byte |
 | Bounds | By number, as this section and section 6.4 say | Not compared |
+| **3.1** What is said of frames, supports in them and reference values | Name for name, absence included, and of a frame its description too | What both say: name for name, and the constants so named by number |
 
 ### 6.2 Rules
 
@@ -1851,7 +2081,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | `r` not greater than the base's revision; a base with `computed_from_version_id` (section 6.4) |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, a keyed note, a long name or a description other than the base's, which the revision would drop, unless the caller states the keyed note of the revision; a batch with a `title`, `license`, `references` or `source` other than the base's, or without a `source` where the base has one, unless the caller states that of the revision; a batch with `computed_from_version_id` (section 6.4) |
-| R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count (except as section 6.1 allows) or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, sites of a shared instance in one of the two alone, or another reason why it has none, disagreement on cell presence (except as section 6.1 allows); an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count (except as section 6.1 allows) or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, sites of a shared instance in one of the two alone, or another reason why it has none, disagreement on cell presence (except as section 6.1 allows); an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs; **3.1** another frame, frame or coordinates of a support, component or reference value, or one in only one of the two |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
@@ -1961,8 +2191,9 @@ new quantities as for present ones. Values move together with their reasons.
 
 **What is added.**
 
-- A quantity that the base lacks, with its declarations. It must be a
-  result, and no constant. Rows of the base that the results file does not have get the
+- A quantity that the base lacks, with its declarations, its frame and its
+  reference values. It must be a
+  result, and no constant but as said below. Rows of the base that the results file does not have get the
   reason code that the caller names. An int64 quantity, which cannot miss
   values, needs every row.
 - A row label of the role `result` that the base lacks, with a code for every
@@ -1985,6 +2216,15 @@ new quantities as for present ones. Values move together with their reasons.
   so they can lack rows as any new quantity can. A changing or moving support that the base lacks needs every
   row.
 - Long names and descriptions (sections 2.1.1 and 2.1.2) for objects that have none.
+- A frame that the base lacks. Its parent can be one of the base.
+- A constant that the base lacks, where a new quantity or such a constant names it as
+  a reference value, or a new frame names a vector that it is a component of.
+
+**Frames** (R3). What section 6.1 says of frames, supports in them, components and reference values holds
+here too, absence included: of a frame that both files have, its description and all its parts are the same,
+and of a support that both have, its frame and coordinates. A results file that puts a quantity
+in a frame of the base states the whole frame, with the values of its axes. A new component of a
+vector that a frame or a quantity of the base names is refused.
 
 **Values that belong to one result.** Half of a field from one run and the
 rest from another are not a result, and neither is a value from one run with the standard
@@ -1993,13 +2233,20 @@ So where a results file gives a value that the base lacks in a row of a quantity
 it also gives every value that the base has in that row of the quantity, of the
 other components of its vector, and of whatever describes one of these (section 2.5.4). A quantity that
 describes a value comes with that value. Where that value is missing at a place where the base has something else that
-describes it, it comes with that too (R5). Those are then
+describes it, it comes with that too (R5). **3.1** The same holds for what a
+value depends on for its meaning, both ways and however many steps away: its reference values; the origins and axes of
+its frame, of the frame of its support, and of their parents; what each of these depends on itself; and for a quantity
+that describes another, what that one depends on, and what a quantity depends on by which it is a derivative. A shape that
+a row has for itself depends on what places its frame, and comes with that. A coefficient comes with the pressure that it was divided by, and a pressure that the base lacks comes
+with every coefficient of the base in that row that names it. Those are then
 compared as any value is. That shows a mix-up where the values differ, and nothing more. On a position-field support that the base has, a file that gives a
 position that the base lacks gives every position of that row, and one that gives such a value of
 another field there gives every position that the base has in that row.
 
 A value for a place that already has one is accepted when it has the same
-bits, counted and reported, and refused otherwise (R6). A plane whose codes
+bits, counted and reported, and refused otherwise (R6). **3.1** The direction of an axis in a row may differ from
+the base's by up to 1e-6 of its length, as rounding makes it. The base's stays, and this library reports that. The version of
+the results file, which has other values, then does not stand in `added_version_ids`. A plane whose codes
 are all 0 in the end is left out. The caller can also change, by category,
 the status label of rows of the results file. Nothing else changes.
 
@@ -2016,7 +2263,7 @@ failed.
 | R1 | as in section 6.2: `r` not greater than the base's revision, a base that is itself a results file |
 | R2 | another marking than the base's; a note or keyed note in the results file other than the base's, unless the caller states the keyed note of the revision; a `title`, `license`, `references` or `source` there other than the base's, or no `source` where the base has one, unless the caller states that of the revision |
 | R3 | a disagreement on anything that both files hold |
-| R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present, no code that changes and no status that changes; a new quantity that is an input or a constant; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
+| R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present, no code that changes and no status that changes; a new quantity that is an input, or a constant that nothing new names as said above; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
 | R6 | another value where the base already has one; code 5 in one of the two against a value or code 3 in the other |
 
 ## 7. Models
@@ -2081,7 +2328,7 @@ empty arrays inside `data` are different (below).
 A contract can declare
 quantities, fixed axes, fixed supports with or without cells, constants
 and row labels that name a category. **3.1** It can also declare position-field
-supports (section 2.9.2). Each support has at least one site and
+supports (section 2.9.2) and frames, used or not (section 2.11). Each support has at least one site and
 carries a field. A node field suffices: cells need no cell field. Every
 axis is used by a quantity. There are no correspondences,
 mesh labels, precision declarations, generalization group or prediction
@@ -2116,6 +2363,9 @@ exactly one. No result can feed an operation in the same contract.
   a field that is known on the undeformed shape on a fixed support of its own.
 - A constant is available with the declarations. It appears in neither
   the input list nor the result bindings.
+- **3.1** The origin and axes of a frame and the reference values name constants or
+  quantities that are inputs or results as all others are. A contract that cannot supply
+  an origin or an axis leaves it unsaid.
 
 For example, the shapes `[0, inlet]`, `[0, station]` and `[0, outlet]`
 can all be `[0, 3]`. The first and last use site IDs on different
@@ -2251,7 +2501,7 @@ names another rule.
   the same name.
 - **Input quantities.** The query quantity has the contract's association,
   support name, ordered fixed axis names, element type and units. Its
-  vector name and direction are the contract's, or both are absent from
+  vector name, direction and (**3.1**) frame are the contract's, or all are absent from
   both. It may omit the role. A role it gives equals the
   contract's. The role `result` counts as none here: what one model gives another can take.
   Its bounds are its own and are not compared. If the contract gives a field input no role, the
@@ -2278,6 +2528,21 @@ names another rule.
   exactly when the contract's support has them, with the same cell IDs,
   types, offsets and site IDs in order. This applies even for a field on
   sites.
+- **Frames.** **3.1** Of each frame that both files have, of the frame and the
+  coordinates of each support of an input, and of the reference values of each
+  input, what both state is the same: names byte for byte, and of an origin, an axis
+  or a reference value the constants so named by number, with the same
+  element type, units, direction and frame. A name that is a constant in the one and varies by row in
+  the other is a difference. No option of the request excuses one.
+  What only one of the two states is reported, as is a frame that only one of them describes, or that they describe
+  differently. What the model computes and an input or a frame depends on (section 6.4), such as an axis, an origin or a reference
+  value that varies by row, is compared with what the query states for it when the prediction is made. A difference
+  in a row of more than 1e-6 of the number, or of the length of the vector, is reported. So is what the two declare otherwise of it.
+- **Components without a frame.** **3.1** A component that names no frame is compared
+  as one along the frame of its support. Where only one of the two files says which
+  frame a support is in, that holds in both, since the points are equal, if its
+  coordinates are `x`, `x/y` or `x/y/z`. With others, a component that depends on
+  it is refused.
 - **Axes.** Each fixed axis of an input has the contract's kind, units and
   number of positions. Coordinates compare by numeric equality, with
   positive and negative zero equal. Labels compare byte for byte, in order.
@@ -2287,19 +2552,22 @@ names another rule.
 The query as a whole is a valid study (section 4.1). The request ignores
 everything else in it, except as said below. This includes quantities and labels no operation takes,
 even when one shares a name with a result. It also includes mesh labels
-and correspondences, supports and axes that no input uses, the
+and correspondences, supports and axes that no input uses, frames that the
+contract does not have, the
 generalization group, metadata other than `file_id`, `revision` and
 `marking`, and any prediction attribution. Constants, and the supports and
 axes used only by results, come from the contract.
 
-**3.1** Where the query states another value of a constant than the contract,
+**3.1** Where the query states another value of a constant than the contract, or the same one along another direction,
 or another support or axis of a result, the answers would be for something else
 than the query says. This library refuses the request (P2), and the caller can ask
 for the contract's. It reports, and on request refuses, what a person
 should look at: inputs outside the contract's bounds, declared inputs and
 constants of the query that the contract does not know or gives as results, constants of the contract that the query
 does not state, a standard deviation, quantile or derivative that the query gives of an input, reference shapes that differ, long names and
-descriptions that differ or that only the query gives, those of the results' supports and axes included, and what the caller asked to pass over. It also reports, and never refuses, the status of the requested rows, inputs
+descriptions that differ or that only the query gives, those of the results' supports and axes included, what
+only one of the two says of a frame, of the frame of a support or of what an input
+was made with, and what the caller asked to pass over. It also reports, and never refuses, the status of the requested rows, inputs
 that are results in the query, since what one model computes another can take, long names and descriptions that only
 the contract gives, its note, and results that the query holds under the
 names of the contract's with other units, another place or other words.
@@ -2321,7 +2589,9 @@ description of each expected result, without values, in the quantity
 order of the contract layout.
 The request owns this snapshot. Both source files may be closed. An
 application that needs the operation data must read them before
-releasing the contract.
+releasing the contract. **3.1** The study has the contract's frames and
+reference values. It lacks an origin, an axis and a reference value that an
+operation computes. The prediction has them.
 
 Publishing (`gamut_exchange_publish_prediction`) takes the row IDs and
 exactly one answer for every result of every operation (P9). Answers may
@@ -2350,7 +2620,7 @@ follow the contract. There are no missing values or reason planes.
 The prediction has no parent revision. In an unmarked file it has no note, keyed notes,
 `title`, `source`, `license` or `references` either. **3.1** In a marked one the application
 can give them, for example its own name and version in `source`. Its objects have the long names, descriptions and
-places of the contract. A reader can inspect it and write an unchanged copy. A builder
+places of the contract, and it has the frames and reference values of the contract. A reader can inspect it and write an unchanged copy. A builder
 cannot edit it or use it as either side of a revision.
 
 Record both sources with four root attributes. `gamut_model_id` and

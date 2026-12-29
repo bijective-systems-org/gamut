@@ -12,9 +12,11 @@
 #include <string>
 #include <vector>
 
+#include "frames.hpp"
 #include "geometry_supply.hpp"
 #include "gamut/exchange.h"
 #include "storage.hpp"
+#include "marker.hpp"
 #include "publish.hpp"
 #include "study.hpp"
 #include "types.hpp"
@@ -644,7 +646,7 @@ inline void metadata_out(const Study& study, const char* key, char* value, std::
   const std::string given = text_in(key, kMaxNameBytes, "the key");
   std::optional<std::string> made;
   if (given == "format_version") {
-    made = study.version == Version::V3_0 ? "3.0" : "3.1";
+    made = version_text(study.version);
   } else if (given == "ancestor_version_ids" && !md.ancestors.empty()) {
     made = join_names(md.ancestors);
   } else if (given == "ancestor_row_counts" && !md.ancestors.empty()) {

@@ -61,7 +61,7 @@ std::optional<std::pair<int, int>> parsed(const std::string& name) {
 }
 
 std::pair<int, int> numbers(Version version) {
-  return version == Version::V3_0 ? std::make_pair(3, 0) : std::make_pair(3, 1);
+  return std::make_pair(3, version == Version::V3_0 ? 0 : 1);
 }
 
 // What the file says about itself, fit to show: its control characters
@@ -101,8 +101,7 @@ std::string text_of(const internal::File& f, const std::string& name) {
 }  // namespace
 
 std::string marker_name(Version version) {
-  const auto n = numbers(version);
-  return kMarkerPrefix + std::to_string(n.first) + "." + std::to_string(n.second) + kMarkerSuffix;
+  return kMarkerPrefix + version_text(version) + kMarkerSuffix;
 }
 
 Version version_of(const internal::File& f) {
@@ -116,7 +115,7 @@ Version version_of(const internal::File& f) {
   const std::string& name = found.names.front();
   if (found.names.size() > 1) {
     throw Error("V1", "the file is marked for more than one version of Gamut (" + shown(name) +
-                          " and " + shown(found.names[1]) + "), as no version up to 3.1 does; it "
+                          " and " + shown(found.names[1]) + "), as no version up to " + version_text(kLatest) + " does; it "
                           "needs a later Gamut",
                 "the file");
   }
@@ -130,11 +129,13 @@ Version version_of(const internal::File& f) {
     if (!why.empty()) message += " (" + why + ")";
     throw Error("V1", message, "the file");
   }
-  if (*version != numbers(Version::V3_1)) {
-    throw Error("X2", "the file is marked " + name + ", and gamut/2 has no such version",
-                "the file");
-  }
-  return Version::V3_1;
+  if (*version == numbers(Version::V3_1)) return Version::V3_1;
+  throw Error("X2", "the file is marked " + name + ", and gamut/2 has no such version", "the file");
+}
+
+std::string version_text(Version version) {
+  const auto n = numbers(version);
+  return std::to_string(n.first) + "." + std::to_string(n.second);
 }
 
 }  // namespace exchange

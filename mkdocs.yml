@@ -112,6 +112,7 @@ nav:
       - guide/10-vtk.md
       - guide/11-several-meshes.md
       - guide/12-missing-values.md
+      - guide/13-frames.md
       - guide/large-studies.md
       - guide/exchange.md
   - Reference:

@@ -430,6 +430,8 @@ The former `Nearest` classes and automatic evaluation have been removed.
 
 ## Notes
 
+- A model kept as a `gamut/1` file, as on this page, has no [frames](13-frames.md). A
+  [`gamut/2` model](exchange.md#ask-a-model-for-a-prediction) has them.
 - `save` may return nested dictionaries of numbers, text, booleans,
   `None`, lists of numbers, of booleans or of text, and NumPy arrays of booleans,
   int32, int64 or float64 (in MATLAB, a struct of the same). Anything

@@ -24,6 +24,7 @@ namespace internal {
 inline std::string plain(std::string s) {
   static const std::pair<const char*, const char*> words[] = {
       {"quantity/", ""}, {"support/", ""}, {"node_fields/", ""}, {"cell_fields/", ""}, {"axis/", ""},
+      {"frame/", ""},
       {"site IDs", "point IDs"}, {"site ID", "point ID"}, {"supports", "meshes"}, {"support", "mesh"},
       {"sites", "points"}, {"instance ID", "shape ID"}, {"instances", "shapes"}};
   for (const auto& [from, to] : words) {

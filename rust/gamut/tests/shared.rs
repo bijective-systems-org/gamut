@@ -776,10 +776,10 @@ fn a_refused_run_leaves_the_study_to_be_finished() {
             ("mesh", |m| m.cell_connectivity[5] = 4),
             ("mesh", |m| m.cell_offsets[2] = 60),
             ("shape", |m| {
-                m.cell_data.insert("pressure".into(), Data { shape: vec![2], values: Values::Float64(vec![1.0]) });
+                m.cell_data.insert("pressure".into(), Data { shape: vec![2], values: Values::Float64(vec![1.0]), ..Data::default() });
             }),
             ("shape", |m| {
-                let zone = Data { shape: vec![usize::MAX, 2], values: Values::Text(vec!["in".into()]) };
+                let zone = Data { shape: vec![usize::MAX, 2], values: Values::Text(vec!["in".into()]), ..Data::default() };
                 m.cell_data.insert("zone".into(), zone);
             }),
             ("NUL", |m| m.units = "m\0m".into()),
@@ -791,7 +791,7 @@ fn a_refused_run_leaves_the_study_to_be_finished() {
                 let said = refused(s.add_run(&cl(1.0), &[("", &m)]));
                 assert!(said.contains(words), "{said}");
             }
-            let two = Data { shape: vec![2], values: Values::Float64(vec![1.0]) };
+            let two = Data { shape: vec![2], values: Values::Float64(vec![1.0]), ..Data::default() };
             assert!(refused(s.add_run(&[("cl", two)], &[("", &good())])).contains("shape"));
             assert!(refused(s.add_run(&[("c\0l", 1.0.into())], &[("", &good())])).contains("NUL"));
             assert!(refused(s.add_run(&[("cl", vec!["failed", "failed"].into())], &[("", &good())])).contains("one category"));

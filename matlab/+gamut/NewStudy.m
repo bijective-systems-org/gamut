@@ -1,7 +1,7 @@
 classdef NewStudy < gamut.internal.Columns
     %NEWSTUDY A study being written, of either format, from gamut.create.
     %   Give the runs one at a time with addRun; or, where gamut.create was told
-    %   the rows, give the columns with addMesh, addQuantity and addLabel. Then
+    %   the rows, give the columns with addMesh, addQuantity, addLabel and addFrame. Then
     %   close it, which finishes the file.
     %
     %   gamut/1 has each run in its file at once, and keeps those it has when the

@@ -131,6 +131,10 @@ class Data {
  public:
   std::vector<int64_t> shape;
   std::variant<std::vector<double>, std::vector<float>, std::vector<int64_t>, std::vector<std::string>> values;
+  // Of a vector or a component on a mesh from a study: its frame, if any, and the
+  // direction of each column.  A study that declares others refuses the values.
+  std::string frame;
+  std::vector<std::string> directions;
 
   Data() = default;
   // One value per node or cell, or per row.
@@ -212,6 +216,11 @@ struct Mesh {
   // Of a mesh from a study.  units are those of the points: a study that declares
   // others refuses the mesh.
   std::string name, units;
+  // The frame that its points are in, and which of its coordinates they have, as
+  // {"x", "z"}.  A study that declares others refuses the mesh.  Empty where they are
+  // not known.
+  std::string frame;
+  std::vector<std::string> coordinates;
   std::optional<int64_t> shape_id;
   std::string missing;                         // why there is no mesh, and then nothing else
 
@@ -242,6 +251,16 @@ struct Info {
   std::optional<Relation> relation;
   std::string vector, component;        // the vector it is a part of, and its direction
   std::vector<std::string> components;  // of a vector
+  std::vector<std::string> directions;  // of a vector, those of its columns
+  std::string frame;                    // whose directions they are, or that the points of a mesh are in
+  std::vector<std::string> coordinates; // of a mesh in a frame, those that its points have
+  // What it was made with: a word, such as "area", and the name of a constant,
+  // quantity or vector.
+  std::map<std::string, std::string> reference_values;
+  // A frame.  origin and frame_axes, by "x", "y" and "z", are names of vectors, or
+  // "same" for that of the parent, and are left out where they are not stated.
+  std::string parent, origin, cylindrical_axis;
+  std::map<std::string, std::string> frame_axes;
   // A mesh.  varies is empty where every row has the same, or "points" or "mesh".
   std::string varies, positions, group;
   std::optional<int64_t> dimensions, n_shapes, n_points, n_cells;
@@ -301,6 +320,15 @@ struct Tree {
   }
   std::string word(const char* key) const {
     return kind(key) == GAMUT_TREE_STRING ? list(key).at(0) : std::string();
+  }
+  std::map<std::string, std::string> words(const std::string& key) const {
+    std::map<std::string, std::string> out;
+    if (kind(key.c_str()) != GAMUT_TREE_DICT) return out;
+    gamut_error e{};
+    Strings s;
+    check(gamut_tree_keys(t, key.c_str(), &s.s, &e), e);
+    for (const std::string& each : s.take()) out[each] = word((key + "/" + each).c_str());
+    return out;
   }
   std::pair<int64_t, double> scalar(const char* key) const {
     std::pair<int64_t, double> v{0, 0.0};
@@ -383,8 +411,8 @@ class OpenStudy {
     return ids;
   }
   // kind: "inputs", "results", "other" (quantities whose producer said neither),
-  // "labels" (with those that are inputs, of the role "design" or "condition"), "constants", "meshes", "mesh_labels", "axes", "vectors" (fields that
-  // are the components of one) or "correspondences".  The inputs of a gamut/1 model come in the order in
+  // "labels" (with those that are inputs, of the role "design" or "condition"), "constants", "meshes", "mesh_labels", "axes", "vectors" (quantities that
+  // are the components of one), "correspondences" or "frames".  The inputs of a gamut/1 model come in the order in
   // which it reads them, and of a file with several models in that of the first.
   std::vector<std::string> names(const std::string& kind) const {
     return strings([&](gamut_strings** out, gamut_error* e) {
@@ -405,10 +433,12 @@ class OpenStudy {
              {"writer", &d.writer}, {"written_with", &d.written_with}, {"created", &d.created}, {"license", &d.license},
              {"references", &d.references}, {"note", &d.note}, {"portion_marking", &d.portion_marking},
              {"generalisation_group", &d.generalisation_group}, {"file_id", &d.file_id}, {"version_id", &d.version_id},
-             {"computed_from_version_id", &d.computed_from_version_id}})
+             {"computed_from_version_id", &d.computed_from_version_id}, {"frame", &d.frame}, {"parent", &d.parent},
+             {"origin", &d.origin}, {"cylindrical_axis", &d.cylindrical_axis}})
       *to = t.word(key);
     for (const auto& [key, to] : std::initializer_list<std::pair<const char*, std::vector<std::string>*>>{
              {"axes", &d.axes}, {"categories", &d.categories}, {"components", &d.components},
+             {"directions", &d.directions}, {"coordinates", &d.coordinates},
              {"ancestor_version_ids", &d.ancestor_version_ids}, {"added_version_ids", &d.added_version_ids},
              {"derived_from_version_ids", &d.derived_from_version_ids}})
       *to = t.list(key);
@@ -417,6 +447,8 @@ class OpenStudy {
              {"n_cells", &d.n_cells}, {"n_rows", &d.n_rows}, {"revision", &d.revision},
              {"parent_revision", &d.parent_revision}})
       *to = t.whole(key);
+    d.reference_values = t.words("reference_values");
+    d.frame_axes = t.words("axes");
     d.has_reference = t.kind("has_reference") == GAMUT_TREE_BOOL && t.scalar("has_reference").first != 0;
     if (t.kind("bounds") == GAMUT_TREE_NUMBERS) {
       double both[2] = {0, 0};
@@ -536,14 +568,21 @@ class OpenStudy {
                               m.cell_connectivity.data(), m.cell_ids.data(), e);
     });
     m.name = name.empty() ? names("meshes").at(0) : name;
-    m.units = describe(m.name).units;
+    const Info d = describe(m.name);
+    m.units = d.units;
+    m.frame = d.frame;
+    m.coordinates = d.coordinates;
     if (has_shape != 0) m.shape_id = shape;
     if (which != GAMUT_MESH_OF_ROW || !at.data_) return m;
     for (const char* where : {"node", "cell"}) {
       for (const std::string& field : strings([&](gamut_strings** out, gamut_error* e) {
              return gamut_study_mesh_data(need().get(), m.name.c_str(), where, out, e);
            })) {
-        (where[0] == 'n' ? m.point_data : m.cell_data)[field] = data(field, gamut::row(of));
+        Data& on = (where[0] == 'n' ? m.point_data : m.cell_data)[field] = data(field, gamut::row(of));
+        const Info f = describe(field);
+        on.directions = f.directions;
+        if (on.directions.empty() && !f.component.empty()) on.directions = {f.component};
+        if (!on.directions.empty()) on.frame = f.frame;
       }
     }
     return m;
@@ -664,11 +703,14 @@ inline OpenStudy open_study(const std::string& path, const exchange::Options& op
 
 // --- Writing ----------------------------------------------------------------------------
 
-// The value of a word in a declaration.
+// The value of a word in a declaration: a text, a number, a list of either, or a
+// dictionary of such, as {{"area", "sref"}, {"dynamic_pressure", "q"}}.
 class Entry {
  public:
+  Entry() : v_(std::vector<std::string>()) {}      // {}, a list without texts
   Entry(const char* v) : v_(detail::words(v)) {}
-  Entry(std::string v) : v_(std::move(v)) {}
+  template <class T, detail::if_text<T> = 0>       // so that two texts in braces do not make one std::string
+  Entry(const T& v) : v_(v) {}
   Entry(double v) : v_(v) {}
   Entry(float v) : v_(v) {}
   template <class T, detail::if_whole<T> = 0>
@@ -682,6 +724,20 @@ class Entry {
     v_ = std::move(texts);
   }
   Entry(std::vector<double> v) : v_(std::move(v)) {}
+  // A direction or a position, as {0.0, 0.0, 1.0}.  C++ takes a whole 0 for a text
+  // that is NULL, so give at least one of three zeros its point.
+  Entry(double x, double y, double z) : v_(std::vector<double>{x, y, z}) {}
+  // Three numbers with their units, as {{6.0, 0.0, 0.5}, "m"} for the origin of a frame.
+  Entry(Entry value, const char* units) : Entry(Named<Entry>{{"value", std::move(value)}, {"units", units}}) {
+    if (std::get_if<std::vector<double>>(&dictionary().at("value").v_) == nullptr) {
+      throw Error("", "a pair in braces is numbers with their units, as {{6.0, 0.0, 0.5}, \"m\"}; a dictionary has braces for each entry, as "
+                      "{{\"area\", \"sref\"}} in braces of its own");
+    }
+  }
+  template <class T, detail::if_text<T> = 0>
+  Entry(Entry value, const T& units) : Entry(std::move(value), detail::text(units)) {}
+  Entry(std::initializer_list<std::pair<const std::string, Entry>> v) : Entry(Named<Entry>(v)) {}
+  Entry(Named<Entry> v) : v_(std::make_shared<const Named<Entry>>(std::move(v))) {}
   bool is(const char* text) const {
     const auto* s = std::get_if<std::string>(&v_);
     return s != nullptr && *s == text;
@@ -689,7 +745,10 @@ class Entry {
 
  private:
   friend class NewStudy;
-  std::variant<std::string, double, float, int64_t, bool, std::vector<std::string>, std::vector<double>> v_;
+  const Named<Entry>& dictionary() const { return *std::get<std::shared_ptr<const Named<Entry>>>(v_); }
+  // The dictionary is behind a pointer, since an Entry is not complete here.
+  std::variant<std::string, double, float, int64_t, bool, std::vector<std::string>, std::vector<double>,
+               std::shared_ptr<const Named<Entry>>> v_;
 };
 
 // A declaration: its words and their values, as {{"units", "Pa"}, {"at", "cell"}},
@@ -701,6 +760,16 @@ class Entries : public Named<Entry> {
   Entries() = default;
   Entries(const char* units) { emplace("units", units); }
   Entries(const std::string& units) { emplace("units", units); }
+};
+
+// The same of a frame, where a text alone is its description.
+class FrameEntries : public Named<Entry> {
+ public:
+  using Named<Entry>::Named;
+  FrameEntries() = default;
+  FrameEntries(const char* description) { emplace("description", description); }
+  template <class T, detail::if_text<T> = 0>
+  FrameEntries(const T& description) { emplace("description", description); }
 };
 
 // What a run has under one name: a number, an array, or the category of a label.  A
@@ -832,8 +901,15 @@ class NewStudy {
   void label(const std::string& name, const Entries& entries = {}) { declare("label", name, entries); }
   void mesh_label(const std::string& name, const Entries& entries) { declare("mesh_label", name, entries); }
   void axis(const std::string& name, const Entries& entries) { declare("axis", name, entries); }
-  // One number for the whole study, of which entries say the units, or more.  A
-  // float is stored as float32 unless they give a dtype.
+  // A right-handed coordinate frame (gamut/2), which quantities and meshes name with
+  // "frame".  Its description alone, or its words:
+  // {{"parent", "body"}, {"origin", "same"}, {"axes", {{"x", "drag_direction"}, {"z", "lift_direction"}}}}.
+  // The origin and each axis is the name of a vector, "same" for that of the parent, or
+  // three numbers, which for an origin have units: {{6.0, 0.0, 0.5}, "m"}.
+  void frame(const std::string& name, const FrameEntries& entries = {}) { declare("frame", name, entries); }
+  // One number for the whole study, or a number for each direction of a "vector", of
+  // which entries say the units, or more.  A float is stored as float32 unless they give
+  // a dtype.
   void constant(const std::string& name, const Entry& value, Entries entries) {
     if (!entries.emplace("value", value).second) throw Error("", name + ": its value is given twice");
     if (std::holds_alternative<float>(value.v_)) entries.emplace("dtype", "float32");
@@ -886,6 +962,9 @@ class NewStudy {
     static const int64_t none = 0;                     // NULL would count the rows
     rows(ids.empty() ? &none : ids.data(), static_cast<int64_t>(ids.size()));
   }
+  // A frame, after its parent and before what names it.  The vectors that hold its
+  // origin and its axes can follow, and are needed when the study is closed.
+  void add_frame(const std::string& name, const FrameEntries& entries = {}) { frame(name, entries); }
   // The one mesh of every row.
   void add_mesh(const std::string& name, const Mesh& mesh, const Entries& entries) {
     add_shapes(name, 1, [&](int64_t) -> const Mesh& { return mesh; }, entries, {}, {});
@@ -1035,11 +1114,25 @@ class NewStudy {
     remarks_.push_back(remark);
   }
 
-  static detail::Tree tree(const Entries& entries) {
+  static detail::Tree tree(const Named<Entry>& entries) {
     detail::Tree t;
     call([&](gamut_error* e) { return gamut_tree_new(&t.t, e); });
+    fill(t, "", entries);
+    return t;
+  }
+  // Those of a dictionary have its name and a "/" before their own, so a "/" in a word
+  // would name another dictionary.
+  static void fill(const detail::Tree& t, const std::string& of, const Named<Entry>& entries) {
     for (const auto& [name, entry] : entries) {
-      const char* key = detail::text(name);
+      if (!of.empty() && name.find('/') != std::string::npos)
+        throw Error("", "\"" + name + "\" in " + of.substr(0, of.size() - 1) + " has a \"/\", which a word there cannot have");
+      const std::string path = of + name;
+      const char* key = detail::text(path);
+      if (const auto* d = std::get_if<std::shared_ptr<const Named<Entry>>>(&entry.v_)) {
+        call([&](gamut_error* e) { return gamut_tree_set_dict(t.t, key, e); });
+        fill(t, path + "/", **d);
+        continue;
+      }
       call([&, &v = entry.v_](gamut_error* e) {
         if (const auto* s = std::get_if<std::string>(&v)) return gamut_tree_set_string(t.t, key, detail::text(*s), e);
         if (const auto* d = std::get_if<double>(&v)) return gamut_tree_set_float(t.t, key, *d, e);
@@ -1055,9 +1148,8 @@ class NewStudy {
         return gamut_tree_set_array(t.t, key, GAMUT_FLOAT64, n.data(), size, 1, &size, e);
       });
     }
-    return t;
   }
-  void declare(const char* kind, const std::string& name, const Entries& entries) {
+  void declare(const char* kind, const std::string& name, const Named<Entry>& entries) {
     const Turn turn(turn_);
     const detail::Tree t = tree(entries);
     call([&](gamut_error* e) { return gamut_writer_declare(need(), kind, detail::text(name), t.t, e); });
@@ -1112,6 +1204,7 @@ class NewStudy {
         continue;
       }
       const std::vector<int64_t> offsets = checked(name, *m);
+      came_with(name, *m);
       call([&, &called = name, &g = *m](gamut_error* e) {
         return gamut_writer_mesh(w_, detail::text(called), detail::text(g.units), g.n_points(), g.dimensions,
                                  GAMUT_FLOAT64, g.points.data(), detail::or_null(g.point_ids), g.n_cells(),
@@ -1135,9 +1228,23 @@ class NewStudy {
     remember(remark);
     return got;
   }
+  // The core compares the frame that a mesh or the values on it come with, if any, with
+  // the declared one.
+  void came_with(const std::string& mesh, const Mesh& m) {
+    if (!m.frame.empty()) came_with(mesh, nullptr, nullptr, m.frame, m.coordinates);
+  }
+  void came_with(const std::string& mesh, const char* where, const char* name, const std::string& frame,
+                 const std::vector<std::string>& directions) {
+    const std::vector<const char*> p = detail::pointers(directions);
+    call([&](gamut_error* e) {
+      return gamut_writer_mesh_frame(w_, detail::text(mesh), where, name, detail::or_null(frame),
+                                     p.data(), static_cast<int64_t>(p.size()), e);
+    });
+  }
   void on(const std::string& mesh, const char* where, const Named<Data>& data) {
     for (const auto& [name, d] : data) {
       const char* n = detail::text(name);
+      if (!d.frame.empty() || !d.directions.empty()) came_with(mesh, where, n, d.frame, d.directions);
       if (d.is_text()) {
         need_shape(name, d.shape, d.size());
         const std::vector<const char*> p = detail::pointers(std::get<3>(d.values));
@@ -1233,6 +1340,7 @@ class NewStudy {
           continue;
         }
         const std::vector<int64_t> offsets = checked(name, g);
+        came_with(name, g);
         call([&](gamut_error* e) {
           return gamut_writer_shape(w_, detail::text(g.units), g.n_points(), g.dimensions, GAMUT_FLOAT64,
                                     g.points.data(), detail::or_null(g.point_ids), g.n_cells(), detail::or_null(g.celltypes),

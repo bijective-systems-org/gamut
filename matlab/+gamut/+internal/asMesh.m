@@ -11,9 +11,10 @@ if ~isa(m, 'gamut.Mesh')
 end
 if ~isscalar(m), error('gamut:usage', '%s: one gamut.Mesh is needed, not an array of %d', what, numel(m)); end
 g = struct();
-for part = {'points', 'celltypes', 'cellOffsets', 'cellConnectivity', 'units', 'pointData', 'cellData'}
+for part = {'points', 'celltypes', 'cellOffsets', 'cellConnectivity', 'units', 'pointData', 'cellData', 'frame', 'coordinates'}
     g.(part{1}) = m.(part{1});
 end
 g.pointIds = m.OwnPointIds;
 g.cellIds = m.OwnCellIds;
+g.from = m.From;
 end

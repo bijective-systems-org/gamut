@@ -438,7 +438,7 @@ mktempdir() do folder
                                "named tuple or Dict" => (; mesh_labels=(z="cell",)), "ends in a comma" => (; results="1"),
                                "cl is given twice" => (; results=Dict(:cl => "1", "cl" => "1")), "units is given twice" => (; results=(cl=Dict(:units => "1", "units" => "m"),)),
                                "a is given twice" => (; notes=Dict(:a => 1, "a" => 2)), "give its units" => (; results=(cl=1,)),
-                               "text, a number" => (; results=(cl=(units="1", at=Dict()),)), "its value and its units" => (; constants=(k=3.0,)))
+                               "cl: at is text" => (; results=(cl=(units="1", at=Dict()),)), "its value and its units" => (; constants=(k=3.0,)))
             @test refused(() -> G.create(path; format, results=(y="1",), given...), words) && !isfile(path)
         end
     end

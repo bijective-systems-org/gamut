@@ -282,10 +282,14 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
 
   same_names(base.supports, batch.supports, support_path, "support");
   same_names(base.axes, batch.axes, axis_path, "axis");
+  same_frames(base.frames, batch.frames);   // first, since their parts are quantities that nobody named
   same_names(base.quantities, batch.quantities, quantity_path, "quantity");
   same_names(base.correspondences, batch.correspondences, correspondence_path, "correspondence");
   same_names(base.labels, batch.labels, label_path, "row label");
   same_names(base.mesh_labels, batch.mesh_labels, mesh_label_path, "mesh label");
+  for (const Support& s : base.supports) {
+    same_placement(s, *batch.find_support(s.name));
+  }
   for (const RowLabel& l : base.labels) {
     const RowLabel& in = *batch.find_label(l.name);
     same_label(l, in, true);

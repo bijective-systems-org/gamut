@@ -20,6 +20,7 @@
 #include "bare_dimension.hpp"
 #include "codec.hpp"
 #include "contract.hpp"
+#include "frames.hpp"
 #include "marker.hpp"
 #include "operator_data.hpp"
 #include "h5.hpp"
@@ -108,6 +109,18 @@ const char kRoundBitsAttr[] = "gamut_round_bits";
 // and the directions they have, joined by kNameSeparator.
 const char kPositionVectorAttr[] = "gamut_position_vector";
 const char kCoordinatesAttr[] = "gamut_coordinates";
+// The frame that the points of a support or the direction of a component are
+// in. On a support kCoordinatesAttr names the coordinates beside it.
+const char kFrameAttr[] = "gamut_frame";
+// What a quantity was made with, an attribute for each of the producer's words
+// that follows this.
+const char kReferenceValueAttr[] = "gamut_reference_value_";
+// A frame: the one it is given in, and by a vector's name or kSameAsParent its
+// origin and axes; the axis that r and theta are about.
+const char kFrameParentAttr[] = "gamut_parent";
+const char kOriginAttr[] = "gamut_origin";
+const char* const kAxisAttrs[3] = {"gamut_x_axis", "gamut_y_axis", "gamut_z_axis"};
+const char kCylindricalAxisAttr[] = "gamut_cylindrical_axis";
 // The study's generalisation group, at the root: the name of a group label.
 const char kGeneralisationGroupAttr[] = "generalisation_group";
 const char kFromAttr[] = "gamut_from";
@@ -218,6 +231,7 @@ const char kRowLabelKind[] = "label";
 const char kNodeLabelKind[] = "node_label";
 const char kCellLabelKind[] = "cell_label";
 const char kReasonsKind[] = "reasons";
+const char kFrameKind[] = "frame";
 
 // HDF5's dimension-scale attributes, which carry the layout, not the study:
 // CLASS and NAME mark a scale and REFERENCE_LIST lists the axes attached to
@@ -601,6 +615,34 @@ void write_moving(File& f, const Support& s) {
   if (s.cells) write_cells(f, s);
 }
 
+// The frame of a support's points and the names of their coordinates, which a
+// position-field support has already.
+void write_placement(File& f, const Support& s) {
+  const std::string path = at_root(s.name);
+  if (!s.frame.empty()) f.write_attr(path, kFrameAttr, text(s.frame));
+  if (!s.directions.empty() && !s.position_fields()) f.write_attr(path, kCoordinatesAttr, text(coordinate_names(s)));
+}
+
+// A frame is a number without a meaning, as a constant is stored, that carries
+// what is stated.
+void write_frame(File& f, const Frame& x, Version version) {
+  const std::string path = at_root(x.name);
+  const std::int32_t none = 0;
+  f.create_dataset(path, DType::Int32, 0, {}, {}, {}, {});
+  write_blocks<std::int32_t>(f, path, DType::Int32, {},
+                             [&](std::size_t, std::size_t) { return &none; });
+  attach(f, x.name, {});
+  f.write_attr(path, kKindAttr, text(kFrameKind));
+  const auto part = [&](const char* key, const std::string& value) {
+    if (!value.empty()) f.write_attr(path, key, text(value));
+  };
+  part(kFrameParentAttr, x.parent);
+  part(kOriginAttr, x.origin);
+  for (std::size_t k = 0; k < x.axes.size(); ++k) part(kAxisAttrs[k], x.axes[k]);
+  part(kCylindricalAxisAttr, x.cylindrical_axis);
+  write_shown(f, path, x.shown, version);
+}
+
 void write_support(File& f, const Support& s) {
   if (s.changing()) {
     write_changing(f, s);
@@ -616,7 +658,7 @@ void write_support(File& f, const Support& s) {
                text(s.position_fields() ? kPositionFieldsKind : kSupportKind));
   if (s.position_fields()) {
     f.write_attr(at_root(s.name), kPositionVectorAttr, text(s.position_vector));
-    f.write_attr(at_root(s.name), kCoordinatesAttr, text(directions_of(s.dimensions)));
+    f.write_attr(at_root(s.name), kCoordinatesAttr, text(coordinate_names(s)));
     if (!s.reference) {
       if (s.cells) write_cells(f, s);
       return;
@@ -644,6 +686,7 @@ void write_supports(File& f, const std::vector<Support>& supports, Version versi
   }
   for (const Support& sup : supports) {
     write_support(f, sup);
+    write_placement(f, sup);
     write_shown(f, at_root(sup.name), sup.shown, version);
   }
 }
@@ -762,6 +805,7 @@ void write_layout(File& f, const Study& s, Version version) {
     f.make_scale(at_root(kRowBoundaryDim), extent(s.rows.size() + 1), false);
   }
 
+  for (const Frame& x : s.frames) write_frame(f, x, s.version);
   write_supports(f, s.supports, s.version);
   write_axes(f, s.axes, s.version);
 
@@ -807,10 +851,14 @@ void write_layout(File& f, const Study& s, Version version) {
     if (!r.method.empty()) f.write_attr(path, kMethodAttr, text(r.method));
     if (r.q) f.write_attr(path, kQAttr, AttrValue::real(*r.q));
     if (!r.with_respect_to.empty()) f.write_attr(path, kWithRespectToAttr, text(r.with_respect_to));
-    // The component as held, on a field only, as validation decided.
+    // The component as held, as validation decided.
     const Component& c = q.component;
     if (!c.vector.empty()) f.write_attr(path, kVectorAttr, text(c.vector));
     if (!c.axis.empty()) f.write_attr(path, kComponentAttr, text(c.axis));
+    if (!c.frame.empty()) f.write_attr(path, kFrameAttr, text(c.frame));
+    for (const auto& [word, name] : q.reference_values) {
+      f.write_attr(path, kReferenceValueAttr + word, text(name));
+    }
     if (q.round_bits) f.write_attr(path, kRoundBitsAttr, AttrValue::integer(*q.round_bits));
     // The reasons on the same dimensions and scales; none when every value
     // is present.
@@ -862,6 +910,7 @@ enum class AttrKind { Text, Int, Float };
 struct AttrRule {
   const char* name;
   AttrKind kind;
+  bool marked = false;   // of a marked file alone
 };
 using Attrs = std::map<std::string, AttrValue>;
 
@@ -907,6 +956,17 @@ Shown shown_of(const Attrs& attrs) {
   return {part(kLongNameAttr), part(kDescriptionAttr),
           place == attrs.end() ? std::nullopt : std::optional<std::int64_t>(place->second.as_int())};
 }
+
+// The frame of a support and its coordinates, both or neither.
+void read_placement(Support& s, const Attrs& attrs, const std::string& subject);
+// The text of a quantity's attribute, or empty without it. An empty one is
+// refused before it could look like an absent part (X2).
+std::string declared_text(const Attrs& attrs, const std::string& key, const std::string& subject);
+// The component of a quantity and its reference values.
+void read_directions(Quantity& q, const Attrs& attrs, const std::string& subject);
+// That a dataset is one value without a dimension (X5, X6); `what` names it.
+void check_scalar(const DsetInfo& info, const Attrs& attrs, const std::string& subject,
+                  const std::string& what);
 
 // Labels that stand joined in one attribute, which holds names alone (X3).
 void check_joined_labels(const std::vector<std::string>& labels, const std::string& subject) {
@@ -1100,6 +1160,9 @@ class Reader {
   Metadata read_metadata(const Attrs& root) const;
   Array<std::int64_t> read_rows();
   Support read_support(const std::string& name, const std::vector<RawAttr>& raw);
+  // A frame: an HDF5 scalar int32 whose value is not read, stored as a
+  // constant is.
+  Frame read_frame(const std::string& name, const std::vector<RawAttr>& raw);
   // A position-field support. Its units are those of its fields, read later.
   Support read_position_fields(const std::string& name, const std::vector<RawAttr>& raw);
   // The cells of the fixed or moving support `s`, whose cell IDs the file holds: all
@@ -1372,8 +1435,9 @@ Attrs Reader::checked(const std::string& name, const std::vector<RawAttr>& raw,
     }
     const AttrRule* rule = nullptr;
     for (const AttrRule& r : rules) {
-      if (!is_marked() && r.name == kTableAttr) continue;
-      if (a.name == r.name) rule = &r;
+      if (!is_marked() && r.marked) continue;
+      const bool of_words = std::strcmp(r.name, kReferenceValueAttr) == 0;
+      if (of_words ? starts_with(a.name, r.name) : a.name == r.name) rule = &r;
     }
     need(rule != nullptr, "X2",
          subject + " has the attribute " + quoted(a.name) + ", which gamut/2 does not define",
@@ -1894,12 +1958,74 @@ Array<std::int64_t> Reader::read_rows() {
   return array<std::int64_t>(kRow, info, DType::Int64, subject);
 }
 
+void read_placement(Support& s, const Attrs& attrs, const std::string& subject) {
+  const auto frame = attrs.find(kFrameAttr), directions = attrs.find(kCoordinatesAttr);
+  need((frame == attrs.end()) == (directions == attrs.end()), "X2",
+       subject + " has one of " + kFrameAttr + " and " + kCoordinatesAttr + "; it has both or neither", subject);
+  if (frame == attrs.end()) return;
+  s.frame = frame->second.as_text();
+  s.directions = split_names(directions->second.as_text());
+  // Refused before an empty text looks like an absent one.
+  need(!s.frame.empty() && !s.directions.empty(), "X2",
+       subject + ": " + (s.frame.empty() ? kFrameAttr : kCoordinatesAttr) + " is empty", subject);
+}
+
+Frame Reader::read_frame(const std::string& name, const std::vector<RawAttr>& raw) {
+  const std::string subject = frame_path(name);
+  const Attrs attrs = checked(
+      name, raw,
+      {{kKindAttr, AttrKind::Text}, {kFrameParentAttr, AttrKind::Text}, {kOriginAttr, AttrKind::Text},
+       {kAxisAttrs[0], AttrKind::Text}, {kAxisAttrs[1], AttrKind::Text},
+       {kAxisAttrs[2], AttrKind::Text}, {kCylindricalAxisAttr, AttrKind::Text}},
+      subject);
+  // Its number is never read, so nothing about it can be unwritten.
+  const std::size_t unsure = foreign_ != nullptr ? foreign_->unsure.size() : 0;
+  const DsetInfo info = values(name, H5T_STD_I32LE, 0, subject);
+  if (foreign_ != nullptr) foreign_->unsure.resize(unsure);
+  check_scalar(info, attrs, subject, "a frame");
+  Frame f;
+  f.name = name;
+  const auto part = [&](const char* key) {
+    const auto at = attrs.find(key);
+    if (at == attrs.end()) return std::string();
+    need(!at->second.as_text().empty(), "X2",
+         subject + ": " + key + " is empty; a frame that does not state it has none", subject);
+    return at->second.as_text();
+  };
+  f.parent = part(kFrameParentAttr);
+  f.origin = part(kOriginAttr);
+  for (std::size_t k = 0; k < f.axes.size(); ++k) f.axes[k] = part(kAxisAttrs[k]);
+  f.cylindrical_axis = part(kCylindricalAxisAttr);
+  f.shown = shown_of(attrs);
+  return f;
+}
+
+void check_scalar(const DsetInfo& info, const Attrs& attrs, const std::string& subject,
+                  const std::string& what) {
+  // A null dataspace also has no axes, and holds no value.
+  need(info.type.scalar_dataspace, "X5",
+       subject + " is not an HDF5 scalar dataset; " + what + " is one value", subject);
+  // No dimension: neither a scale nor attached to one, and so no netCDF
+  // variable with dimension IDs. It is not counted among the variables
+  // that carry them.
+  need(!info.is_scale, "X6", subject + " is a dimension scale; " + what + " has no dimension", subject);
+  for (const char* machinery : {"CLASS", "NAME", "REFERENCE_LIST", "DIMENSION_LIST", kDimIdAttr,
+                                kDimIdsAttr}) {
+    need(attrs.count(machinery) == 0, "X6",
+         subject + " carries " + quoted(machinery) + "; " + what + " has no dimension", subject);
+  }
+}
+
 Support Reader::read_support(const std::string& name, const std::vector<RawAttr>& raw) {
   const std::string subject = support_path(name);
-  const Attrs attrs = checked(name, raw, {{kKindAttr, AttrKind::Text}}, subject);
+  const Attrs attrs = checked(name, raw,
+                              {{kKindAttr, AttrKind::Text}, {kFrameAttr, AttrKind::Text, true},
+                               {kCoordinatesAttr, AttrKind::Text, true}},
+                              subject);
   Support s;
   s.name = name;
   s.shown = shown_of(attrs);
+  read_placement(s, attrs, subject);
 
   const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
   check_coordinate(name, info, attrs, subject);
@@ -1926,7 +2052,7 @@ Support Reader::read_position_fields(const std::string& name, const std::vector<
        subject + " takes its positions from fields, which an unmarked gamut/2 file does not", subject);
   const Attrs attrs = checked(name, raw,
                               {{kKindAttr, AttrKind::Text}, {kPositionVectorAttr, AttrKind::Text},
-                               {kCoordinatesAttr, AttrKind::Text}},
+                               {kCoordinatesAttr, AttrKind::Text}, {kFrameAttr, AttrKind::Text}},
                               subject);
   Support s;
   s.name = name;
@@ -1936,14 +2062,21 @@ Support Reader::read_position_fields(const std::string& name, const std::vector<
   need(vector != attrs.end() && directions != attrs.end(), "X2",
        subject + " needs both " + kPositionVectorAttr + " and " + kCoordinatesAttr, subject);
   s.position_vector = vector->second.as_text();
-  s.dimensions = 1;
-  while (s.dimensions < kMaxDimensions && directions_of(s.dimensions) != directions->second.as_text()) {
-    ++s.dimensions;
+  if (attrs.count(kFrameAttr) == 1) {
+    read_placement(s, attrs, subject);
+    s.dimensions = s.directions.size();
+    check_dimensions(s.dimensions, subject);
+  } else {
+    // Without a frame they are the first coordinates, which need no names.
+    s.dimensions = 1;
+    while (s.dimensions < kMaxDimensions && directions_of(s.dimensions) != directions->second.as_text()) {
+      ++s.dimensions;
+    }
+    need(directions_of(s.dimensions) == directions->second.as_text(), "X2",
+         subject + ": " + kCoordinatesAttr + " is " + quoted(directions->second.as_text()) +
+             "; without a frame it is \"x\", \"x/y\" or \"x/y/z\"",
+         subject);
   }
-  need(directions_of(s.dimensions) == directions->second.as_text(), "X2",
-       subject + ": " + kCoordinatesAttr + " is " + quoted(directions->second.as_text()) +
-           "; it is \"x\", \"x/y\" or \"x/y/z\"",
-       subject);
   const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
   check_coordinate(name, info, attrs, subject);
   s.site_ids = array<std::int64_t>(name, info, DType::Int64, subject);
@@ -2035,7 +2168,10 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
                                       std::size_t rows) {
   const std::string subject = support_path(name);
   const Attrs attrs =
-      checked(name, raw, {{kKindAttr, AttrKind::Text}, {kGroupAttr, AttrKind::Text}}, subject);
+      checked(name, raw,
+              {{kKindAttr, AttrKind::Text}, {kGroupAttr, AttrKind::Text},
+               {kFrameAttr, AttrKind::Text, true}, {kCoordinatesAttr, AttrKind::Text, true}},
+              subject);
   // Every part is claimed and decided by its attributes, type, rank,
   // storage, extents and scales, and the lengths by the core, before any
   // vector is read. Each dataset's length is its dimension's (X5); how the
@@ -2064,6 +2200,7 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
   Support s;
   s.name = name;
   s.shown = shown_of(attrs);
+  read_placement(s, attrs, subject);
   const auto group = attrs.find(kGroupAttr);
   if (group != attrs.end()) s.group = group->second.as_text();
   s.kind = SupportKind::Changing;
@@ -2111,10 +2248,14 @@ Support Reader::read_moving_support(const std::string& name, const std::vector<R
                                     std::size_t rows) {
   const std::string subject = support_path(name);
   const Attrs attrs =
-      checked(name, raw, {{kKindAttr, AttrKind::Text}, {kGroupAttr, AttrKind::Text}}, subject);
+      checked(name, raw,
+              {{kKindAttr, AttrKind::Text}, {kGroupAttr, AttrKind::Text},
+               {kFrameAttr, AttrKind::Text, true}, {kCoordinatesAttr, AttrKind::Text, true}},
+              subject);
   Support s;
   s.name = name;
   s.shown = shown_of(attrs);
+  read_placement(s, attrs, subject);
   s.kind = SupportKind::Moving;
   // As stored, an empty one included: its spelling is check_support's (X3),
   // what it names check_links' once the row labels are read (X3, X13).
@@ -2190,7 +2331,7 @@ Axis Reader::read_axis(const std::string& name, const std::string& kind,
   const Attrs attrs =
       checked(name, raw,
               {{kKindAttr, AttrKind::Text}, {kLabelsAttr, AttrKind::Text},
-               {kTableAttr, AttrKind::Text}},
+               {kTableAttr, AttrKind::Text, true}},
               subject);
   a.shown = shown_of(attrs);
   const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);
@@ -2237,7 +2378,8 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                      {kStatisticAttr, AttrKind::Text}, {kMethodAttr, AttrKind::Text},
                      {kQAttr, AttrKind::Float}, {kWithRespectToAttr, AttrKind::Text},
                      {kVectorAttr, AttrKind::Text}, {kComponentAttr, AttrKind::Text},
-                     {kRoundBitsAttr, AttrKind::Int}},
+                     {kRoundBitsAttr, AttrKind::Int}, {kFrameAttr, AttrKind::Text, true},
+                     {kReferenceValueAttr, AttrKind::Text, true}},
                     subject);
     const auto support = attrs.find(kSupportAttr);
     need(support != attrs.end(), "X2",
@@ -2251,7 +2393,9 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                      {kUpperAttr, AttrKind::Float}, {kRunGroupAttr, AttrKind::Text},
                      {kOfAttr, AttrKind::Text}, {kStatisticAttr, AttrKind::Text},
                      {kMethodAttr, AttrKind::Text}, {kQAttr, AttrKind::Float},
-                     {kWithRespectToAttr, AttrKind::Text}, {kRoundBitsAttr, AttrKind::Int}},
+                     {kWithRespectToAttr, AttrKind::Text}, {kRoundBitsAttr, AttrKind::Int},
+                     {kVectorAttr, AttrKind::Text, true}, {kComponentAttr, AttrKind::Text, true},
+                     {kFrameAttr, AttrKind::Text, true}, {kReferenceValueAttr, AttrKind::Text, true}},
                     subject);
     // The kind says whether a row quantity has fixed axes: a scalar has
     // none, an array one or more.
@@ -2331,51 +2475,50 @@ Quantity Reader::read_quantity(const std::string& name, const std::string& kind,
                 role == attrs.end() || q.result ? std::nullopt
                                     : std::optional<std::string>(role->second.as_text()),
                 real(kLowerAttr), real(kUpperAttr));
-  // Refuse explicit empty text before it could look like an absent part.
   // Resolve relations and vector groups once all quantities are available.
-  const auto declaration_text = [&](const char* key) {
-    const auto at = attrs.find(key);
-    if (at == attrs.end()) return std::string();
-    const std::string& given = at->second.as_text();
-    need(!given.empty(), "X2",
-         subject + ": " + key + " is empty; a quantity that does not declare it has none",
-         subject);
-    return given;
-  };
+  const auto declaration_text = [&](const char* key) { return declared_text(attrs, key, subject); };
   q.relation.of = declaration_text(kOfAttr);
   q.relation.statistic = declaration_text(kStatisticAttr);
   q.relation.method = declaration_text(kMethodAttr);
   q.relation.with_respect_to = declaration_text(kWithRespectToAttr);
   q.relation.q = real(kQAttr);
-  q.component.vector = declaration_text(kVectorAttr);
-  q.component.axis = declaration_text(kComponentAttr);
+  read_directions(q, attrs, subject);
   return q;
+}
+
+std::string declared_text(const Attrs& attrs, const std::string& key, const std::string& subject) {
+  const auto at = attrs.find(key);
+  if (at == attrs.end()) return std::string();
+  const std::string& given = at->second.as_text();
+  need(!given.empty(), "X2",
+       subject + ": " + key + " is empty; a quantity that does not declare it has none", subject);
+  return given;
+}
+
+void read_directions(Quantity& q, const Attrs& attrs, const std::string& subject) {
+  q.component = {declared_text(attrs, kVectorAttr, subject), declared_text(attrs, kComponentAttr, subject),
+                 declared_text(attrs, kFrameAttr, subject)};
+  for (auto at = attrs.lower_bound(kReferenceValueAttr);
+       at != attrs.end() && starts_with(at->first, kReferenceValueAttr); ++at) {
+    q.reference_values.emplace(at->first.substr(sizeof kReferenceValueAttr - 1),
+                               declared_text(attrs, at->first, subject));
+  }
 }
 
 Quantity Reader::read_constant(const std::string& name, const std::vector<RawAttr>& raw) {
   const std::string subject = quantity_path(name);
   const Attrs attrs = checked(
       name, raw,
-      {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text}},
+      {{kKindAttr, AttrKind::Text}, {kUnitsAttr, AttrKind::Text}, {kDtypeAttr, AttrKind::Text},
+       {kVectorAttr, AttrKind::Text, true}, {kComponentAttr, AttrKind::Text, true},
+       {kFrameAttr, AttrKind::Text, true}, {kReferenceValueAttr, AttrKind::Text, true}},
       subject);
   Quantity q;
   q.name = name;
   q.association = Association::Constant;
   const DType dtype = declared_dtype(attrs, subject);
   const DsetInfo info = values(name, stored_type(dtype), 0, subject);
-  // A null dataspace also has no axes, and holds no value.
-  need(info.type.scalar_dataspace, "X5",
-       subject + " is not an HDF5 scalar dataset; a constant is one value", subject);
-  // No dimension: neither a scale nor attached to one, and so no netCDF
-  // variable with dimension IDs. It is not counted among the variables
-  // that carry them.
-  need(!info.is_scale, "X6", subject + " is a dimension scale; a constant has no dimension",
-       subject);
-  for (const char* machinery : {"CLASS", "NAME", "REFERENCE_LIST", "DIMENSION_LIST", kDimIdAttr,
-                                kDimIdsAttr}) {
-    need(attrs.count(machinery) == 0, "X6",
-         subject + " carries " + quoted(machinery) + "; a constant has no dimension", subject);
-  }
+  check_scalar(info, attrs, subject, "a constant");
   const auto units = attrs.find(kUnitsAttr);
   need(units != attrs.end(), "X9", subject + " has no units", subject);
   q.units = units->second.as_text();
@@ -2383,6 +2526,7 @@ Quantity Reader::read_constant(const std::string& name, const std::vector<RawAtt
   need(unclaimed_.count(reasons_of(name)) == 0, "X12",
        subject + " is a constant and has a reason plane; a constant misses no value", subject);
   q.values = read_values(name, info, dtype, subject);
+  read_directions(q, attrs, subject);
   return q;
 }
 
@@ -2619,7 +2763,7 @@ RowLabel Reader::read_label(const std::string& name, const std::vector<RawAttr>&
   const std::string subject = label_path(name);
   const Attrs attrs = checked(name, raw,
                               {{kKindAttr, AttrKind::Text}, {kRoleAttr, AttrKind::Text},
-                               {kLabelsAttr, AttrKind::Text}, {kTableAttr, AttrKind::Text},
+                               {kLabelsAttr, AttrKind::Text}, {kTableAttr, AttrKind::Text, true},
                                {kDtypeAttr, AttrKind::Text}},
                               subject);
   RowLabel l;
@@ -2642,7 +2786,7 @@ MeshLabel Reader::read_mesh_label(const std::string& name, const std::string& ki
   const std::string subject = mesh_label_path(name);
   const Attrs attrs = checked(name, raw,
                               {{kKindAttr, AttrKind::Text}, {kSupportAttr, AttrKind::Text},
-                               {kLabelsAttr, AttrKind::Text}, {kTableAttr, AttrKind::Text},
+                               {kLabelsAttr, AttrKind::Text}, {kTableAttr, AttrKind::Text, true},
                                {kDtypeAttr, AttrKind::Text}},
                               subject);
   MeshLabel l;
@@ -2676,7 +2820,7 @@ Attrs Reader::root_attributes(bool& is_model) {
   version_ = version_of(f_);
   // What another program saved is read by the rules of the latest version,
   // whose files it becomes one of.
-  const bool marked = is_marked();
+  const std::string marker = is_marked() ? marker_name(version_) : std::string();
   if (foreign_) {
     version_ = kLatest;
     f_.allow_checksums();
@@ -2718,8 +2862,7 @@ Attrs Reader::root_attributes(bool& is_model) {
            {kQueryIdAttr, AttrKind::Text},
            {kQueryRevisionAttr, AttrKind::Int}});
   }
-  const std::string marker = marked ? marker_name(version_) : std::string();
-  if (marked) allow({{marker.c_str(), AttrKind::Text}});
+  if (!marker.empty()) allow({{marker.c_str(), AttrKind::Text}});
   if (is_marked()) {
     allow({{kVersionIdAttr, AttrKind::Text},
            {kCreatedAttr, AttrKind::Text},
@@ -2737,7 +2880,7 @@ Attrs Reader::root_attributes(bool& is_model) {
     }
   }
   const Attrs root = checked("/", root_raw, rules, "the file");
-  if (marked) {
+  if (!marker.empty()) {
     const std::string& why = root.at(marker).as_text();
     need(!why.empty() && why.size() <= kMaxLongNameBytes, "X10",
          marker + " says why in 1 to " + std::to_string(kMaxLongNameBytes) + " bytes", "the file");
@@ -2961,7 +3104,7 @@ Study Reader::read_layout(const Attrs& root) {
 
   study.rows = read_rows();
 
-  std::vector<Named> supports, axes, quantities, correspondences, labels, mesh_labels;
+  std::vector<Named> supports, axes, quantities, correspondences, labels, mesh_labels, frames;
   for (Named& n : named_objects()) {
     if (n.kind == kSupportKind || n.kind == kChangingKind || n.kind == kMovingKind ||
         n.kind == kPositionFieldsKind) {
@@ -2978,6 +3121,8 @@ Study Reader::read_layout(const Attrs& root) {
       labels.push_back(std::move(n));
     } else if (n.kind == kNodeLabelKind || n.kind == kCellLabelKind) {
       mesh_labels.push_back(std::move(n));
+    } else if (n.kind == kFrameKind && is_marked()) {
+      frames.push_back(std::move(n));
     } else {
       throw Error("X2", quoted(n.name) + " is of the kind " + quoted(n.kind) +
                             ", which gamut/2 does not define in a study", n.name);
@@ -2996,6 +3141,7 @@ Study Reader::read_layout(const Attrs& root) {
            " mesh labels; gamut/2 reads at most " + std::to_string(kMaxMeshLabels),
        "");
 
+  for (const Named& f : frames) study.frames.push_back(read_frame(f.name, f.raw));
   study.supports = read_supports(supports, study.rows.size());
   for (const Named& a : axes) study.axes.push_back(read_axis(a.name, a.kind, a.raw));
   for (const Named& q : quantities) {
@@ -3048,6 +3194,7 @@ Study Reader::read_layout(const Attrs& root) {
   arrange(study.correspondences);
   arrange(study.labels);
   arrange(study.mesh_labels);
+  arrange(study.frames);
   return study;
 }
 

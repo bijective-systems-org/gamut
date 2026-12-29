@@ -1,10 +1,13 @@
 #include "align.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <numeric>
 
+#include "frames.hpp"
 #include "names.hpp"
 #include "types.hpp"
 
@@ -398,6 +401,66 @@ void same_axis(const Axis& base, const Axis& batch) {
        path);
 }
 
+namespace {
+
+// What to do about frames and reference values that differ. Nobody but the
+// one who wrote a file can say that what the other says holds for it too.
+const char kSameAgain[] = ". Both files make the same declarations of frames and reference values; "
+                          "where the base's hold for the batch too, write it again with them";
+
+std::string direction_of(const Quantity& q) {
+  const Component& c = q.component;
+  if (c.empty()) return "no direction";
+  return (c.vector.empty() ? "" : quoted(c.vector) + " ") + ("along " + c.axis) +
+         (c.frame.empty() ? " of its support" : " of the frame " + quoted(c.frame));
+}
+
+// One part of a frame, or of the frame of a support, in the two files.
+void same_part(const std::string& path, const std::string& what, const std::string& base,
+               const std::string& batch) {
+  if (base == batch) return;
+  const auto said = [](const std::string& value) {
+    return value.empty() ? std::string("not stated")
+           : value == kSameAsParent ? std::string("that of the parent") : quoted(value);
+  };
+  throw Error("R3", path + ": " + what + " is " + said(base) + " in the base and " + said(batch) + " in the batch" +
+                        kSameAgain, path);
+}
+
+}  // namespace
+
+void same_frame(const Frame& base, const Frame& batch) {
+  const std::string path = frame_path(base.name);
+  // Only its words say where a frame without a parent is.
+  same_part(path, "its long name", base.shown.name, batch.shown.name);
+  same_part(path, "its description", base.shown.description, batch.shown.description);
+  same_part(path, "its parent", base.parent, batch.parent);
+  same_part(path, "its origin", base.origin, batch.origin);
+  for (std::size_t k = 0; k < base.axes.size(); ++k) {
+    same_part(path, std::string("its ") + kComponentAxes[k] + " axis", base.axes[k], batch.axes[k]);
+  }
+  same_part(path, "its cylindrical axis", base.cylindrical_axis, batch.cylindrical_axis);
+}
+
+void same_frames(const std::vector<Frame>& base, const std::vector<Frame>& batch) {
+  for (const Frame& f : base) {
+    const Frame* theirs = named(batch, f.name);
+    need(theirs != nullptr, "R3", frame_path(f.name) + " is a frame of the base and not of the batch" + kSameAgain,
+         frame_path(f.name));
+    same_frame(f, *theirs);
+  }
+  for (const Frame& f : batch) {
+    need(named(base, f.name) != nullptr, "R3",
+         frame_path(f.name) + " is a frame of the batch and not of the base" + kSameAgain, frame_path(f.name));
+  }
+}
+
+void same_placement(const Support& base, const Support& batch) {
+  const std::string path = support_path(base.name);
+  same_part(path, "its frame", base.frame, batch.frame);
+  same_part(path, "the names of its coordinates", join_names(base.directions), join_names(batch.directions));
+}
+
 void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds) {
   const std::string path = quantity_path(base.name);
   need(batch.units == base.units, "R3",
@@ -442,19 +505,29 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds) {
        path + " declares another relation in the batch than in the base, or one in only one of "
               "them",
        path);
-  // Likewise its component: the same vector and axis, or none in both.
+  // Likewise its component: the same vector, axis and frame, or none in both.
   need(batch.component == base.component, "R3",
        path + " declares another vector component in the batch than in the base, or one in "
-              "only one of them",
+              "only one of them" +
+           (base.component.frame.empty() && batch.component.frame.empty()
+                ? std::string()
+                : ": " + direction_of(base) + " in the base and " + direction_of(batch) + " in the batch" + kSameAgain),
+       path);
+  need(batch.reference_values == base.reference_values, "R3",
+       path + " has the reference values " + made_with(base) + " in the base and " + made_with(batch) +
+           " in the batch" + kSameAgain,
        path);
   need(batch.round_bits == base.round_bits, "R3",
        path + " must declare the same round_bits in both studies or omit it in both",
        path);
   // A constant keeps its one value: the batch repeats it exactly.
-  need(base.association != Association::Constant || same_bits(base.values, batch.values), "R3",
-       path + " is a constant with another value in the batch than in the base; a constant "
-              "keeps one value, bit for bit",
-       path);
+  if (base.association == Association::Constant && !same_bits(base.values, batch.values)) {
+    const auto value = [](const Quantity& q) { return q.values.visit([](const auto& v) { return shown(v[0]); }); };
+    throw Error("R3",
+                path + " is a constant with another value, " + value(base) + " in the base and " + value(batch) +
+                    " in the batch; a constant keeps one value, bit for bit",
+                path);
+  }
 }
 
 namespace {
@@ -640,16 +713,71 @@ std::string shown_text(const std::string& text) {
   return quoted(out);
 }
 
-void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told) {
-  std::string silent;
+namespace {
+
+// Units of at least two factors that are no divisors, as "N m" and "kg m2 s-2": those a moment can have.
+bool of_two_factors(const std::string& units) {
   std::size_t n = 0;
+  bool divided = false;
+  for (std::size_t at = 0; at < units.size();) {
+    if (units[at] == '/') divided = true;
+    if (std::isalpha(static_cast<unsigned char>(units[at])) == 0) {
+      ++at;
+      continue;
+    }
+    std::size_t end = at;
+    while (end < units.size() && std::strchr(" */.()", units[end]) == nullptr) ++end;
+    const std::string factor = units.substr(at, end - at);
+    at = end;
+    // m2**-1 is split at its first sign.
+    while (at < units.size() && units[at] == '*') ++at;
+    const bool below = at < units.size() && units[at] == '-' && end + 2 == at;
+    if (factor == "per") divided = true;
+    else {
+      if (!divided && !below && factor.find('-') == std::string::npos) ++n;
+      divided = false;
+    }
+  }
+  return n >= 2;
+}
+
+}  // namespace
+
+void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told) {
+  std::string silent, unmade;
+  std::size_t n = 0, made = 0;
+  std::set<std::string> nowhere;   // frames that no word places
+  std::set<std::string> parts;     // origins and axes, of which their frame says all
+  for (const Frame& f : base.frames) {
+    parts.insert(f.origin);
+    parts.insert(f.axes.begin(), f.axes.end());
+  }
+  parts.erase("");
   for (const Quantity& q : base.quantities) {
     const Quantity* theirs = batch.find_quantity(q.name);
     if (!q.role.empty() || q.association == Association::Constant || !q.relation.empty() || !q.shown.description.empty() ||
         theirs == nullptr || !theirs->shown.description.empty() || (only != nullptr && only->count(q.name) == 0)) {
       continue;
     }
+    const std::string frame = effective_frame(base, q);
+    if (!frame.empty()) {
+      const Frame& root = root_of(base, frame);
+      if (root.shown.description.empty()) nowhere.insert(root.name);
+      const bool part = parts.count(q.name) != 0 || parts.count(q.component.vector) != 0;
+      const bool asks = q.units == "1" || of_two_factors(q.units);   // a coefficient, or what can be a moment
+      if (!part && asks && q.reference_values.empty() && ++made <= 6) unmade += (unmade.empty() ? "" : ", ") + quoted(q.name);
+      continue;
+    }
     if (++n <= 6) silent += (silent.empty() ? "" : ", ") + quoted(q.name);
+  }
+  if (!nowhere.empty()) {
+    std::string names;
+    for (const std::string& name : nowhere) names += (names.empty() ? "" : ", ") + quoted(name);
+    told.push_back("neither file says in words where the axes of " + names + " point, so they are taken to be the same in both");
+  }
+  if (made > 0) {
+    told.push_back("neither file gives reference values for " + unmade + (made > 6 ? " and " + std::to_string(made - 6) + " more" : "") +
+                   ", such as an area or the point that a moment is about, so they are taken to be the same in both");
   }
   if (n == 0) return;
   told.push_back("neither file describes " + silent + (n > 6 ? " and " + std::to_string(n - 6) + " more" : "") +

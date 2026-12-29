@@ -202,7 +202,7 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         "row_count": layout.row_count(),
         "file_bytes": os.path.getsize(path),
         "metadata": {k: v for k, v in metadata.items() if v is not None},
-        "supports": [], "axes": [], "quantities": [], "row_labels": [], "mesh_labels": [],
+        "supports": [], "axes": [], "frames": [], "quantities": [], "row_labels": [], "mesh_labels": [],
         "correspondences": [], "notes": layout.notes(),
     }
     derived = layout.text("derived_from_version_ids")
@@ -228,11 +228,15 @@ def _exchange_summary(path: str, opened: Any) -> dict:
             entry["position_vector"], entry["reference"] = held.positions, held.has_reference
         elif kind != "fixed":
             entry.update(instances=instances, group=layout.support_group(name))
+        if placed := layout.support_frame(name):
+            entry["frame"], entry["coordinates"] = placed
         doc["supports"].append(entry)
     for i, name in enumerate(layout.names(exchange.AXES)):
         kind, units, length = layout._axis_info(i)
         doc["axes"].append({"name": name, "kind": kind, "units": units or None, "length": length})
     facts = OpenStudy(layout)
+    for name in facts.names("frames"):
+        doc["frames"].append({"name": name, **layout.frame(name)})
     for name in layout.names(exchange.QUANTITIES):
         units, support, dims = layout.describe(name)
         entry = {"name": name, "units": units, "dtype": str(layout.dtype(name)), "support": support,
@@ -247,10 +251,11 @@ def _exchange_summary(path: str, opened: Any) -> dict:
             entry["role"] = "result"
         for key, value in (("run_group", layout.run_group(name)),
                            ("relation", layout.relation(name)),
-                           ("component", layout.component(name)),
+                           ("component", layout.frame_component(name)),
+                           ("reference_values", layout.reference_values(name) or None),
                            ("round_bits", layout.round_bits(name))):
             if value is not None:
-                entry[key] = dict(zip(("vector", "axis"), value)) if key == "component" else value
+                entry[key] = {k: v for k, v in zip(("vector", "frame", "axis"), value) if v} if key == "component" else value
         doc["quantities"].append(entry)
     for i, name in enumerate(layout.names(exchange.ROW_LABELS)):
         role, categories, *_ = layout._row_label_info(i)
@@ -263,7 +268,7 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         start, end, pairs = layout._correspondence_info(i)
         doc["correspondences"].append({"name": name, "from_support": start, "to_support": end,
                                        "pairs": pairs})
-    for entries in ("supports", "axes", "quantities", "row_labels", "mesh_labels", "correspondences"):
+    for entries in ("supports", "axes", "frames", "quantities", "row_labels", "mesh_labels", "correspondences"):
         for entry in doc[entries]:
             shown = OpenStudy(layout).describe(entry["name"])
             entry.update({key: shown[key] for key in ("long_name", "description") if key in shown})
@@ -274,11 +279,16 @@ def _described(study: Any, details: dict[str, str] = {}) -> list[str]:
     """What a study holds, as printing it shows, each line with what `details` adds about
     its name; of a label, in place of its categories."""
     lines = str(study).split("\n")
-    names = [(kind, n) for kind in ("inputs", "results", "other", "labels", "constants", "axes", "meshes", "mesh_labels",
-                                    "correspondences") for n in study.names(kind)]
-    for k, (kind, name) in enumerate(names, start=2):
-        if name in details:
-            lines[k] = (lines[k].split(": ", 1)[0] if "label" in kind else lines[k]) + details[name]
+    column, after = re.match(r"  rows +", lines[1]).end(), 2
+    for kind in ("inputs", "results", "other", "labels", "constants", "axes", "meshes", "mesh_labels", "correspondences"):
+        for name in study.names(kind):
+            # The components of a vector in a frame are one line, under its name.
+            k = next((k for k in range(after, len(lines)) if lines[k][column:].startswith(name + " ")), None)
+            if k is None:
+                continue
+            after = k + 1
+            if name in details:
+                lines[k] = (lines[k].split(": ", 1)[0] if "label" in kind else lines[k]) + details[name]
     return lines
 
 
@@ -324,6 +334,11 @@ def _exchange_human(doc: dict, opened: Any) -> str:
             for key in ("long_name", "description"):
                 if key in entry:
                     more.append((key.replace("_", " "), f"{safe(entry['name'])}: {safe(entry[key])}"))
+    for frame in doc["frames"]:          # their lines have the description, or its start, or the long name
+        if "description" in frame and "long_name" in frame:
+            more.append(("long name", f"{safe(frame['name'])}: {safe(frame['long_name'])}"))
+        if len(frame.get("description", "")) > 100:
+            more.append(("description", f"{safe(frame['name'])}: {safe(frame['description'])}"))
     if not doc["validated"]:
         more.append(("checked", "what the file declares; gamut validate checks every value"))
     return _lines(lines, more)
@@ -549,10 +564,11 @@ def cmd_info(args: argparse.Namespace) -> int:
     "file_id", "revision", "parent_revision", "version_id", "row_count",
     "file_bytes", "metadata": {marking?, title?, license?, references?, source?,
     generalisation_group?}, "supports": [{name, kind, units, dimensions, sites,
-    cells, instances?, group?}], "axes": [{name, kind, units, length}],
+    cells, instances?, group?, frame?, coordinates?}], "axes": [{name, kind, units, length}],
+    "frames": [{name, parent?, origin?, axes?: {x?, y?, z?}, cylindrical_axis?}],
     "quantities": [{name, units, dtype, support, dimensions: [{role, name,
-    extent}], value?, role?, lower?, upper?, run_group?, relation?, component?,
-    round_bits?}], "row_labels": [{name, role, categories}], "mesh_labels":
+    extent}], value?, role?, lower?, upper?, run_group?, relation?,
+    component?: {vector?, frame?, axis}, reference_values?: {word: name}, round_bits?}], "row_labels": [{name, role, categories}], "mesh_labels":
     [{name, support, dimension, categories}], "correspondences": [{name,
     from_support, to_support, pairs}], "notes": {key: value}, "operations"?: [{name, type, inputs,
     results, repr?}], "attribution"?: {model, query, operations}}. An object

@@ -65,3 +65,7 @@ path = "../../examples/rust/missing.rs"
 [[example]]
 name = "forces"
 path = "../../examples/rust/forces.rs"
+
+[[example]]
+name = "frames"
+path = "../../examples/rust/frames.rs"

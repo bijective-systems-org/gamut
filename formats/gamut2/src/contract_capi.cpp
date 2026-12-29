@@ -420,6 +420,7 @@ int gamut_exchange_publish_prediction_with(const gamut_exchange_request* r, cons
     const ex::Request& request = request_of(r);
     const std::size_t nr = count_in(n_rows, limit(request.inputs(), ex::kMaxRows), "row IDs");
     ex::Study result = request.answered({rows, nr}, answers_in(answers, n_answers, request.inputs()));
+    const std::string other = request.other_meaning(result);
     ex::Metadata& m = result.metadata;
     m.title = r->words.title;
     m.license = r->words.license;
@@ -430,6 +431,7 @@ int gamut_exchange_publish_prediction_with(const gamut_exchange_request* r, cons
     const ex::WriteOptions how = write_options(options);
     ex::publish_study(result, target, message_of(err), message_size(err), how);
     tell_left_out(target, result, how.version);
+    if (!other.empty()) gamut_core::internal::tell(target, other);
     return 0;
   } catch (...) {
     return fail(err);

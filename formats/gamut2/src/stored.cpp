@@ -4,11 +4,13 @@
 #include <cstring>
 #include <limits>
 #include <numeric>
+#include <set>
 #include <type_traits>
 #include <tuple>
 #include <utility>
 
 #include "capi_common.hpp"
+#include "frames.hpp"
 #include "storage.hpp"
 #include "types.hpp"
 
@@ -270,7 +272,8 @@ StoredStudy::StoredStudy(Study raw, std::map<std::string, Array<std::int64_t>> p
     : raw_(std::move(raw)), positions_(std::move(positions)), supports_(raw_.supports.size()),
       axes_(raw_.axes.size()), pairs_(raw_.correspondences.size()), labels_(raw_.labels.size()),
       mesh_labels_(raw_.mesh_labels.size()), quantities_(raw_.quantities.size()),
-      dimensions_(raw_.quantities.size()) {
+      dimensions_(raw_.quantities.size()), frames_(raw_.frames.size()) {
+  for (const Quantity& q : raw_.quantities) radii_.push_back(is_radius(raw_, q));
   for (std::size_t i = 0; i < supports_.size(); ++i) {
     if (!raw_.supports[i].changing()) continue;
     supports_[i].instances.assign(raw_.supports[i].instance_ids.size(), false);
@@ -445,6 +448,7 @@ void StoredStudy::check_read(std::size_t quantity, const T* values, const std::u
   const std::string path = quantity_path(q.name);
   check_value_block(values, codes, first, n, path);
   if (q.relation.statistic == kStdStatistic) check_deviations(values, n, path);
+  if (radii_[quantity]) check_radii(values, n, path);
 }
 
 template <class T>
@@ -642,6 +646,33 @@ void StoredStudy::fail_named(const std::string& path) {
   for (const auto& [name, own, step] : objects) {
     if (own == path || holds_part_of(path, name)) step->fail(std::current_exception());
   }
+  for (const Frame& f : raw_.frames) {
+    if (frame_path(f.name) == path) fail_frame(f.name);
+  }
+}
+
+void StoredStudy::fail_frame(const std::string& name) {
+  std::multimap<std::string, std::string> given_in;
+  for (const Frame& f : raw_.frames) given_in.emplace(f.parent, f.name);
+  std::set<std::string> failed;
+  for (std::vector<std::string> next = {name}; !next.empty();) {
+    const std::string one = next.back();
+    next.pop_back();
+    failed.insert(one);   // no chain of parents returns to a frame
+    const auto children = given_in.equal_range(one);
+    for (auto at = children.first; at != children.second; ++at) next.push_back(at->second);
+  }
+  for (std::size_t i = 0; i < frames_.size(); ++i) {
+    if (failed.count(raw_.frames[i].name) != 0) frames_[i].fail(std::current_exception());
+  }
+  for (std::size_t i = 0; i < supports_.size(); ++i) {
+    if (failed.count(raw_.supports[i].frame) != 0) supports_[i].own.fail(std::current_exception());
+  }
+  for (std::size_t i = 0; i < quantities_.size(); ++i) {
+    if (failed.count(raw_.quantities[i].component.frame) != 0) {
+      quantities_[i].fail(std::current_exception());
+    }
+  }
 }
 
 template <class T>
@@ -680,8 +711,8 @@ Study StoredStudy::study() {
     out.site_ids = guarded<std::int64_t>(in.site_ids, catalog, {}, &steps.own);
     out.points = guarded<double>(
         in.points, catalog,
-        [path = support_path(in.name)](std::size_t first, const double* v, std::size_t n) {
-          check_numbers(v, first, n, "coordinate", path);
+        [this, i](std::size_t first, const double* v, std::size_t n) {
+          check_points(raw_.supports[i], v, first, n);
         },
         &steps.own);
     if (!in.cells) continue;

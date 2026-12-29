@@ -288,12 +288,31 @@ impl Read for String {
 }
 
 /// Values and their shape, in C order. A number, a text and a `Vec` turn into
-/// one, as does an [`Array`]; a `bool` is the category "true" or "false".
-#[derive(Debug, Clone, PartialEq)]
+/// one, as does an [`Array`]; a `bool` is the category "true" or "false". Two are equal
+/// where their shape and values are, whatever their frames and directions.
+#[derive(Debug, Clone)]
 pub struct Data {
     /// Empty for one value.
     pub shape: Vec<usize>,
     pub values: Values,
+    /// Of a vector or a component on a mesh from a study: its frame, and the direction of
+    /// each column. A study that declares others refuses the values. Empty where they are not
+    /// known.
+    pub frame: String,
+    pub directions: Vec<String>,
+}
+
+impl PartialEq for Data {
+    fn eq(&self, other: &Data) -> bool {
+        self.shape == other.shape && self.values == other.values
+    }
+}
+
+impl Default for Data {
+    /// No values.
+    fn default() -> Data {
+        Data { shape: vec![0], values: Values::Float64(Vec::new()), frame: String::new(), directions: Vec::new() }
+    }
 }
 
 impl Data {
@@ -315,17 +334,17 @@ macro_rules! data_from {
     ($t:ty, $kind:ident) => {
         impl From<$t> for Data {
             fn from(v: $t) -> Data {
-                Data { shape: Vec::new(), values: Values::$kind(vec![v]) }
+                Data { shape: Vec::new(), values: Values::$kind(vec![v]), ..Data::default() }
             }
         }
         impl From<Vec<$t>> for Data {
             fn from(v: Vec<$t>) -> Data {
-                Data { shape: vec![v.len()], values: Values::$kind(v) }
+                Data { shape: vec![v.len()], values: Values::$kind(v), ..Data::default() }
             }
         }
         impl From<Array<$t>> for Data {
             fn from(a: Array<$t>) -> Data {
-                Data { shape: a.shape, values: Values::$kind(a.values) }
+                Data { shape: a.shape, values: Values::$kind(a.values), ..Data::default() }
             }
         }
     };
@@ -380,6 +399,11 @@ pub struct Mesh {
     /// Of a mesh from a study: the units of its points. A study that declares others
     /// refuses the mesh. Empty where they are not known.
     pub units: String,
+    /// Of a mesh from a study: the frame that its points are in, and which of its
+    /// coordinates they have, as "x" and "z". A study that declares others refuses the mesh.
+    /// Empty where they are not known.
+    pub frame: String,
+    pub coordinates: Vec<String>,
     /// Of a mesh from a study: the stored shape it is.
     pub shape_id: Option<i64>,
     /// Why there is no mesh, and then nothing else; empty where there is one.
@@ -401,6 +425,8 @@ impl Default for Mesh {
             cell_ids: Vec::new(),
             name: String::new(),
             units: String::new(),
+            frame: String::new(),
+            coordinates: Vec::new(),
             shape_id: None,
             missing: String::new(),
         }
@@ -489,6 +515,22 @@ pub struct Info {
     pub component: Option<String>,
     /// Of a vector.
     pub components: Vec<String>,
+    /// Of a vector, the directions of its columns.
+    pub directions: Vec<String>,
+    /// Whose directions they are, or that the points of a mesh are in.
+    pub frame: Option<String>,
+    /// Of a mesh in a frame: those that its points have.
+    pub coordinates: Vec<String>,
+    /// What it was made with: a word, such as "area", and the name of a constant, quantity
+    /// or vector.
+    pub reference_values: BTreeMap<String, String>,
+    /// Of a frame, as the next three: the one that its origin and axes are given in.
+    pub parent: Option<String>,
+    /// The name of a vector, or "same" for that of the parent.
+    pub origin: Option<String>,
+    /// The same of each axis that is stated, by "x", "y" and "z".
+    pub frame_axes: BTreeMap<String, String>,
+    pub cylindrical_axis: Option<String>,
     pub run_group: Option<String>,
     pub long_name: Option<String>,
     pub description: Option<String>,
@@ -569,12 +611,24 @@ impl Tree {
     fn new(entries: &[(&str, Entry)]) -> Result<Tree> {
         let mut t = Tree(ptr::null_mut());
         call(|e| unsafe { sys::gamut_tree_new(&mut t.0, e) })?;
+        t.fill("", entries)?;
+        Ok(t)
+    }
+    // Those of a dictionary have its name and a "/" before their own, so a "/" in a word
+    // would name another dictionary.
+    fn fill<S: AsRef<str>>(&self, of: &str, entries: &[(S, Entry)]) -> Result<()> {
+        let t = self;
         for (k, (key, entry)) in entries.iter().enumerate() {
+            let key = key.as_ref();
             // The core would keep the last of the two.
-            if entries[..k].iter().any(|(before, _)| before == key) {
+            if entries[..k].iter().any(|(before, _)| before.as_ref() == key) {
                 return refuse(format!("{key} is given twice"));
             }
-            let k = c(key)?;
+            if !of.is_empty() && key.contains('/') {
+                return refuse(format!("{key:?} in {} has a \"/\", which a word there cannot have", of.trim_end_matches('/')));
+            }
+            let path = format!("{of}{key}");
+            let k = c(&path)?;
             let k = k.as_ptr();
             match entry {
                 Entry::Text(s) => {
@@ -596,9 +650,13 @@ impl Tree {
                         sys::gamut_tree_set_array(t.0, k, sys::GAMUT_FLOAT64, v.as_ptr().cast(), n, 1, &n, e)
                     })?;
                 }
+                Entry::Dict(v) => {
+                    call(|e| unsafe { sys::gamut_tree_set_dict(t.0, k, e) })?;
+                    t.fill(&format!("{path}/"), v)?;
+                }
             }
         }
-        Ok(t)
+        Ok(())
     }
     fn view(&self) -> &NumbersView {
         unsafe { NumbersView::from_ptr(self.0) }
@@ -620,6 +678,13 @@ impl Tree {
             sys::GAMUT_TREE_STRINGS => self.view().get_strings(key),
             _ => Ok(Vec::new()),
         }
+    }
+    fn named(&self, key: &str) -> Result<BTreeMap<String, String>> {
+        if self.kind(key)? != sys::GAMUT_TREE_DICT {
+            return Ok(BTreeMap::new());
+        }
+        let keys = self.view().keys(key)?;
+        keys.into_iter().map(|k| self.view().get_string(&format!("{key}/{k}")).map(|name| (k, name))).collect()
     }
     fn whole(&self, key: &str) -> Result<Option<i64>> {
         match self.kind(key)? {
@@ -720,8 +785,8 @@ impl<'a> OpenStudy<'a> {
     /// The names of one kind: "inputs", "results", "other" (quantities whose
     /// producer said neither), "labels" (with those that are inputs, of the role
     /// "design" or "condition"), "constants", "meshes", "mesh_labels",
-    /// "axes", "vectors" (fields that are the components of one) or
-    /// "correspondences". The inputs of a gamut/1 model come in the order in which it
+    /// "axes", "vectors" (quantities that are the components of one),
+    /// "correspondences" or "frames". The inputs of a gamut/1 model come in the order in which it
     /// reads them, and of a file with several models in that of the first.
     pub fn names(&self, kind: &str) -> Result<Vec<String>> {
         let kind = c(kind)?;
@@ -777,6 +842,14 @@ impl<'a> OpenStudy<'a> {
             vector: t.word("vector")?,
             component: t.word("component")?,
             components: t.words("components")?,
+            directions: t.words("directions")?,
+            frame: t.word("frame")?,
+            coordinates: t.words("coordinates")?,
+            reference_values: t.named("reference_values")?,
+            parent: t.word("parent")?,
+            origin: t.word("origin")?,
+            frame_axes: t.named("axes")?,
+            cylindrical_axis: t.word("cylindrical_axis")?,
             run_group: t.word("run_group")?,
             long_name: t.word("long_name")?,
             description: t.word("description")?,
@@ -860,7 +933,7 @@ impl<'a> OpenStudy<'a> {
             sys::GAMUT_INT64 => Values::Int64(a.read(dtype, &whole)?),
             _ => Values::Float64(a.read(dtype, &whole)?),
         };
-        Ok(Data { shape: a.dropped(whole)?, values })
+        Ok(Data { shape: a.dropped(whole)?, values, ..Data::default() })
     }
 
     /// Why values are missing, one reason for each: [`Reason::Present`] where it is
@@ -924,7 +997,10 @@ impl<'a> OpenStudy<'a> {
                                 m.cell_connectivity.as_mut_ptr(), m.cell_ids.as_mut_ptr(), e)
         })?;
         m.name = if name.is_empty() { self.names("meshes")?.remove(0) } else { name.to_owned() };
-        m.units = self.describe(&m.name)?.units.unwrap_or_default();
+        let told = self.describe(&m.name)?;
+        m.units = told.units.unwrap_or_default();
+        m.frame = told.frame.unwrap_or_default();
+        m.coordinates = told.coordinates;
         let Some(position) = row.filter(|_| !at.without_data) else { return Ok(m) };
         let called = c(&m.name)?;
         for (place, data) in [(NODE, &mut m.point_data), (CELL, &mut m.cell_data)] {
@@ -932,7 +1008,12 @@ impl<'a> OpenStudy<'a> {
                 y::gamut_study_mesh_data(s, called.as_ptr(), place.as_ptr(), out, e)
             })?;
             for field in on {
-                let values = self.data(&field, At::default().with_rows(vec![position], true))?;
+                let mut values = self.data(&field, At::default().with_rows(vec![position], true))?;
+                let told = self.describe(&field)?;
+                values.directions = if told.directions.is_empty() { told.component.into_iter().collect() } else { told.directions };
+                if !values.directions.is_empty() {
+                    values.frame = told.frame.unwrap_or_default();
+                }
                 data.insert(field, values);
             }
         }
@@ -1048,6 +1129,8 @@ pub enum Entry {
     Bool(bool),
     Texts(Vec<String>),
     Floats(Vec<f64>),
+    /// Each word once, as `[("area", "sref"), ("dynamic_pressure", "q")].into()`.
+    Dict(Vec<(String, Entry)>),
 }
 
 impl From<&str> for Entry {
@@ -1095,6 +1178,25 @@ impl From<Vec<f64>> for Entry {
         Entry::Floats(v)
     }
 }
+/// A direction or a position, as `[0.0, 0.0, 1.0].into()`.
+impl<const N: usize> From<[f64; N]> for Entry {
+    fn from(v: [f64; N]) -> Entry {
+        Entry::Floats(v.to_vec())
+    }
+}
+/// A dictionary. Where its values are of several types, turn the first into an [`Entry`], as
+/// `[("x", Entry::from("same")), ("z", [0.0, 0.0, 1.0].into())].into()`.
+impl<T: Into<Entry>, const N: usize> From<[(&str, T); N]> for Entry {
+    fn from(v: [(&str, T); N]) -> Entry {
+        Entry::Dict(v.into_iter().map(|(word, value)| (word.to_owned(), value.into())).collect())
+    }
+}
+/// Three numbers with their units, as `([6.0, 0.0, 0.5], "m").into()` for the origin of a frame.
+impl<const N: usize> From<([f64; N], &str)> for Entry {
+    fn from((value, units): ([f64; N], &str)) -> Entry {
+        [("value", value.into()), ("units", Entry::from(units))].into()
+    }
+}
 
 /// The words of a declaration and their values, as
 /// `&[("units", "Pa".into()), ("at", "cell".into())]`, or its units alone where nothing
@@ -1121,6 +1223,31 @@ impl<'a, const N: usize> From<&'a [(&'a str, Entry); N]> for Entries<'a> {
 impl<'a> From<&'a Vec<(&'a str, Entry)>> for Entries<'a> {
     fn from(all: &'a Vec<(&'a str, Entry)>) -> Entries<'a> {
         Entries(Cow::Borrowed(all))
+    }
+}
+
+/// The same of a frame, where a text alone is its description.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameEntries<'a>(Entries<'a>);
+
+impl<'a> From<&str> for FrameEntries<'a> {
+    fn from(description: &str) -> FrameEntries<'a> {
+        FrameEntries(Entries(Cow::Owned(vec![("description", description.into())])))
+    }
+}
+impl<'a> From<&'a [(&'a str, Entry)]> for FrameEntries<'a> {
+    fn from(all: &'a [(&'a str, Entry)]) -> FrameEntries<'a> {
+        FrameEntries(all.into())
+    }
+}
+impl<'a, const N: usize> From<&'a [(&'a str, Entry); N]> for FrameEntries<'a> {
+    fn from(all: &'a [(&'a str, Entry); N]) -> FrameEntries<'a> {
+        FrameEntries(all.into())
+    }
+}
+impl<'a> From<&'a Vec<(&'a str, Entry)>> for FrameEntries<'a> {
+    fn from(all: &'a Vec<(&'a str, Entry)>) -> FrameEntries<'a> {
+        FrameEntries(all.into())
     }
 }
 
@@ -1263,6 +1390,14 @@ fn reason_of_all(w: *mut y::gamut_writer, name: &str, word: &str) -> Result<()> 
     call(|e| unsafe { y::gamut_writer_reason(w, name.as_ptr(), word.as_ptr(), e) })
 }
 
+// The core compares the frame that a mesh, or the values `on` it, come with, if any, with
+// the declared one.
+fn came_with(w: *mut y::gamut_writer, mesh: &CStr, on: Option<(&CStr, &CStr)>, frame: &str, directions: &[String]) -> Result<()> {
+    let (place, name) = on.map_or((ptr::null(), ptr::null()), |(place, name)| (place.as_ptr(), name.as_ptr()));
+    let (frame, directions) = (if frame.is_empty() { None } else { Some(c(frame)?) }, c_all(directions)?);
+    let (frame, p) = (frame.as_ref().map_or(ptr::null(), |f| f.as_ptr()), pointers(&directions));
+    call(|e| unsafe { y::gamut_writer_mesh_frame(w, mesh.as_ptr(), place, name, frame, p.as_ptr(), count(p.len()), e) })
+}
 fn codes(reasons: &[Reason]) -> Vec<u8> {
     reasons.iter().map(|&r| r as u8).collect()
 }
@@ -1365,8 +1500,16 @@ impl<'a> NewStudy<'a> {
     pub fn axis<'e>(&mut self, name: &str, entries: impl Into<Entries<'e>>) -> Result<()> {
         self.declare("axis", name, &entries.into().0)
     }
-    /// One number for the whole study, of which `entries` say the units, or more. An
-    /// `f32` is stored as float32 unless they give a dtype.
+    /// A right-handed coordinate frame (gamut/2), which quantities and meshes name with
+    /// "frame". Its description alone, or its words, as `&[("parent", "body".into()),
+    /// ("origin", "same".into()), ("axes", [("x", "drag_direction"), ("z", "lift_direction")].into())]`.
+    /// The origin and each axis is the name of a vector, "same" for that of the parent, or
+    /// three numbers, which for an origin have units: `([6.0, 0.0, 0.5], "m").into()`.
+    pub fn frame<'e>(&mut self, name: &str, entries: impl Into<FrameEntries<'e>>) -> Result<()> {
+        self.declare("frame", name, &entries.into().0 .0)
+    }
+    /// One number for the whole study, or a number for each direction of a "vector", of
+    /// which `entries` say the units, or more. An `f32` is stored as float32 unless they give a dtype.
     pub fn constant<'e>(
         &mut self,
         name: &str,
@@ -1471,6 +1614,9 @@ impl<'a> NewStudy<'a> {
             }
             let (offsets, units) = (m.checked(name)?, c(&m.units)?);
             let width = int(m.dimensions, "the coordinates per point")?;
+            if !m.frame.is_empty() {
+                came_with(w, &n, None, &m.frame, &m.coordinates)?;
+            }
             call(|e| unsafe {
                 y::gamut_writer_mesh(w, n.as_ptr(), units.as_ptr(), count(m.n_points()), width, sys::GAMUT_FLOAT64,
                                      m.points.as_ptr().cast(), or_null(&m.point_ids), count(m.n_cells()),
@@ -1482,6 +1628,9 @@ impl<'a> NewStudy<'a> {
                 for (field, d) in data {
                     let shape = d.checked(field)?;
                     let (f, rank) = (c(field)?, int(shape.len(), "the rank")?);
+                    if !d.frame.is_empty() || !d.directions.is_empty() {
+                        came_with(w, &n, Some((place, &f)), &d.frame, &d.directions)?;
+                    }
                     match (&d.values, d.values.numbers()) {
                         (Values::Text(v), _) => {
                             let v = c_all(v)?;
@@ -1540,6 +1689,11 @@ impl<'a> NewStudy<'a> {
         Ok(())
     }
 
+    /// A frame, after its parent and before what names it. The vectors that hold its
+    /// origin and its axes can follow, and are needed when the study is closed.
+    pub fn add_frame<'e>(&mut self, name: &str, entries: impl Into<FrameEntries<'e>>) -> Result<()> {
+        self.frame(name, entries)
+    }
     /// The one mesh of every row.
     pub fn add_mesh<'e>(&mut self, name: &str, mesh: &Mesh, entries: impl Into<Entries<'e>>) -> Result<()> {
         self.shapes(name, 1, |_, give| give(mesh), &entries.into(), &Shapes::default(), &Counts::default())
@@ -1622,6 +1776,9 @@ impl<'a> NewStudy<'a> {
                     left = m.point_data.keys().chain(m.cell_data.keys()).cloned().collect();
                 }
                 let width = int(m.dimensions, "the coordinates per point")?;
+                if !m.frame.is_empty() {
+                    came_with(w, &called, None, &m.frame, &m.coordinates)?;
+                }
                 call(|e| unsafe {
                     y::gamut_writer_shape(w, units.as_ptr(), count(m.n_points()), width, sys::GAMUT_FLOAT64,
                                           m.points.as_ptr().cast(), or_null(&m.point_ids), count(m.n_cells()),

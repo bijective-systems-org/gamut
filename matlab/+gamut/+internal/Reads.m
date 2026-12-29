@@ -73,6 +73,9 @@ classdef (Abstract) Reads < handle
             m.name = g.name;
             m.units = g.units;
             m.shapeId = g.shapeId;
+            m.frame = g.frame;
+            if ~isempty(g.coordinates), m.coordinates = g.coordinates; end
+            m.From = g.from;
         end
 
         function disp(s)

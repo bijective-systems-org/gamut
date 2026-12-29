@@ -100,13 +100,14 @@ def _constant(what: str, given: Any) -> dict[str, Any]:
         raise TypeError(f"{what}: a constant is its value and its units, as (12.5, \"m2\")")
     out = _entries(what, given)
     value = out.get("value")
-    if isinstance(value, (np.generic, np.ndarray)):
+    if isinstance(value, (np.generic, np.ndarray, list)):
         number = _numbers(what, value)
-        if number.ndim:
-            raise TypeError(f"{what}: a constant is one number")
+        if number.ndim and "vector" not in out:
+            raise TypeError(f"{what}: a constant is one number; in gamut/2 several are a vector, whose directions \"vector\" lists")
         if number.dtype == np.float32:
             out.setdefault("dtype", "float32")
-        out["value"] = number.item()
+            number = number.astype(np.float64)
+        out["value"] = number if number.ndim else number.item()
     if out.get("units") == 1:
         out["units"] = "1"                        # a number without units
     return out
@@ -137,6 +138,33 @@ def _axis(what: str, given: Any) -> dict[str, Any]:
     elif "labels" in out and not isinstance(out["labels"], str) and \
             any(isinstance(x, (int, float, np.number, list, tuple, np.ndarray)) for x in out["labels"]):
         raise GamutError("", f"{what}: an axis of numbers has units, as ([10.0, 20.0], \"Hz\")", what)
+    return out
+
+
+def _frame(what: str, given: Any) -> dict[str, Any]:
+    """A frame: its description alone, or its entries. Numbers for its origin are a pair with
+    their units, as ([6.0, 0.0, 0.5], "m")."""
+    if isinstance(given, str):
+        return {"description": given}
+    if not isinstance(given, Mapping):
+        raise TypeError(f"{what}: give the description of the frame, or a mapping, as {{\"parent\": \"body\", \"origin\": \"same\"}}")
+    out = dict(given)
+
+    def numbers(value: Any) -> np.ndarray:
+        a = _numbers(what, value)
+        return a.astype(np.float64) if a.dtype == np.float32 else a
+
+    def part(value: Any) -> Any:
+        if isinstance(value, (tuple, list)) and len(value) == 2 and isinstance(value[1], str) and not isinstance(value[0], str):
+            value = {"value": value[0], "units": value[1]}
+        if isinstance(value, Mapping):
+            return {k: numbers(v) if k == "value" else v for k, v in value.items()}
+        return value if value is None or isinstance(value, str) or not np.ndim(value) else numbers(value)
+
+    if "origin" in out:
+        out["origin"] = part(out["origin"])
+    if isinstance(out.get("axes"), Mapping):
+        out["axes"] = {axis: part(value) for axis, value in out["axes"].items()}
     return out
 
 
@@ -182,6 +210,13 @@ class _Tree:
         _lib._lib.gamut_tree_free(self._handle)
 
 
+def _in_frame(study: Runs | Columns, name: str | None, m: Mesh) -> None:
+    """Has the core compare the frame that the mesh came with, if any, with the declared one."""
+    if m.frame:
+        along = _names(m.coordinates or ())
+        study._call("gamut_writer_mesh_frame", b(name), None, None, b(m.frame), _lib.string_array(along), len(along))
+
+
 class Columns:
     """What adds a column at a time: a study of `gamut.create` whose rows were
     given, and one being built with `gamut.exchange`."""
@@ -206,7 +241,8 @@ class Columns:
     @_alone
     def add_mesh(self, name: str, mesh: Any, *, units: str, varies: str | None = None, shape_ids: Any = None,
                  shape_of_row: Any = None, group: str | None = None, positions: str | None = None,
-                 reference: bool = True, counts: Any = None,
+                 reference: bool = True, counts: Any = None, frame: str | None = None,
+                 coordinates: Sequence[str] | None = None,
                  long_name: str | None = None, description: str | None = None) -> None:
         """Adds a mesh to a study written by column.
 
@@ -227,9 +263,13 @@ class Columns:
         uncertainty: it names the vector that holds the points of each row, which
         is then added as a quantity on this mesh. `mesh` gives the cells, and its own
         points are a shape to compare with, such as the design, unless `reference` is
-        False."""
+        False.
+
+        `frame` names the frame that the points are in, and `coordinates` which of its
+        coordinates they have, as in `create`."""
         self._need_columns()
         entries = {"units": units, "varies": varies, "positions": positions, "group": group,
+                   "frame": frame, "coordinates": None if coordinates is None else _names(coordinates),
                    "long_name": long_name, "description": description}
         if not reference:
             entries["reference"] = False
@@ -303,6 +343,7 @@ class Columns:
                     first = None if following is None else _mesh(following, name)
                     continue
                 points, own = _points(first)
+                _in_frame(self, name, first)
                 self._call("gamut_writer_shape", b(first.units), first.n_points, points.shape[1], _lib.dtype_code(points),
                            _pointer(points), own[0], *_cells(first), own[1])
                 following = next(rest, None)
@@ -320,9 +361,26 @@ class Columns:
                           stacklevel=3)
 
     @_alone
+    def add_frame(self, name: str, description: str | None = None, *, parent: str | None = None, origin: Any = None,
+                  axes: Mapping[str, Any] | None = None, cylindrical_axis: str | None = None,
+                  long_name: str | None = None) -> None:
+        """Adds a frame to a study written by column, by the words of `frames` in `create`.
+
+        It comes after its parent, and before the meshes and quantities that name it. The vectors that hold
+        its origin and its axes can follow, with `add_quantity`, and are needed when the study is
+        closed."""
+        self._need_columns()
+        entries = {"description": description, "parent": parent, "origin": origin, "axes": axes,
+                   "cylindrical_axis": cylindrical_axis, "long_name": long_name}
+        with _Tree(_frame(name, entries)) as tree:
+            self._call("gamut_writer_declare", b"frame", b(name), tree)
+
+    @_alone
     def add_quantity(self, name: str, units: str, values: Any, *, role: str | None = None, mesh: str | None = None,
                      at: str | None = None, axes: Sequence[str] = (), dtype: Any = None, reasons: Any = None,
                      lower: float | None = None, upper: float | None = None, vector: Sequence[str] | None = None,
+                     frame: str | None = None, component: str | None = None,
+                     reference_values: Mapping[str, str] | None = None,
                      of: str | None = None, statistic: str | None = None, q: float | None = None,
                      method: str | None = None, with_respect_to: str | None = None, run_group: str | None = None,
                      long_name: str | None = None, description: str | None = None) -> None:
@@ -349,7 +407,8 @@ class Columns:
         The other words are those of a declaration in `create`."""
         self._need_columns()
         entries = {"units": units, "role": role, "mesh": mesh, "at": at, "axes": _names(axes) or None, "dtype": dtype,
-                   "lower": lower, "upper": upper, "vector": None if vector is None else _names(vector), "of": of,
+                   "lower": lower, "upper": upper, "vector": None if vector is None else _names(vector), "frame": frame,
+                   "component": component, "reference_values": reference_values, "of": of,
                    "statistic": statistic, "q": q, "method": method, "with_respect_to": with_respect_to,
                    "run_group": run_group, "long_name": long_name, "description": description}
         entries = _entries(name, {k: v for k, v in entries.items() if v is not None})
@@ -541,18 +600,27 @@ class Runs:
         if isinstance(value, str):
             self._call("gamut_writer_text", b(name), b(value))
             return
-        # The core refuses a name that no number is given for.
-        a = _numbers(name, value, self.format) if self._declared.get(name) in _NUMBERS else np.zeros(1)
+        # The core refuses a name that no number is given for, and knows the axes that a frame declared.
+        try:
+            a = _numbers(name, value, self.format)
+        except (TypeError, GamutError):
+            if self._declared.get(name) in _NUMBERS:
+                raise
+            a = np.zeros(1)
         self._call("gamut_writer_value", b(name), _lib.dtype_code(a), a.ndim, _extents(a), _pointer(a))
 
     def _mesh(self, name: str | None, m: Mesh, shape_id: Any) -> None:
         points, ids = _points(m)
+        _in_frame(self, name, m)
         self._call("gamut_writer_mesh", b(name), b(m.units), m.n_points, points.shape[1], _lib.dtype_code(points),
                    _pointer(points), ids[0], *_cells(m), ids[1], shape_id is not None,
                    0 if shape_id is None else _lib.int64_value(shape_id, "shape_id"))
         for where, data in (("node", m.point_data), ("cell", m.cell_data)):
             for field in data:
                 args = [b(name), b(where), b(field), b(m._units.get(field))]
+                if field in m._from:
+                    frame, along = m._from[field]
+                    self._call("gamut_writer_mesh_frame", *args[:3], b(frame), _lib.string_array(along), len(along))
                 if field not in self._declared:
                     a = np.zeros(1)               # named, for the core to say that it is left out
                     self._call("gamut_writer_mesh_data", *args, _lib.dtype_code(a), 1, _extents(a), _pointer(a))
@@ -798,7 +866,7 @@ def _cells(m: Mesh) -> list[Any]:
 
 
 def new_study(path: Any, format: str, *, inputs: Any, results: Any, meshes: Any, labels: Any, mesh_labels: Any,
-              constants: Any, axes: Any, notes: Any, n_rows: Any, row_ids: Any, compression: Any,
+              constants: Any, axes: Any, frames: Any, notes: Any, n_rows: Any, row_ids: Any, compression: Any,
               texts: Mapping[str, Any]) -> NewStudy:
     """The study `create` returns for these declarations, each checked."""
     study = NewStudy(path, format)
@@ -809,8 +877,8 @@ def new_study(path: Any, format: str, *, inputs: Any, results: Any, meshes: Any,
         if compression is not True:
             level = 0 if compression is False else _lib.int64_value(compression, "compression")
             study._set("compression", str(level))
-        # Axes and meshes first: quantities name them.
-        for kind, given, entries in (("axis", axes, _axis), ("mesh", meshes, _entries), ("label", labels, _label),
+        # Axes, frames and meshes first: quantities name them.
+        for kind, given, entries in (("axis", axes, _axis), ("frame", frames, _frame), ("mesh", meshes, _entries), ("label", labels, _label),
                                      ("mesh_label", mesh_labels, _mesh_label), ("input", inputs, _entries),
                                      ("result", results, _entries), ("constant", constants, _constant)):
             if given is not None and not isinstance(given, Mapping):

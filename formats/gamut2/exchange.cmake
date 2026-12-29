@@ -7,6 +7,8 @@ set(GAMUT_EXCHANGE_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 target_sources(gamut_core_objects PRIVATE
   ${GAMUT_EXCHANGE_DIR}/src/study.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/frames.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/frames_capi.cpp
   ${GAMUT_EXCHANGE_DIR}/src/marker.cpp
   ${GAMUT_EXCHANGE_DIR}/src/spool.cpp
   ${GAMUT_EXCHANGE_DIR}/src/geometry_supply.cpp
@@ -88,6 +90,10 @@ if(GAMUT_BUILD_TESTS)
   gamut_exchange_test(exchange_missing_tests missing_tests.cpp)
   gamut_exchange_test(exchange_parts_tests parts_tests.cpp)
   gamut_exchange_test(exchange_changing_tests changing_tests.cpp)
+  # Frames are of version 3.1 alone.
+  gamut_exchange_program(exchange_frames_tests ${GAMUT_EXCHANGE_DIR}/tests/frames_tests.cpp)
+  add_test(NAME exchange_frames_tests COMMAND exchange_frames_tests
+           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
   # The Python examples (README.md beside this file) and the glue's own
   # test, run when Python 3.11 or later with NumPy is found; no other test

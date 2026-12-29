@@ -31,6 +31,7 @@ keep its runs when the program stops.
 | A run whose mesh failed | no place for it | kept, with the reason in place of the mesh |
 | Your own numbers for runs, points and cells | runs are numbered 0, 1, 2 and so on | recorded |
 | Long names and descriptions | no | yes |
+| Named axes for forces, coefficients and meshes, and reference values | no | [frames](../guide/13-frames.md) |
 | One shape shared by several runs | [per member of a group](../guide/03-geometry-families.md) | per member of a group, or for any runs with `shape_id` |
 | Runs given while the study is written | each is in the file at once | held in memory until the study is closed ([what that means](#a-long-sweep)) |
 | Studies larger than memory | written run by run | written [a column at a time](../guide/large-studies.md) |

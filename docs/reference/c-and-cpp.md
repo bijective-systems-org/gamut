@@ -39,17 +39,25 @@ does not find a 2.x core by that name.
 | `notes={"solver": "OpenFOAM"}` | `study.note("solver", "OpenFOAM")` |
 | `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")`, `study.set("title", "Polar")` |
 | `meshes={"mesh": {"units": "m", "varies": "points", "group": "wing"}}`, one shape for the runs of each wing | `study.label("wing", {{"role", "group"}})`, `study.mesh("mesh", {{"units", "m"}, {"varies", "points"}, {"group", "wing"}})` |
+| `frames={"body": "x aft, z up"}` | `study.frame("body", "x aft, z up")` |
+| `frames={"wind": {"parent": "body", "origin": "same", "axes": {"x": "drag_direction", "z": "lift_direction"}}}` | `study.frame("wind", {{"parent", "body"}, {"origin", "same"}, {"axes", {{"x", "drag_direction"}, {"z", "lift_direction"}}}})` |
+| `"origin": ([6.0, 0.0, 0.5], "m")`, and `"x": [1.0, 0.0, 0.0]` in `"axes"` | `{"origin", {{6.0, 0.0, 0.5}, "m"}}`, `{"x", {1.0, 0.0, 0.0}}` |
+| `"reference_values": {"area": "sref"}` | `{"reference_values", {{"area", "sref"}}}` |
+| `constants={"center": {"value": [-0.5, 0.0, 0.0], "units": "m", "vector": ["x", "y", "z"], "frame": "body"}}` | `study.constant("center", {-0.5, 0.0, 0.0}, {{"units", "m"}, {"vector", {"x", "y", "z"}}, {"frame", "body"}})` |
 | `study.add_run(values, mesh=m)` | `study.add_run({{"gamma", 0.5}, {"cp", cp}}, m)` |
 | `study.add_run(values, meshes={"wing": m}, row_id=7)` | `study.add_run(values, std::map<std::string, gamut::Mesh>{{"wing", m}}, gamut::RunIds{7, {}})` |
 | `study.add_run(values, mesh=m, reasons={"cp": "failed"})` | `study.add_run(values, m, {}, {{"cp", "failed"}})` |
 | `study.add_run(values, mesh="failed")`, `meshes={"wing": "failed"}` | `study.add_run(values, "failed")`, `study.add_run(values, {{"wing", "failed"}})` |
 | `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)`, or `study.row_ids(ids)`, then `study.add_mesh`, `add_quantity`, `add_label` |
+| `study.add_frame("wind", parent="body", ...)` | `study.add_frame("wind", {{"parent", "body"}, ...})` |
 | `gamut.open(path, "a")`, then `add_run` | `auto study = gamut::add_to_study(path)`, then `study.add_run` |
 | `gamut.open(path)` | `gamut::open_study(path)` |
 | `gamut.open(path, check="all")` | `gamut::open_study(path, options)`, a `gamut::exchange::Options` whose `check` is `"all"` |
 | `print(study)` | `std::cout << study`, or `study.summary()` |
 | `study.names("results")`, `study.describe("cl").units` | the same |
 | `study.describe("cl_std").relation.of` | `study.describe("cl_std").relation->of`; `relation` is a `std::optional` |
+| `study.describe("wind").axes["z"]` | `study.describe("wind").frame_axes.at("z")` |
+| `study.describe("cl").reference_values["area"]` | `study.describe("cl").reference_values.at("area")` |
 | `study.describe().title`, `study.notes` | `study.describe().title`, `study.notes()` |
 | `study.values("cl")` | `study.values("cl")`: a `gamut::Array<double>` |
 | `study.values("p", rows=1, nodes=[0, 4])` | `study.values("p", gamut::row(1).nodes({0, 4}))` |
@@ -58,6 +66,7 @@ does not find a 2.x core by that name.
 | `study.reasons("wing")`, why rows have no such mesh | the same |
 | `study.mesh("wing", row=1)` | `study.mesh("wing", gamut::row(1))`, or `""` for the one mesh of a study |
 | `gamut.Mesh(points, cells)` | a `gamut::Mesh`, whose fields have the names of the Python ones, and `dimensions` |
+| `mesh.frame`, `mesh.coordinates` | the same; a vector on a mesh from a study has its own, `mesh.point_data.at("v").frame` and `.directions` |
 | `gamut.validate(path)` | `gamut::validate(path)`, in `gamut.hpp` |
 
 `entries` are the words of a Python declaration, as
@@ -369,6 +378,8 @@ IDs there, not positions. To write and read a study, use `study.h` or
 | Add results that arrived later | `gamut_exchange_add_results` | `study.add_results` |
 | Add a mesh or quantity to a study being built, by the words of `study.h` | `gamut_writer_of` | `gamut::NewStudy(study.handle())` |
 | Read such a study, or the inputs of a request, by position | `gamut_study_of` | `gamut::OpenStudy(study.handle())` |
+| Add or read a frame | `gamut_exchange_add_frame`, `gamut_exchange_frame` | `study.add_frame`, `study.frame` |
+| Say or read the frame of a support, the direction of a quantity, and what it was made with | `gamut_exchange_set_support_frame`, `_set_frame_component`, `_set_reference_values`, and `gamut_exchange_support_frame`, `_quantity_frame_component`, `_reference_value` | `study.set_support_frame`, `set_frame_component`, `set_reference_values`, and `support_frame`, `frame_component`, `reference_values` |
 | Give the notes of the file that either of the two writes | `gamut_exchange_options_set_notes` | `Options::notes` |
 | Check and load a whole study as it opens | `gamut_exchange_open_with` and the option `check` | `gamut::exchange::open(path, options)` |
 | Write a file for Gamut 3.0 | `gamut_exchange_repack` with the option `for_reader` | `gamut::exchange::repack` with `Options::for_reader` |

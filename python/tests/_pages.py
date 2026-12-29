@@ -85,6 +85,8 @@ PROGRAMS = {
                                    "cpp": ["cpp/forces.cpp"], "rust": ["rust/forces.rs"]},
     "guide/12-missing-values.md": {"matlab": ["matlab/missing.m"], "julia": ["julia/missing.jl"],
                                    "cpp": ["cpp/missing.cpp"], "rust": ["rust/missing.rs"]},
+    "guide/13-frames.md": {"matlab": ["matlab/frames.m"], "julia": ["julia/frames.jl"],
+                           "cpp": ["cpp/frames.cpp"], "rust": ["rust/frames.rs"]},
     "reference/matlab.md": {"matlab": ["matlab/read_with_ncread.m", "matlab/evaluate_model.m"]},
     "reference/julia.md": {"julia": ["julia/models.jl"]},
     "reference/c-and-cpp.md": {"cpp": ["cpp/models.cpp"], "c": ["c/one_mesh.c"]},

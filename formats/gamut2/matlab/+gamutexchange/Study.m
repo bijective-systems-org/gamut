@@ -18,7 +18,7 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
     %   It also has calls of the gamut package, in which nodes and cells are
     %   positions from 1: values, reasons and mesh read any part of a study, its
     %   rows chosen by ID with rowIds or rowId, as in the other calls here,
-    %   and addMesh, addQuantity and addLabel add a column to one being built whose
+    %   and addMesh, addQuantity, addLabel and addFrame add to one being built whose
     %   rows are set, also in parts for one larger than memory. They are the way to
     %   say that a quantity is a result, with role="result", or that the points of a
     %   mesh are, with positions. What they refuse is gamut:<rule>, but for values.
@@ -257,6 +257,35 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
             gamutexchange_mex('set_component', s.Handle, name, vector, axis);
         end
 
+        function setSupportFrame(s, support, frame, coordinates)
+            %SETSUPPORTFRAME Says which frame the points of a support are in and
+            %   which of its coordinates they have, as {'x', 'z'}; frame and
+            %   coordinates [] clear both. addFrame adds a frame.
+            gamutexchange_mex('set_support_frame', s.Handle, support, frame, coordinates);
+        end
+
+        function setFrameComponent(s, name, vector, frame, direction)
+            %SETFRAMECOMPONENT Says along which direction of a frame a quantity
+            %   is given: 'x', 'y', 'z', 'r' or 'theta', or '-z' for the opposite
+            %   of one. vector names the vector that it is a component of, [] for
+            %   one by itself. vector, frame and direction [] clear them.
+            gamutexchange_mex('set_frame_component', s.Handle, name, vector, frame, direction);
+        end
+
+        function setReferenceValues(s, name, values)
+            %SETREFERENCEVALUES Says what a quantity, or every component of a
+            %   vector, was made with: a struct of the names of constants, of
+            %   quantities with one value per row or of vectors of them, by words
+            %   such as area. A containers.Map holds words that are no MATLAB
+            %   field. They replace those that it had, and struct() clears them.
+            try
+                [words, names] = gamut.internal.byName(values, [char(name) ' reference values']);
+            catch err
+                throw(gamut.internal.ours(err, 'gamutexchange'));
+            end
+            gamutexchange_mex('set_reference_values', s.Handle, name, words, names);
+        end
+
         function setRunGroup(s, name, label)
             %SETRUNGROUP Names a group label as the run group of the time
             %   input name; label [] clears it.
@@ -424,7 +453,7 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
 
         function v = names(s, collection)
             %NAMES The names in 'supports', 'quantities', 'correspondences',
-            %   'axes', 'row_labels' or 'mesh_labels', a cell column.
+            %   'axes', 'row_labels', 'mesh_labels' or 'frames', a cell column.
             v = gamutexchange_mex('names', s.Handle, collection);
         end
 
@@ -573,8 +602,36 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
 
         function c = component(s, name)
             %COMPONENT A field's vector and axis, or [] when it declares
-            %   none.
+            %   none. It is refused for a direction of a frame, which
+            %   frameComponent gives.
             c = gamutexchange_mex('component', s.Handle, name);
+        end
+
+        function f = frame(s, name)
+            %FRAME What a frame states: parent, origin, axes, a struct of x, y
+            %   and z, and cylindricalAxis, each [] where it is not stated. The
+            %   origin and each axis are the name of a vector, or 'same' for that
+            %   of the parent.
+            f = gamutexchange_mex('frame', s.Handle, name);
+        end
+
+        function f = supportFrame(s, name)
+            %SUPPORTFRAME The frame and the coordinates, a cell column, of a
+            %   support, or [] when it declares none.
+            f = gamutexchange_mex('support_frame', s.Handle, name);
+        end
+
+        function c = frameComponent(s, name)
+            %FRAMECOMPONENT The vector, frame and direction of any component, or
+            %   [] for a quantity that is none. vector is [] for one by itself,
+            %   and frame where the direction is a coordinate of its support.
+            c = gamutexchange_mex('frame_component', s.Handle, name);
+        end
+
+        function v = referenceValues(s, name)
+            %REFERENCEVALUES What a quantity was made with, a struct of names by
+            %   the producer's words; without fields when it declares none.
+            v = gamutexchange_mex('reference_values', s.Handle, name);
         end
 
         function l = runGroup(s, name)

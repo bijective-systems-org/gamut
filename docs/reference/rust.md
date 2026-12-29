@@ -22,16 +22,25 @@ The module `gamut::study` reads and writes studies of both formats.
 | `notes={"solver": "OpenFOAM"}` | `study.note("solver", "OpenFOAM")?` |
 | `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")?`, `study.set("title", "Polar")?` |
 | `meshes={"mesh": {"units": "m", "varies": "points", "group": "wing"}}`, one shape for the runs of each wing | `study.label("wing", &[("role", "group".into())])?`, `study.mesh("mesh", &[("units", "m".into()), ("varies", "points".into()), ("group", "wing".into())])?` |
+| `frames={"body": "x aft, z up"}` | `study.frame("body", "x aft, z up")?` |
+| `frames={"wind": {"parent": "body", "origin": "same", "axes": {"x": "drag_direction", "z": "lift_direction"}}}` | `study.frame("wind", &[("parent", "body".into()), ("origin", "same".into()), ("axes", [("x", "drag_direction"), ("z", "lift_direction")].into())])?` |
+| `"origin": ([6.0, 0.0, 0.5], "m")`, and `"axes": {"x": [1.0, 0.0, 0.0]}` | `("origin", ([6.0, 0.0, 0.5], "m").into())`, `("axes", [("x", [1.0, 0.0, 0.0])].into())` |
+| `"axes": {"x": "same", "z": [0.0, 0.0, 1.0]}`, a name beside numbers | `("axes", [("x", Entry::from("same")), ("z", [0.0, 0.0, 1.0].into())].into())` |
+| `"reference_values": {"area": "sref"}` | `("reference_values", [("area", "sref")].into())` |
+| `constants={"center": {"value": [-0.5, 0.0, 0.0], "units": "m", "vector": ["x", "y", "z"], "frame": "body"}}` | `study.constant("center", [-0.5, 0.0, 0.0], &[("units", "m".into()), ("vector", ["x", "y", "z"].into()), ("frame", "body".into())])?` |
 | `study.add_run(values, mesh=m)` | `study.add_run(&[("gamma", 0.5.into()), ("cp", cp.into())], &[("", &m)])?` |
 | `study.add_run(values, row_id=7)` | `study.add_run_as(&values, &meshes, &RunIds { row_id: Some(7), ..Default::default() }, &[])?` |
 | `study.add_run(values, mesh=m, reasons={"cp": "failed"})` | `study.add_run_as(&values, &[("", &m)], &RunIds::default(), &[("cp", "failed".into())])?` |
 | `study.add_run(values, mesh="failed")`, `meshes={"wing": "failed"}` | `study.add_run(&values, &[("", &"failed".into())])?`, `&[("wing", &"failed".into())]` |
 | `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)?`, or `study.row_ids(&ids)?`, then `add_mesh`, `add_meshes`, `add_quantity`, `add_label`; `add_quantity_from` takes parts |
+| `study.add_frame("wind", parent="body", ...)` | `study.add_frame("wind", &[("parent", "body".into()), ...])?` |
 | `gamut.open(path, "a")`, then `add_run` | `add_to(path)?`, then `study.add_run` |
 | `gamut.open(path)` | `open(path)?` |
 | `gamut.open(path, check="all")` | `open_with(path, &Options::new().check_all())?` |
 | `print(study)` | `println!("{study}")` |
 | `study.names("results")`, `study.describe("cl").units` | `study.names("results")?`, `study.describe("cl")?.units`, an `Option` |
+| `study.describe("wind").axes["z"]` | `study.describe("wind")?.frame_axes["z"]` |
+| `study.describe("cl").reference_values["area"]` | `study.describe("cl")?.reference_values["area"]` |
 | `study.describe().title`, `study.notes` | `study.describe("")?.title`, `study.notes()?` |
 | `study.values("cl")` | `study.values::<f64>("cl", ..)?`: a `gamut::Array` with its `shape` |
 | `study.values("p", rows=1, nodes=[0, 4])` | `study.values::<f64>("p", row(1).nodes(&[0, 4]))?` |
@@ -40,6 +49,7 @@ The module `gamut::study` reads and writes studies of both formats.
 | `study.reasons("wing")`, why rows have no such mesh | `study.reasons("wing", ..)?` |
 | `study.mesh("wing", row=1)` | `study.mesh("wing", row(1))?`, or `""` for the one mesh of a study |
 | `gamut.Mesh(points, cells)` | `Mesh { points, dimensions, celltypes, cell_offsets, cell_connectivity, ..Default::default() }` |
+| `mesh.frame`, `mesh.coordinates` | the same; a vector on a mesh from a study has its own, `mesh.point_data["v"].frame` and `.directions` |
 
 `entries` are the words of a Python declaration, as
 `&[("units", "Pa".into()), ("at", "cell".into())]`, or the units alone where
@@ -197,6 +207,8 @@ read a study, use `gamut::study`.
 | `study.add_results(results, revision, path)` | `study.add_results(&results, revision, path, &Adding::default(), &Options::new())?` |
 | `exchange.open_study(path, check="all")` | `open_with(path, &Options::new().check_all())?` |
 | `study.add_mesh(...)`, `study.add_quantity(...)` with the words of `create` | `gamut::study::NewStudy::of(&mut study)?`, then its `add_mesh` and `add_quantity` |
+| `study.add_frame(name, parent=..., axes=...)`, `study.frame(name)` | `study.add_frame(name, &Frame { parent, x_axis, ..Default::default() })?`, `study.frame(name)?` |
+| `study.set_support_frame`, `set_frame_component`, `set_reference_values`, and `support_frame`, `frame_component`, `reference_values` | the same, with a `SupportFrame`, a `FrameComponent` and a `BTreeMap<String, String>`; `None` takes the first two back |
 | `study.values(name)`, `reasons` and `mesh`, by position | `gamut::study::OpenStudy::of(&study)?` |
 | `study.create(path, compression=9)` | `study.create_with(path, &Options::new().compression(9))?` |
 | `exchange.repack(source, path)` | `repack(source, path, &[], &Options::new())?` |

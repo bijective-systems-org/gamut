@@ -314,6 +314,10 @@ struct Support {
   std::string position_vector = {};
   bool reference = false;
   Array<std::uint8_t> reasons = {};   // changing only: why an instance has no sites
+  // The frame that its points are in and the names of its coordinates in that
+  // frame, one for each in stored order (SPEC.md 2.11): both or neither.
+  std::string frame = {};
+  std::vector<std::string> directions = {};
 
   bool position_fields() const { return kind == SupportKind::PositionFields; }
   // Its rows select instances of a catalog.
@@ -327,6 +331,25 @@ struct Support {
 
 // "fixed", "changing", "moving" or "position-field", for messages.
 const char* support_kind_name(const Support& s);
+
+// The word that stands in a frame for an origin or an axis that is the
+// parent's. No object can have this name.
+const char kSameAsParent[] = "gamut_same";
+
+// A named coordinate frame (SPEC.md 2.11): an origin and three perpendicular
+// axes, right-handed. It has no values. Each part is empty where it is not
+// stated. `parent` is the frame that the rest is given in. `origin` and
+// `axes`, the directions of its x, y and z, are each kSameAsParent or the name
+// of a vector of constants or of row quantities whose own frame is the parent.
+// `cylindrical_axis` is the one, "x", "y" or "z", that r and theta are about.
+struct Frame {
+  std::string name;
+  std::string parent = {};
+  std::string origin = {};
+  std::array<std::string, 3> axes = {};
+  std::string cylindrical_axis = {};
+  Shown shown = {};
+};
 
 enum class AxisKind { Coordinates, Labels, Index };
 
@@ -460,22 +483,32 @@ const std::size_t kMaxUnmarkedMethodBytes = 255;
 
 // A vector groups fields by name (gamut/1 section 4.4). Its name
 // does not refer to a study object. Each field keeps its own values,
-// reasons and relationships. Absence requires both strings empty.
+// reasons and relationships. Absence requires every string empty.
+//
+// With a `frame`, `axis` is a direction of that frame, "x", "y", "z", "r" or
+// "theta", or one of them after a minus sign, `vector` can be empty, and the
+// quantity can be of any association. Without one, `axis` is the name of a
+// coordinate of the field's support.
 struct Component {
   std::string vector;
   std::string axis;
+  std::string frame = {};
 
-  bool empty() const { return vector.empty() && axis.empty(); }
+  bool empty() const { return vector.empty() && axis.empty() && frame.empty(); }
 };
 
-// The same component: both strings equal.
+// The same component: every string equal.
 inline bool operator==(const Component& a, const Component& b) {
-  return a.vector == b.vector && a.axis == b.axis;
+  return a.vector == b.vector && a.axis == b.axis && a.frame == b.frame;
 }
 inline bool operator!=(const Component& a, const Component& b) { return !(a == b); }
 
 // The axes a component names, by position among a point's coordinates.
 const char* const kComponentAxes[kMaxDimensions] = {"x", "y", "z"};
+
+// What a quantity was made with (SPEC.md 2.5.8): the producer's word, such as
+// "area", and the name of the constant, row quantity or vector.
+using ReferenceValues = std::map<std::string, std::string>;
 
 // Its axes, in order: row; for a node quantity, the sites of `support`; for
 // a cell quantity, the cells of `support`, a support with cells; then
@@ -513,9 +546,10 @@ const char* const kComponentAxes[kMaxDimensions] = {"x", "y", "z"};
 // role), says which other result it describes; check_relation decides it
 // against the study.
 //
-// `component`, only on a node or cell field, says which vector it is a
-// component of and along which axis, independently of `relation`;
-// check_components decides it against the study.
+// `component` says which vector it is a component of and along which
+// direction, only on a node or cell field unless it names a frame;
+// check_components decides it against the study. `reference_values`, on any
+// quantity, are decided by check_frames.
 //
 // Optional BitRound declaration on a floating result (gamut/1 section 11.3).
 // Its presence never changes the values.
@@ -537,6 +571,7 @@ struct Quantity {
   Component component;
   std::optional<std::int64_t> round_bits;
   Shown shown = {};
+  ReferenceValues reference_values = {};
 };
 
 // The roles an input declaration names.
@@ -683,6 +718,7 @@ struct Study {
   std::vector<Correspondence> correspondences;
   std::vector<RowLabel> labels;
   std::vector<MeshLabel> mesh_labels;
+  std::vector<Frame> frames;
   // The group label naming which rows a model is to generalise across, or
   // absent: a claim only, never used to select rows. check_links decides it.
   std::optional<std::string> generalisation_group;
@@ -709,6 +745,7 @@ struct Study {
   const Correspondence* find_correspondence(const std::string& name) const;
   const RowLabel* find_label(const std::string& name) const;
   const MeshLabel* find_mesh_label(const std::string& name) const;
+  const Frame* find_frame(const std::string& name) const;
 };
 
 // A category of a label, or an entry of a label axis: 1 to kMaxEntryBytes bytes of
@@ -723,6 +760,7 @@ std::string quantity_description(const Quantity& q);
 std::string correspondence_path(const std::string& name);
 std::string label_path(const std::string& name);
 std::string mesh_label_path(const std::string& name);
+std::string frame_path(const std::string& name);
 // The path of the study's generalisation group.
 extern const char kGeneralisationGroupPath[];
 
@@ -1166,6 +1204,8 @@ class BindingCheck {
   std::map<std::string, std::string> owners_;  // each result, the operation giving it
   std::set<std::string> taken_;
 };
+// Whether a support, axis, quantity, correspondence, label or frame has the name.
+bool names_object(const Study& study, const std::string& name);
 void check_rows(const std::vector<std::int64_t>& rows);
 // A support's width, the coordinates of each point, is 1 to 3 (X5).
 void check_dimensions(std::size_t dimensions, const std::string& path);
@@ -1185,7 +1225,9 @@ void check_site_counts(std::size_t sites, std::size_t coordinates, const std::st
 // offsets (X2), counts as check_moving_counts decides them with its
 // selectors as rows, unique nonnegative instance and site IDs (X7), and
 // cells as a fixed one. Only a moving or changing support names a group
-// (X2), a legal name (X3). Its cells, when present: their lengths
+// (X2), a legal name (X3). A frame and the names of its coordinates go
+// together and have one of the forms of SPEC.md 2.11 (X2, X5), and no
+// coordinate r is negative (X7). Its cells, when present: their lengths
 // as check_cell_counts decides them; each cell ID nonnegative and unique
 // (X7); offsets 0 first, nondecreasing within the references, the last
 // their count (X14); each type one that internal::nodes_of_type knows,
@@ -1356,7 +1398,8 @@ void check_relations_declared(const Study& study);
 // describe a relation. A refusal leaves the study unchanged. Throws, with
 // no rule, for a quantity the study does not hold.
 void set_relation(Study& study, const std::string& quantity, Relation relation);
-// Match vector fields by support, location, axes and units. Include a
+// Match vector fields by support, location, axes, units, frame and reference
+// values. Include a
 // pending field when checking a block writer before it commits a quantity.
 void check_components(const Study& study, const Quantity* pending = nullptr);
 // The position fields of the position-field support `s`, by direction: every
@@ -1364,8 +1407,8 @@ void check_components(const Study& study, const Quantity* pending = nullptr);
 // X9). Any beyond its width are null.
 std::array<const Quantity*, kMaxDimensions> position_components(const Study& study,
                                                                 const Support& s);
-// An empty pair clears the component. Validate the whole group and
-// leave the old declaration intact on failure.
+// An empty component clears it. Validate the whole group, and the frames that
+// name its vector, and leave the old declaration intact on failure.
 void set_component(Study& study, const std::string& quantity, Component component);
 // Replace or clear the declaration. Check against the existing role first.
 // A refusal leaves the quantity unchanged.
@@ -1481,6 +1524,9 @@ void validate(const Study& study);
 void check_declarations(const Study& study);
 void check_support_declared(const Support& s);
 void check_support_index(const Support& s);
+// `n` coordinates of the points of `s` from position `first` on: numbers
+// (X8), an r not negative (X7).
+void check_points(const Support& s, const double* points, std::size_t first, std::size_t n);
 void check_axis_declared(const Axis& a);
 void check_coordinates(const Axis& a);
 void check_row_label_declared(const RowLabel& l, std::size_t rows);
@@ -1623,7 +1669,7 @@ class Before {
   void restore(Study& study) const;
 
  private:
-  std::size_t supports_, axes_, quantities_, correspondences_, labels_, mesh_labels_;
+  std::size_t supports_, axes_, quantities_, correspondences_, labels_, mesh_labels_, frames_;
   std::shared_ptr<Spool> spool_;
   std::size_t kept_ = 0;
 };

@@ -50,7 +50,8 @@ for one design.
 | A spectrum or an ordered list of components | An array with a frequency or label axis |
 | Values on points or cells | A field that names its mesh |
 | Two fields on different grids | Two meshes in the same row |
-| A shared reference area | A study constant |
+| A shared reference area | A study constant, which a coefficient names in `"reference_values"` |
+| A force, or a mesh in axes of its own | A vector or a mesh that names a frame |
 
 A **mesh** has points and their positions, and cells that connect them.
 Leave out how it varies when it is the same in every row. Declare
@@ -60,6 +61,12 @@ an uncertainty, make the points of the mesh
 [a quantity](../../docs/guide/exchange.md#ask-a-model-for-a-prediction).
 Matching array lengths alone say nothing about which points
 correspond. An explicit correspondence pairs point IDs on two meshes.
+
+A **frame** is a named set of right-handed axes. A vector, a coefficient or a
+mesh names the frame that it is given in, and a frame can say how it lies in another one, row by
+row. The library checks that the axes are possible and returns every number as it was
+given. [Frames](../../docs/guide/13-frames.md) has examples, and
+[section 2.11](SPEC.md#211-frames-31) the rules.
 
 A **result** can name the quantity it describes. For a quantile, record
 the probability. For a derivative, name the input that varies. If a

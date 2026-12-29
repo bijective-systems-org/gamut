@@ -179,6 +179,19 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 
 ### What the numbers mean
 
+- A `gamut/2` study can have frames, named sets of right-handed axes. A force, a coefficient or a
+  mesh names the frame that it is given in: `create(frames={"body": "x aft, z up"}, ...)` and
+  `"vector": ["x", "y", "z"], "frame": "body"` on a result. A force per run and a constant can be a vector.
+- A frame can turn and move in another one from run to run, by the directions of its axes and its origin.
+  `add_run` refuses axes that are not of length 1, at right angles or right-handed.
+- A coefficient names what it was made with, such as its reference area, in `"reference_values"`.
+- A mesh with two coordinates can say that they are x and z, or r and x. `to_pyvista` puts them there.
+- Two files that are joined have the same frames with the same descriptions, and what one of them leaves out is a
+  difference. A late value comes with the axes and reference values of its run.
+- `print(study)`, `study.names("frames")`, `study.describe(name)` and `gamut info` show all of it. Gamut
+  returns numbers in the frame in which they were given. A new
+  [page](https://bijective-systems-org.github.io/gamut/guide/13-frames.html) shows them.
+- `study.describe` of a vector has `directions`, one for each column.
 - A quantity, mesh, axis or label can have a `description`, such as "positive
   nose up".
 - Everything is listed in the order in which its producer added it.

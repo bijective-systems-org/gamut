@@ -2,9 +2,9 @@ function s = newStudy(path, given)
 %NEWSTUDY What gamut.create returns for inputs, results and meshes. The core
 %   checks each declaration; this puts MATLAB's short forms into its words.
 older = {'parameters', 'arrays', 'scalars', 'fields', 'mesh', 'per', 'coordinates', 'precision'};
-% Axes and meshes first: quantities name them.
+% Axes, frames and meshes first: quantities name them.
 units = @(name, given) entries(name, given, 'units');
-kinds = {'axes', 'axis', @axis; 'meshes', 'mesh', units
+kinds = {'axes', 'axis', @axis; 'frames', 'frame', @frame; 'meshes', 'mesh', units
          'labels', 'label', @(name, given) entries(name, given, 'role')
          'meshLabels', 'mesh_label', @(name, given) entries(name, given, 'at')
          'inputs', 'input', units; 'results', 'result', units; 'constants', 'constant', @constant};
@@ -13,7 +13,7 @@ texts = {'writer', 'title', 'license', 'references', 'source', 'portionMarking',
 for name = given(1:2:end)
     if any(strcmpi(name{1}, older))
         error('gamut:usage', ['%s belongs to the older way to declare a study, which has no format, inputs, results, ' ...
-            'meshes, axes, notes, nRows, rowIds or other setting of gamut/2; use one way for all of it'], name{1});
+            'meshes, axes, frames, notes, nRows, rowIds or other setting of gamut/2; use one way for all of it'], name{1});
     end
 end
 o = gamut.internal.options(given, [{'format'}, kinds(:, 1).', {'notes', 'nRows', 'rowIds', 'compression', ...
@@ -93,6 +93,17 @@ else
         'braces, struct(''%s'', {{12.5, ''m2''}})'], name, name);
 end
 if isa(gamut.internal.field(d, 'value', []), 'single') && ~isfield(d, 'dtype'), d.dtype = 'single'; end
+end
+
+function d = frame(name, given)
+% Its description, or a struct.
+if ischar(given) || (isstring(given) && isscalar(given))
+    d = struct('description', given);
+elseif isstruct(given)
+    d = entries(name, given, 'parent');
+else
+    error('gamut:usage', '%s: give the description of the frame, or a struct, as struct(''parent'', ''body'', ''origin'', ''same'')', name);
+end
 end
 
 function d = axis(name, given)

@@ -2,6 +2,7 @@
 // to the shared library as a program using them is.  What is written is read back
 // in both formats, and what cannot be stored or answered is refused.
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -577,6 +578,552 @@ void test_c() {
   gamut_exchange_release(built);
 }
 
+// A declaration as C gives it, for what no layer has words for: dictionaries in it.
+struct Tree {
+  gamut_tree* t = nullptr;
+  gamut_error e{};
+  Tree() { CHECK(gamut_tree_new(&t, &e) == 0); }
+  Tree(const Tree&) = delete;
+  Tree& operator=(const Tree&) = delete;
+  ~Tree() { gamut_tree_free(t); }
+  Tree& text(const char* key, const char* value) {
+    CHECK(gamut_tree_set_string(t, key, value, &e) == 0);
+    return *this;
+  }
+  Tree& dict(const char* key) {
+    CHECK(gamut_tree_set_dict(t, key, &e) == 0);
+    return *this;
+  }
+  Tree& texts(const char* key, std::initializer_list<const char*> items) {
+    CHECK(gamut_tree_set_strings(t, key, items.begin(), static_cast<int64_t>(items.size()), &e) == 0);
+    return *this;
+  }
+  Tree& numbers(const char* key, const Reals& values) {
+    const int64_t n = static_cast<int64_t>(values.size());
+    CHECK(gamut_tree_set_array(t, key, GAMUT_FLOAT64, values.data(), n, 1, &n, &e) == 0);
+    return *this;
+  }
+};
+
+// Frames and reference values by the calls of study.h, run by run and by column; each in the words of these calls
+// and counted from 1 where the caller does.
+void test_frames() {
+  gamut_error e{};
+  const auto says = [&](const char* words) {
+    if (std::string(e.message).find(words) != std::string::npos) return true;
+    std::fprintf(stderr, "the message was: %s\n", e.message);
+    return false;
+  };
+  const auto body = [](Tree& t) -> Tree& { return t.texts("vector", {"x", "y", "z"}).text("frame", "body"); };
+  const auto wind = [](Tree& t) -> Tree& {
+    return t.text("parent", "body").dict("origin").numbers("origin/value", {1, 0, 2}).text("origin/units", "m").dict("axes")
+        .text("axes/x", "same").text("axes/z", "lift");
+  };
+  Tree plain, turned, force, made, bare, input;
+  plain.text("description", "x aft, z up");
+  wind(turned);
+  body(force).text("units", "N").text("role", "result");
+  made.text("units", "1").text("component", "-z").text("frame", "wind").dict("reference_values").text("reference_values/center", "wind_origin");
+  input.text("units", "1").text("role", "design");
+  {
+    gamut::NewStudy s = gamut::create_study("frames.gamut", "gamut/2");
+    CHECK(gamut_writer_count_from(s.handle(), 1, &e) == 0);
+    CHECK(gamut_writer_declare(s.handle(), "frame", "wind", turned.t, &e) == 0);
+    CHECK(gamut_writer_declare(s.handle(), "frame", "body", plain.t, &e) == 0);
+    CHECK(gamut_writer_declare(s.handle(), "frame", "body", plain.t, &e) != 0 && says("\"body\" is declared twice"));
+    CHECK(gamut_writer_declare(s.handle(), "input", "a", input.t, &e) == 0);
+    Tree of_a_run;                                     // whose role is that of a result
+    body(of_a_run).text("units", "N");
+    CHECK(gamut_writer_declare(s.handle(), "result", "force", of_a_run.t, &e) == 0);
+    Tree cl;
+    cl.text("units", "1").text("component", "-z").text("frame", "wind").dict("reference_values").text("reference_values/center", "wind_origin");
+    CHECK(gamut_writer_declare(s.handle(), "result", "cl", cl.t, &e) == 0);
+    s.add_run({{"a", 1}, {"force", Reals{1, 2, 3}}, {"cl", 0.5}, {"lift", Reals{0, 0, 1}}});
+    CHECK(refused("run 2: wind: its x and z axes are not perpendicular",
+                  [&] { s.add_run({{"a", 2}, {"force", Reals{1, 2, 3}}, {"cl", 0.5}, {"lift", Reals{1, 0, 0}}}); }));
+    CHECK(refused("run 2: lift is missing; it is the z axis of wind", [&] { s.add_run({{"a", 2}, {"force", Reals{1, 2, 3}}, {"cl", 0.5}}); }));
+    s.add_run({{"a", 2}, {"force", "failed"}, {"cl", 0.6}, {"lift", std::vector<float>{0, 0.6f, 0.8f}}});
+    CHECK(gamut_writer_declare(s.handle(), "frame", "late", plain.t, &e) != 0 && says("before the first run"));
+    s.close();
+  }
+  gamut_exchange* built = nullptr;
+  gamut_writer* w = nullptr;
+  const int64_t ids[2] = {0, 1};
+  CHECK(gamut_exchange_new(&built, &e) == 0 && gamut_exchange_set_rows(built, ids, 2, &e) == 0 && gamut_writer_of(built, &w, &e) == 0);
+  const auto column = [&](const char* name, const Tree& t, const std::vector<int64_t>& shape, const Reals& values) {
+    if (gamut_writer_begin_quantity(w, name, t.t, GAMUT_FLOAT64, &e) != 0) return false;
+    if (gamut_writer_part(w, GAMUT_FLOAT64, static_cast<int>(shape.size()), shape.data(), values.data(), nullptr, &e) != 0) return false;
+    return gamut_writer_end(w, &e) == 0;
+  };
+  CHECK(!column("force", force, {2, 3}, {1, 2, 3, 4, 5, 6}) && says("\"body\" is not declared as a frame"));
+  CHECK(gamut_writer_declare(w, "frame", "wind", turned.t, &e) != 0 && says("wind: \"body\" is not declared as a frame"));
+  CHECK(gamut_writer_declare(w, "frame", "body", plain.t, &e) == 0 && gamut_writer_declare(w, "frame", "wind", turned.t, &e) == 0);
+  CHECK(gamut_writer_declare(w, "frame", "body", plain.t, &e) != 0 && says("already"));
+  CHECK(gamut_writer_declare(w, "constant", "k", bare.t, &e) != 0);
+  CHECK(column("a", input, {2}, {1, 2}) && column("force", force, {2, 3}, {1, 2, 3, 4, 5, 6}) && column("cl", made, {2}, {0.5, 0.6}));
+  Tree lift;
+  body(lift).text("units", "1");
+  CHECK(!column("lift", input, {2}, {1, 2}) && says("lift is the z axis of wind, so it is a vector"));
+  CHECK(!column("lift", lift, {2, 3}, {0, 0, 1, 1, 0, 0}) && says("wind, row ID 1: its x and z axes are not perpendicular"));
+  CHECK(gamut_exchange_create(built, "frames_by_column.gamut", &e) != 0 && says("has no vector of that name"));
+  CHECK(column("lift", lift, {2, 3}, {0, 0, 1, 0, 0.6, 0.8}));
+  gamut_writer_free(w);
+  CHECK(gamut_exchange_create(built, "frames_by_column.gamut", &e) == 0);
+  gamut_exchange_release(built);
+  for (const char* path : {"frames.gamut", "frames_by_column.gamut"}) {
+    gamut_study* s = nullptr;
+    CHECK(gamut_study_open(path, nullptr, &s, &e) == 0);
+    gamut_tree* t = nullptr;
+    gamut_strings* got = nullptr;
+    const auto entry = [&](const char* key) {
+      CHECK(gamut_tree_strings(t, key, &got, &e) == 0);
+      std::string out;
+      for (int64_t i = 0; i < gamut_strings_count(got); ++i) out += (i == 0 ? "" : " ") + std::string(gamut_strings_get(got, i));
+      gamut_strings_free(got);
+      return out;
+    };
+    CHECK(gamut_study_describe(s, "wind", &t, &e) == 0);
+    CHECK(entry("parent") == "body" && entry("origin") == "wind_origin" && entry("axes/x") == "same" && entry("axes/z") == "lift");
+    gamut_tree_free(t);
+    CHECK(gamut_study_describe(s, "cl", &t, &e) == 0 && entry("frame") == "wind" && entry("component") == "-z" &&
+          entry("reference_values/center") == "wind_origin");
+    gamut_tree_free(t);
+    CHECK(gamut_study_describe(s, "force", &t, &e) == 0 && entry("frame") == "body" && entry("directions") == "x y z");
+    gamut_tree_free(t);
+    double origin[3] = {}, axis[6] = {};
+    CHECK(gamut_study_values(s, "wind_origin", nullptr, 0, nullptr, nullptr, 0, GAMUT_FLOAT64, origin, nullptr, 3, &e) == 0 && origin[2] == 2);
+    CHECK(gamut_study_values(s, "lift", nullptr, 0, nullptr, nullptr, 0, GAMUT_FLOAT64, axis, nullptr, 6, &e) == 0 && axis[2] == 1 &&
+          std::fabs(axis[4] - 0.6) < 1e-6);
+    int64_t shape[2] = {};
+    int rank = 0, dtype = 0;
+    CHECK(gamut_study_shape(s, "wind", nullptr, 0, nullptr, nullptr, 0, &dtype, &rank, shape, 2, &e) != 0 && says("is a frame, which has directions and no values"));
+    gamut_study_close(s);
+  }
+}
+
+// --- frames and reference values by the calls of study.hpp ---
+
+using Map = std::map<std::string, std::string>;
+using V3 = std::array<double, 3>;
+
+const Texts kXyz{"x", "y", "z"};
+const gamut::Entry kMadeWith{{"area", "sref"}, {"dynamic_pressure", "q"}};
+const Map kMade{{"area", "sref"}, {"dynamic_pressure", "q"}};
+const char* const kBody = "x aft, y to starboard, z up, origin at the nose";
+
+gamut::Entries vector_in(const char* frame, const char* units) {
+  return {{"units", units}, {"vector", {"x", "y", "z"}}, {"frame", frame}};
+}
+Reals list(const V3& v) { return {v.begin(), v.end()}; }
+double dot(const V3& a, const V3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+V3 cross(const V3& a, const V3& b) {
+  return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+V3 at_row(const gamut::OpenStudy& s, const std::string& name, int64_t row) {
+  const auto v = s.describe(name).at.empty() ? s.values(name) : s.values(name, gamut::row(row));
+  return {v[0], v[1], v[2]};
+}
+bool near(double a, double b) { return std::fabs(a - b) < 1e-9; }
+bool near(const V3& a, const V3& b) { return near(a[0], b[0]) && near(a[1], b[1]) && near(a[2], b[2]); }
+bool holds(const gamut::OpenStudy& s, const std::string& words) { return s.summary().find(words) != std::string::npos; }
+gamut::NewStudy with_input(const std::string& path, const char* name = "a", const char* units = "1", const char* role = "design") {
+  gamut::NewStudy s = gamut::create_study(fresh(path), "gamut/2");
+  s.input(name, {{"units", units}, {"role", role}});
+  return s;
+}
+gamut::Mesh triangle(const Reals& points, int dimensions = 3) {
+  gamut::Mesh m;
+  m.points = points;
+  m.dimensions = dimensions;
+  m.celltypes = {5};
+  m.cell_offsets = {0, 3};
+  m.cell_connectivity = {0, 1, 2};
+  return m;
+}
+
+void test_forces_in_a_frame() {
+  gamut::NewStudy one = with_input("case_force.gamut", "alpha", "degree");
+  one.frame("body", kBody);
+  one.result("force", vector_in("body", "N"));
+  one.add_run({{"alpha", 4.0}, {"force", Reals{40, 0, 2800}}});
+  one.add_run({{"alpha", 6.0}, {"force", "failed"}});
+  one.close();
+  const gamut::OpenStudy r = gamut::open_study("case_force.gamut");
+  CHECK(r.names("frames") == Texts{"body"} && r.names("vectors") == Texts{"force"});
+  CHECK(r.values("force").shape == (Ints{2, 3}) && r.values("force", gamut::row(0)).values == (Reals{40, 0, 2800}));
+  CHECK(std::string(gamut::reason_word(r.reasons("force", gamut::row(1))[2])) == "failed");
+  const gamut::Info force = r.describe("force"), body = r.describe("body");
+  CHECK(force.frame == "body" && force.directions == kXyz && force.component.empty() && force.reference_values.empty());
+  CHECK(body.name == "body" && body.description == kBody && body.parent.empty() && body.origin.empty() &&
+        body.frame_axes.empty() && body.cylindrical_axis.empty());
+  CHECK(r.describe("force_z").component == "z" && r.describe("force_z").frame == "body");
+  CHECK(holds(r, "one per row, along x, y, z of body") && holds(r, std::string("frames    body  ") + kBody));
+  CHECK(refused("\"body\" is a frame, which has directions and no values", [&] { r.values("body"); }));
+
+  // Reference values need no frame.
+  gamut::NewStudy cl = with_input("case_coefficient.gamut", "alpha", "degree");
+  cl.input("q", {{"units", "Pa"}, {"role", "condition"}});
+  cl.constant("sref", 12.5, "m2");
+  cl.result("cl", {{"units", "1"}, {"reference_values", {{"area", "sref"}, {"dynamic_pressure", "q"}}}});
+  cl.add_run({{"alpha", 4.0}, {"q", 520.0}, {"cl", 0.43}});
+  cl.close();
+  const gamut::OpenStudy c = gamut::open_study("case_coefficient.gamut");
+  CHECK(c.describe("cl").reference_values == kMade && c.names("frames").empty() && holds(c, "one per row; made with sref, q"));
+}
+
+// A wind tunnel model with z down.
+void test_a_balance() {
+  const V3 force{-5, 2, -80}, at{-0.55, 0.01, 0}, center{-0.5, 0, 0};
+  const V3 moment = cross({at[0] - center[0], at[1] - center[1], at[2] - center[2]}, force);
+  gamut::NewStudy s = with_input("case_balance.gamut", "alpha", "degree");
+  s.frame("model", {{"description", "x forward, y to starboard, z down, origin at the nose"}});
+  s.input("q", {{"units", "Pa"}, {"role", "condition"}});
+  s.constant("sref", 0.3, "m2");
+  s.constant("cref", 0.2, "m");
+  s.constant("bref", 1.5, "m");
+  s.constant("balance_center", {-0.5, 0.0, 0.0}, vector_in("model", "m"));
+  s.result("force", vector_in("model", "N"));
+  gamut::Entries about = vector_in("model", "N m");
+  about.emplace("reference_values", gamut::Entry{{"moment_center", "balance_center"}});
+  s.result("moment", about);
+  s.result("cn", {{"units", "1"}, {"frame", "model"}, {"component", "-z"}, {"reference_values", kMadeWith}});
+  // A dictionary of the caller's own.
+  gamut::Named<gamut::Entry> made{{"area", "sref"}, {"dynamic_pressure", "q"}, {"moment_center", "balance_center"}};
+  made.insert_or_assign("length", "cref");
+  s.result("pitching", {{"units", "1"}, {"frame", "model"}, {"component", "y"}, {"reference_values", made}});
+  made.insert_or_assign("length", "bref");
+  s.result("yawing", {{"units", "1"}, {"frame", "model"}, {"component", "z"}, {"reference_values", made}});
+  s.add_run({{"alpha", 4.0}, {"q", 900.0}, {"force", list(force)}, {"moment", list(moment)}, {"cn", 80.0 / 270},
+             {"pitching", moment[1] / 54}, {"yawing", moment[2] / 405}});
+  s.close();
+  const gamut::OpenStudy r = gamut::open_study("case_balance.gamut");
+  const V3 about_it = at_row(r, r.describe("moment").reference_values.at("moment_center"), 0);
+  const V3 there = at_row(r, "moment", 0), arm = cross(about_it, at_row(r, "force", 0));
+  CHECK(near(V3{there[0] + arm[0], there[1] + arm[1], there[2] + arm[2]}, cross(at, force)));
+  CHECK(r.names("vectors") == (Texts{"force", "moment", "balance_center"}));
+  CHECK(r.describe("cn").component == "-z" && r.describe("cn").vector.empty() && r.describe("cn").directions.empty());
+  CHECK(r.describe("pitching").reference_values.at("length") == "cref" && r.describe("yawing").reference_values.at("length") == "bref");
+  CHECK(r.values("balance_center").shape == Ints{3} && holds(r, "along -z of model; made with sref, q"));
+}
+
+std::pair<V3, V3> wind_axes(double alpha, double beta) {
+  const double a = alpha * std::acos(-1.0) / 180, b = beta * std::acos(-1.0) / 180;
+  return {{std::cos(a) * std::cos(b), -std::sin(b), std::sin(a) * std::cos(b)}, {-std::sin(a), 0, std::cos(a)}};
+}
+
+// Axes that turn with the run, by run and by column.
+void test_wind_axes() {
+  const std::vector<std::pair<double, double>> points{{0, 0}, {4, 0}, {8, 3}};
+  const V3 force{12, 3, 150};
+  const gamut::Entries cd{{"units", "1"}, {"role", "result"}, {"frame", "wind"}, {"component", "x"}, {"reference_values", kMadeWith}};
+  const gamut::Entries cl{{"units", "1"}, {"role", "result"}, {"frame", "wind"}, {"component", "z"}, {"reference_values", kMadeWith}};
+  const gamut::FrameEntries wind{{"parent", "body"}, {"origin", "same"}, {"axes", {{"x", "drag_direction"}, {"z", "lift_direction"}}}};
+  const auto of_a_run = [](gamut::Entries e) {
+    e.erase("role");
+    return e;
+  };
+  gamut::NewStudy s = with_input("case_wind.gamut", "alpha", "degree");
+  s.frame("body", kBody);
+  s.frame("wind", wind);
+  s.input("beta", {{"units", "degree"}, {"role", "condition"}});
+  s.input("q", {{"units", "Pa"}, {"role", "condition"}});
+  s.constant("sref", 12.5, "m2");
+  s.result("force", vector_in("body", "N"));
+  s.result("cd", of_a_run(cd));
+  s.result("cl", of_a_run(cl));
+  Reals alphas, betas, drags, lifts, forces, cds, cls;
+  for (const auto& [alpha, beta] : points) {
+    const auto [drag, lift] = wind_axes(alpha, beta);
+    const gamut::Run run{{"alpha", alpha}, {"beta", beta}, {"q", 500.0}, {"drag_direction", list(drag)}, {"lift_direction", list(lift)},
+                         {"force", list(force)}, {"cd", dot(force, drag) / 6250}, {"cl", dot(force, lift) / 6250}};
+    gamut::Run wrong = run;
+    wrong.insert_or_assign("lift_direction", Reals{0, 0, alpha + 4});     // an angle in place of a direction
+    CHECK(refused("wind: its z axis, \"lift_direction\", has the length", [&] { s.add_run(wrong); }));
+    wrong.insert_or_assign("lift_direction", list(drag));
+    CHECK(refused("wind: its x and z axes are not perpendicular", [&] { s.add_run(wrong); }));
+    wrong.erase("lift_direction");
+    CHECK(refused("lift_direction is missing; it is the z axis of wind", [&] { s.add_run(wrong); }));
+    s.add_run(run);
+    alphas.push_back(alpha);
+    betas.push_back(beta);
+    drags.insert(drags.end(), drag.begin(), drag.end());
+    lifts.insert(lifts.end(), lift.begin(), lift.end());
+    forces.insert(forces.end(), force.begin(), force.end());
+    cds.push_back(dot(force, drag) / 6250);
+    cls.push_back(dot(force, lift) / 6250);
+  }
+  s.close();
+
+  gamut::NewStudy by = gamut::create_study(fresh("case_wind_by_column.gamut"), "gamut/2");
+  by.n_rows(3);
+  by.constant("sref", 12.5, "m2");
+  by.add_quantity("alpha", {{"units", "degree"}, {"role", "design"}}, alphas);
+  CHECK(refused("\"body\" is not declared as a frame", [&] { by.add_frame("wind", wind); }));
+  by.add_frame("body", kBody);
+  by.add_frame("wind", wind);
+  CHECK(refused("already", [&] { by.add_frame("wind", wind); }));
+  by.add_quantity("beta", {{"units", "degree"}, {"role", "condition"}}, betas);
+  by.add_quantity("q", {{"units", "Pa"}, {"role", "condition"}}, Reals(3, 500));
+  by.add_quantity("cd", cd, cds);
+  gamut::Entries loads = vector_in("body", "N");
+  loads.emplace("role", "result");
+  by.add_quantity("force", loads, gamut::Array<double>{{3, 3}, forces});
+  Reals twice = drags;
+  for (size_t k = 3; k < 6; ++k) twice[k] *= 2;
+  CHECK(refused("row ID 1: its x axis", [&] {
+    by.add_quantity("drag_direction", vector_in("body", "1"), gamut::Array<double>{{3, 3}, twice});
+  }));
+  CHECK(refused("drag_direction is the x axis of wind, so it is a vector", [&] { by.add_quantity("drag_direction", "1", alphas); }));
+  by.add_quantity("drag_direction", vector_in("body", "1"), gamut::Array<double>{{3, 3}, drags});
+  CHECK(refused("its z axis is \"lift_direction\", and the study has no vector of that name", [&] { by.close(); }));
+  by.add_quantity("lift_direction", vector_in("body", "1"), gamut::Array<double>{{3, 3}, lifts});
+  by.add_quantity("cl", cl, cls);
+  by.close();
+
+  for (const char* path : {"case_wind.gamut", "case_wind_by_column.gamut"}) {
+    const gamut::OpenStudy r = gamut::open_study(path);
+    const gamut::Info frame = r.describe("wind"), made = r.describe("cl");
+    CHECK(frame.parent == "body" && frame.origin == "same" && frame.axes.empty() &&
+          frame.frame_axes == (Map{{"x", "drag_direction"}, {"z", "lift_direction"}}));
+    CHECK(r.names("frames") == (Texts{"body", "wind"}) && made.reference_values == kMade && made.component == "z" && made.frame == "wind");
+    // The directions that nobody declared are one per row, neither input nor result.
+    CHECK(r.names("other").size() == 6 && r.describe("drag_direction").directions == kXyz && r.describe("drag_direction").role.empty());
+    for (int64_t row = 0; row < 3; ++row) {
+      const double q = r.values(made.reference_values.at("dynamic_pressure"))[static_cast<size_t>(row)];
+      const double cl_there = dot(at_row(r, "force", row), at_row(r, frame.frame_axes.at("z"), row)) / (r.values(made.reference_values.at("area"))[0] * q);
+      CHECK(near(cl_there, r.values("cl")[static_cast<size_t>(row)]));
+    }
+    CHECK(holds(r, "wind  in body, same origin, x along drag_direction, z along lift_direction, y is z cross x"));
+  }
+}
+
+// A body that moves without deforming, a hinge that is fixed and velocities along r and theta.
+void test_frames_that_move() {
+  gamut::NewStudy s = with_input("case_store.gamut", "time", "s", "time");
+  s.frame("aircraft", kBody);
+  s.frame("store", {{"parent", "aircraft"}, {"origin", "store_position"}, {"axes", {{"x", "store_x"}, {"y", "same"}, {"z", "store_z"}}}});
+  s.mesh("skin", {{"units", "m"}, {"frame", "store"}});
+  s.result("store_position", vector_in("aircraft", "m"));
+  s.result("pressure", {{"units", "Pa"}, {"at", "node"}});
+  const gamut::Mesh skin = triangle({0, 0, 0, 2, 0, 0, 1, 0.2, 0});
+  for (const double t : {0.0, 0.1}) {
+    const double c = std::cos(0.3 * t), d = std::sin(0.3 * t);
+    s.add_run({{"time", t}, {"store_position", Reals{5, 2, -1 - 4.9 * t * t}}, {"store_x", Reals{c, 0, -d}}, {"store_z", Reals{d, 0, c}},
+               {"pressure", Reals{1, 1, 1}}}, skin);
+  }
+  s.close();
+  const gamut::OpenStudy r = gamut::open_study("case_store.gamut");
+  const gamut::Info told = r.describe("skin");
+  CHECK(told.frame == "store" && told.coordinates == kXyz && told.varies.empty());
+  const gamut::Mesh m = r.mesh("", gamut::row(1));
+  CHECK(m.frame == "store" && m.coordinates == kXyz && m.points == skin.points && m.point_data.at("pressure").directions.empty());
+  CHECK(r.mesh("skin").frame == "store");
+  const V3 origin = at_row(r, r.describe("store").origin, 1), x = at_row(r, r.describe("store").frame_axes.at("x"), 1);
+  CHECK(near(V3{origin[0] + 2 * x[0], origin[1] + 2 * x[1], origin[2] + 2 * x[2]}, V3{5 + 2 * std::cos(0.03), 2, -1.049 - 2 * std::sin(0.03)}));
+  CHECK(r.describe("store").frame_axes.at("y") == "same" && holds(r, "its points in x, y, z of store"));
+
+  gamut::NewStudy e = with_input("case_elevator.gamut", "deflection", "degree");
+  e.frame("body", "x aft, y to starboard, z up");
+  e.frame("elevator", {{"parent", "body"}, {"origin", {{6.0, 0.0, 0.5}, "m"}}, {"axes", {{"x", "elevator_chord"}, {"y", "same"}}}});
+  e.frame("fin", {{"parent", "body"}, {"axes", {{"x", {1, 0, 0}}, {"y", Reals{0, 0, 1}}, {"z", {0.0, -1.0, 0.0}}}}});
+  e.result("hinge_moment", {{"units", "N m"}, {"component", "y"}, {"frame", "elevator"}, {"reference_values", {{"moment_center", "elevator_origin"}}}});
+  for (const double d : {-10.0, 0.0, 10.0}) {
+    const double a = d * std::acos(-1.0) / 180;
+    e.add_run({{"deflection", d}, {"elevator_chord", Reals{std::cos(a), 0, -std::sin(a)}}, {"hinge_moment", -3 * d}});
+  }
+  e.close();
+  const gamut::OpenStudy f = gamut::open_study("case_elevator.gamut");
+  CHECK(f.values(f.describe("elevator").origin).values == (Reals{6, 0, 0.5}) && f.describe("elevator_origin").units == "m");
+  CHECK(f.values("fin_y_axis").values == (Reals{0, 0, 1}) && f.describe("fin_y_axis").units == "1" && f.describe("fin").origin.empty());
+
+  const Texts along{"r", "theta", "x"};
+  const gamut::Entries field{{"units", "m/s"}, {"mesh", "blade"}, {"at", "node"}, {"vector", along}, {"frame", "rotor"}};
+  gamut::NewStudy b = with_input("case_blade.gamut", "time", "s", "time");
+  b.frame("casing", {{"cylindrical_axis", "x"}});
+  b.frame("rotor", {{"parent", "casing"}, {"origin", "same"}, {"cylindrical_axis", "x"}, {"description", "turns with the blades"},
+                    {"axes", {{"x", "same"}, {"y", "rotor_y"}, {"z", "rotor_z"}}}});
+  b.input("speed", {{"units", "rad/s"}, {"role", "condition"}});
+  b.mesh("blade", {{"units", "m"}, {"frame", "rotor"}});
+  b.result("w", field);
+  b.result("c", field);
+  const Reals radius{0.5, 0.6, 0.7};
+  Reals w, c;
+  for (const double at : radius) {
+    w.insert(w.end(), {0, -100, 150});
+    c.insert(c.end(), {0, -100 + 800 * at, 150});
+  }
+  for (const double t : {0.0, 0.001}) {
+    const double cs = std::cos(800 * t), sn = std::sin(800 * t);
+    b.add_run({{"time", t}, {"speed", 800.0}, {"rotor_y", Reals{0, cs, sn}}, {"rotor_z", Reals{0, -sn, cs}},
+               {"w", gamut::Array<double>{{3, 3}, w}}, {"c", gamut::Array<double>{{3, 3}, c}}}, triangle({0, .5, 0, 0, 0, .6, .1, .7, 0}));
+  }
+  b.close();
+  const gamut::OpenStudy g = gamut::open_study("case_blade.gamut");
+  CHECK(g.describe("w").directions == along && g.describe("w").components == (Texts{"w_r", "w_theta", "w_x"}));
+  CHECK(g.describe("rotor").cylindrical_axis == "x" && g.describe("rotor").description == "turns with the blades");
+  const gamut::Data there = g.mesh("blade", gamut::row(1)).point_data.at("c");
+  CHECK(there.frame == "rotor" && there.directions == along && there.as<double>().values == c);
+}
+
+// Meshes with two coordinates, by run and by column.
+void test_meshes_in_a_frame() {
+  const gamut::Mesh wall = triangle({0, 1, 1, 1, 1, 2}, 2), section = triangle({0, 0, 1, 0, .3, .1}, 2);
+  gamut::NewStudy s = with_input("case_sections.gamut", "mach");
+  s.frame("duct", {{"cylindrical_axis", "x"}});
+  s.frame("body", "x aft, y to starboard, z up");
+  s.mesh("wall", {{"units", "m"}, {"frame", "duct"}, {"coordinates", {"r", "x"}}});
+  s.mesh("section", {{"units", "m"}, {"frame", "body"}, {"coordinates", {"x", "z"}}, {"varies", "points"}});
+  s.result("u", {{"units", "m/s"}, {"mesh", "wall"}, {"at", "node"}, {"vector", {"r", "theta", "x"}}, {"frame", "duct"}});
+  s.result("v", {{"units", "m/s"}, {"mesh", "wall"}, {"at", "node"}, {"vector", {"r", "x"}}});
+  s.result("lone", {{"units", "Pa"}, {"mesh", "section"}, {"at", "node"}, {"component", "x"}, {"frame", "body"}});
+  const gamut::Run run{{"mach", .3}, {"u", gamut::Array<double>{{3, 3}, Reals(9, 1)}}, {"v", gamut::Array<double>{{3, 2}, Reals(6, 2)}},
+                       {"lone", Reals{1, 2, 3}}};
+  s.add_run(run, {{"wall", wall}, {"section", section}});
+  gamut::Mesh turned = wall;
+  turned.frame = "duct";
+  turned.coordinates = {"x", "r"};
+  CHECK(refused("wall is along x and r where it comes from, and is declared along r and x", [&] { s.add_run(run, {{"wall", turned}, {"section", section}}); }));
+  s.close();
+  const gamut::OpenStudy r = gamut::open_study("case_sections.gamut");
+  CHECK(r.describe("wall").coordinates == (Texts{"r", "x"}) && r.describe("section").coordinates == (Texts{"x", "z"}));
+  // What names no frame is along the coordinates of its mesh, and so of its frame.
+  CHECK(r.describe("v").frame == "duct" && r.describe("v_r").component == "r");
+  const gamut::Mesh back = r.mesh("section", gamut::row(0));
+  CHECK(back.frame == "body" && back.coordinates == (Texts{"x", "z"}));
+  CHECK(back.point_data.at("lone").frame == "body" && back.point_data.at("lone").directions == Texts{"x"});
+
+  gamut::NewStudy by = gamut::create_study(fresh("by.gamut"), "gamut/2");
+  by.n_rows(2);
+  const gamut::Entries placed{{"units", "m"}, {"frame", "duct"}, {"coordinates", {"r", "x"}}};
+  CHECK(refused("wall: \"duct\" is not declared as a frame", [&] { by.add_mesh("wall", wall, placed); }));
+  by.add_frame("duct", {{"cylindrical_axis", "x"}, {"description", "the outlet at x = 1"}});
+  CHECK(refused("say which of duct", [&] { by.add_mesh("wall", wall, {{"units", "m"}, {"frame", "duct"}}); }));
+  CHECK(refused("never negative", [&] { by.add_mesh("wall", triangle({1, 0, 1, 1, -2, 1}, 2), placed); }));
+  CHECK(refused("wall is along x and r where it comes from", [&] { by.add_mesh("wall", turned, placed); }));
+  by.add_mesh("wall", wall, placed);
+  gamut::Entries moving = placed;
+  moving.emplace("varies", "points");
+  CHECK(refused("moving is along x and r where it comes from", [&] { by.add_mesh("moving", {wall, turned}, moving); }));
+  by.add_mesh("moving", {wall, wall}, moving);
+  by.add_mesh("plain", wall, "m");
+  by.add_quantity("u", {{"units", "m/s"}, {"mesh", "wall"}, {"at", "node"}, {"vector", {"r", "x"}}, {"frame", "duct"}},
+                  gamut::Array<double>{{2, 3, 2}, Reals(12, 1)});
+  by.close();
+  const gamut::OpenStudy c = gamut::open_study("by.gamut");
+  CHECK(c.mesh("moving", gamut::row(1)).coordinates == (Texts{"r", "x"}) && c.describe("duct").description == "the outlet at x = 1");
+  CHECK(c.mesh("plain").frame.empty() && c.mesh("plain").coordinates.empty() && c.describe("u").frame == "duct");
+}
+
+// A mesh and the values on it say the frame that they come from.
+void test_a_mesh_from_another_study() {
+  const gamut::Mesh skin = triangle({0, 0, 0, 1, 0, 0, 0, 1, 0});
+  const gamut::Array<double> ones{{3, 3}, Reals(9, 1)};
+  const auto study = [&](const std::string& path, const char* frame, const Texts& along, const char* of) {
+    gamut::NewStudy s = with_input(path);
+    s.frame("body", "as told");
+    s.frame("store", "as told");
+    s.mesh("skin", frame != nullptr ? gamut::Entries{{"units", "m"}, {"frame", frame}} : gamut::Entries("m"));
+    gamut::Entries shear{{"units", "Pa"}, {"at", "node"}, {"vector", along}};
+    if (of != nullptr) shear.emplace("frame", of);
+    s.result("shear", shear);
+    return s;
+  };
+  const Texts down{"x", "y", "-z"};
+  gamut::NewStudy a = study("from.gamut", "store", down, "store");
+  a.add_run({{"a", 1.0}, {"shear", ones}}, skin);
+  a.close();
+  const gamut::Mesh there = gamut::open_study("from.gamut").mesh("", gamut::row(0));
+  CHECK(there.point_data.at("shear").frame == "store" && there.point_data.at("shear").directions == down);
+  gamut::NewStudy same = study("to.gamut", "store", down, "store");
+  same.add_run({{"a", 1.0}}, there);
+  same.close();
+
+  gamut::NewStudy b = study("to.gamut", "body", down, "body");
+  CHECK(refused("skin is in the frame store where it comes from, and is declared in the frame body", [&] { b.add_run({{"a", 1.0}}, there); }));
+  gamut::Mesh moved = there;
+  moved.frame = "body";
+  CHECK(refused("shear is in the frame store where it comes from, and is declared in the frame body", [&] { b.add_run({{"a", 1.0}}, moved); }));
+  moved.point_data["shear"] = ones;                    // new values, of which nothing is known
+  b.add_run({{"a", 1.0}}, moved);
+  b.close();
+
+  gamut::NewStudy c = study("to.gamut", "store", kXyz, nullptr);
+  CHECK(refused("shear is along x, y and -z where it comes from, and is declared along x, y and z", [&] { c.add_run({{"a", 1.0}}, there); }));
+  gamut::NewStudy d = study("to.gamut", nullptr, kXyz, nullptr);
+  gamut::Mesh outline = there;
+  outline.point_data.clear();
+  const gamut::Run run{{"a", 1.0}, {"shear", ones}};
+  CHECK(refused("in the frame store where it comes from, and is declared without a frame", [&] { d.add_run(run, outline); }));
+  d.add_run(run, skin);
+  d.close();
+
+  gamut::NewStudy old = gamut::create_study(fresh("to_1.gamut"), "gamut/1");
+  old.input("a", {{"units", "1"}, {"role", "design"}});
+  old.mesh("mesh", "m");
+  old.result("shear", {{"units", "Pa"}, {"at", "node"}, {"vector", kXyz}});
+  CHECK(refused("declared without a frame", [&] { old.add_run(run, outline); }));
+  old.add_run(run, skin);
+  old.close();
+
+  gamut::NewStudy f = gamut::create_study(fresh("to.gamut"), "gamut/2");
+  f.n_rows(1);
+  f.add_frame("body", "as told");
+  f.add_frame("store", "as told");
+  CHECK(refused("skin is in the frame store", [&] { f.add_mesh("skin", outline, {{"units", "m"}, {"frame", "body"}}); }));
+  f.add_mesh("skin", outline, {{"units", "m"}, {"frame", "store"}});
+  f.close();
+}
+
+void test_what_frames_are_refused_for() {
+  const auto declared = [](const std::string& words, const std::function<void(gamut::NewStudy&)>& f) {
+    gamut::NewStudy s = with_input("refused.gamut");
+    s.frame("b", "x aft");
+    const bool said = refused(words, [&] {
+      f(s);
+      s.start();
+    });
+    return said && !std::filesystem::exists("refused.gamut");
+  };
+  CHECK(declared("f: a vector that is not on a mesh needs the frame", [](auto& s) { s.result("f", {{"units", "N"}, {"vector", {"x", "y", "z"}}}); }));
+  CHECK(declared("f: \"bdy\" is not declared as a frame; the frames are b", [](auto& s) { s.result("f", vector_in("bdy", "N")); }));
+  CHECK(declared("c: \"d\" is not declared as a frame", [](auto& s) { s.frame("c", {{"parent", "d"}}); }));
+  CHECK(declared("its axes are left-handed", [](auto& s) {
+    s.frame("c", {{"parent", "b"}, {"axes", {{"x", "same"}, {"y", "same"}, {"z", {0.0, 0.0, -1.0}}}}});
+  }));
+  CHECK(declared("c: its x axis, \"c_x_axis\", has the length 2", [](auto& s) { s.frame("c", {{"parent", "b"}, {"axes", {{"x", {2.0, 0.0, 0.0}}}}}); }));
+  CHECK(declared("An angle is turned into directions first", [](auto& s) { s.frame("c", {{"parent", "b"}, {"axes", {{"x", 4.0}}}}); }));
+  CHECK(declared("Axes are given as directions, not as angles", [](auto& s) { s.frame("c", {{"parent", "b"}, {"angles", {0.0, 10.0, 0.0}}}); }));
+  CHECK(declared("c: axes gives the direction of each axis by its letter", [](auto& s) { s.frame("c", {{"parent", "b"}, {"axes", {"x", "same"}}}); }));
+  CHECK(declared("the axes of a frame are x, y and z, not \"r\"", [](auto& s) { s.frame("c", {{"parent", "b"}, {"axes", {{"r", "same"}}}}); }));
+  CHECK(declared("c: its origin is three numbers without units", [](auto& s) { s.frame("c", {{"parent", "b"}, {"origin", {1.0, 0.0, 0.0}}}); }));
+  CHECK(declared("the reference value area is the name of a constant", [](auto& s) { s.result("f", {{"units", "1"}, {"reference_values", {{"area", 12.5}}}}); }));
+  CHECK(declared("which is no constant, quantity or vector", [](auto& s) { s.result("f", {{"units", "1"}, {"reference_values", {{"area", "Sref"}}}}); }));
+  CHECK(declared("value needs 3 numbers, along x, y and z", [](auto& s) { s.constant("h", Reals{1, 2}, vector_in("b", "m")); }));
+  // One pair of braces too few: two names are no value with its units.
+  CHECK(declared("a pair in braces is numbers with their units", [](auto& s) {
+    s.result("f", {{"units", "1"}, {"reference_values", {gamut::Entry("area"), "area"}}});
+  }));
+  CHECK(declared("reference_values gives the name of each by a word", [](auto& s) { s.result("f", {{"units", "1"}, {"reference_values", {"area", "area"}}}); }));
+  // Two entries of one name, and a "/", which the core would read as a dictionary's.
+  CHECK(declared("area is given twice", [](auto& s) { s.result("f", {{"units", "1"}, {"reference_values", {{"area", "a"}, {"area", "b"}}}}); }));
+  CHECK(declared("\"a/b\" in reference_values has a \"/\"", [](auto& s) { s.result("f", {{"units", "1"}, {"reference_values", {{"a/b", "a"}}}}); }));
+
+  // gamut/1 has none of it.
+  const auto one = [](const std::string& words, const std::function<void(gamut::NewStudy&)>& f) {
+    gamut::NewStudy s = gamut::create_study(fresh("refused_1.gamut"), "gamut/1");
+    return refused(words + "; use format gamut/2", [&] {
+      f(s);
+      s.start();
+    });
+  };
+  CHECK(one("b: gamut/1 has no frames", [](auto& s) { s.frame("b", "x aft"); }));
+  CHECK(one("f: gamut/1 has no frames", [](auto& s) { s.result("f", {{"units", "1"}, {"component", "x"}, {"frame", "b"}}); }));
+  CHECK(one("f: gamut/1 has no frames", [](auto& s) { s.result("f", vector_in("b", "1")); }));
+  CHECK(one("f: gamut/1 has no reference values", [](auto& s) { s.result("f", {{"units", "1"}, {"reference_values", kMadeWith}}); }));
+  CHECK(one("f: gamut/1 has no constant that is a vector", [](auto& s) { s.constant("f", {1.0, 2.0, 3.0}, {{"units", "1"}, {"vector", {"x", "y", "z"}}}); }));
+  CHECK(one("mesh: gamut/1 has no frames", [](auto& s) { s.mesh("mesh", {{"units", "m"}, {"frame", "b"}}); }));
+}
+
 // Every other name of a list in braces, which a std::map would drop.
 void test_given_twice(const std::string& format) {
   gamut::NewStudy s = gamut::create_study(fresh("twice.gamut"), format);
@@ -1121,6 +1668,14 @@ int run_all() {
   RUN(test_runs_without_a_mesh());
   RUN(test_columns());
   RUN(test_c());
+  RUN(test_frames());
+  RUN(test_forces_in_a_frame());
+  RUN(test_a_balance());
+  RUN(test_wind_axes());
+  RUN(test_frames_that_move());
+  RUN(test_meshes_in_a_frame());
+  RUN(test_a_mesh_from_another_study());
+  RUN(test_what_frames_are_refused_for());
   RUN(test_opening());
   RUN(test_notes_of_a_joined_file());
   RUN(test_units());

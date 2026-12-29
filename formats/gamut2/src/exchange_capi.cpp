@@ -15,6 +15,7 @@
 
 #include "capi_common.hpp"
 #include "exchange_capi.hpp"
+#include "frames.hpp"
 #include "identify.hpp"
 #include "notice.hpp"
 #include "publish.hpp"
@@ -340,6 +341,7 @@ auto shown_slot(S& study, const std::string& name) -> decltype(&study.axes.front
   look(study.correspondences);
   look(study.labels);
   look(study.mesh_labels);
+  look(study.frames);
   need(found != nullptr, "the study has nothing named \"" + name + "\"");
   return found;
 }
@@ -1473,6 +1475,11 @@ int gamut_exchange_quantity_component(const gamut_exchange* s, int64_t index, in
       put(present, 0);
       return 0;
     }
+    // Who asks here takes x, y and z for the coordinates of the support.
+    need(ex::component_without_frames(study_of(s), quantity_at(s, index)),
+         "\"" + quantity_at(s, index).name + "\" is along " + c.axis +
+             (c.frame.empty() ? " of a support that names its coordinates" : " of the frame \"" + c.frame + "\"") +
+             "; gamut_exchange_quantity_frame_component describes it");
     text_fits(c.vector, vector, vector_size, "the vector");
     text_fits(c.axis, axis, axis_size, "the component axis");
     put(present, 1);
@@ -2114,6 +2121,7 @@ int gamut_exchange_count(const gamut_exchange* s, int what, int64_t* n, gamut_er
       case GAMUT_EXCHANGE_AXES: put(n, count_of(study.axes.size())); break;
       case GAMUT_EXCHANGE_ROW_LABELS: put(n, count_of(study.labels.size())); break;
       case GAMUT_EXCHANGE_MESH_LABELS: put(n, count_of(study.mesh_labels.size())); break;
+      case GAMUT_EXCHANGE_FRAMES: put(n, count_of(study.frames.size())); break;
       default: throw Error("", "collection " + std::to_string(what) + " is unknown");
     }
     return 0;
@@ -2146,6 +2154,7 @@ int gamut_exchange_find(const gamut_exchange* s, int what, const char* name, int
       case GAMUT_EXCHANGE_AXES: search(study.axes, "axis"); break;
       case GAMUT_EXCHANGE_ROW_LABELS: search(study.labels, "row label"); break;
       case GAMUT_EXCHANGE_MESH_LABELS: search(study.mesh_labels, "mesh label"); break;
+      case GAMUT_EXCHANGE_FRAMES: search(study.frames, "frame"); break;
       default: throw Error("", "collection " + std::to_string(what) + " is unknown");
     }
     return 0;

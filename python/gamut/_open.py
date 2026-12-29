@@ -237,8 +237,8 @@ class OpenStudy:
         """The names of one kind: "inputs", "results", "other" (quantities
         whose producer said neither), "labels" (with those that are inputs, of the role
         "design" or "condition"), "constants", "meshes",
-        "mesh_labels", "axes", "vectors" (fields that are the components of one)
-        or "correspondences".
+        "mesh_labels", "axes", "vectors" (quantities that are the components of one),
+        "correspondences" or "frames".
         The inputs of a gamut/1 model come in the order in which it reads them, and
         of a file with several models in that of the first."""
         return _lib.strings_out("gamut_study_names", self._view(), b(kind))
@@ -250,11 +250,16 @@ class OpenStudy:
         A quantity or label has `units`; `at`, "row", "node" or "cell", None for a
         constant; `mesh`; `role`, of an input or label or "result"; `dtype`;
         `bounds`; `axes`; `categories`; `relation`, what it is the standard
-        deviation, quantile or derivative of; `vector` and `component`; `run_group`;
-        `long_name` and `description`. A vector has `components`. A mesh has
+        deviation, quantile or derivative of; `vector` and `component`; `frame`, whose direction
+        the component is; `reference_values`, the names of what it was made with; `run_group`;
+        `long_name` and `description`. A vector has `components`, and `directions`, those of its
+        columns. A mesh has
         `units`, `dimensions`, `varies` (None where it is the same in every row,
         "points" or "mesh"), `n_shapes`, `n_points` and `n_cells`, and
-        `positions`, the vector whose components are its points, if any. A field
+        `positions`, the vector whose components are its points, if any, and `frame` and
+        `coordinates`, which of the coordinates of that frame they are. A frame has `parent`,
+        `origin`, `axes` and `cylindrical_axis`: the names of the vectors that hold its origin and its axes, or
+        "same" for that of the parent. A field
         that does not apply is None, and is no entry of the dictionary."""
         return Info(self._facts(name))
 
@@ -406,7 +411,8 @@ class OpenStudy:
              *map(_pointer, (points, ids, types, offsets, connectivity, cell_ids)))
         out = Mesh(points, (types, offsets, connectivity), point_ids=ids, cell_ids=cell_ids)
         out.name = name or self.names("meshes")[0]
-        out.units = self._facts(out.name)["units"]
+        facts = self._facts(out.name)
+        out.units, out.frame, out.coordinates = facts["units"], facts["frame"], facts["coordinates"]
         out.shape_id = shape.value if has_shape.value else None
         if which == _OF_ROW:
             on = {where: _lib.strings_out("gamut_study_mesh_data", core, b(out.name), b(where))
@@ -424,6 +430,10 @@ class OpenStudy:
             out.cell_data = _Data(mesh=out, what="cell", names=on["cell"], read=read)
             described = {field: self._facts(field) for names in on.values() for field in names}
             out._units = {field: d["units"] for field, d in described.items() if d["units"]}
+            out._along = {field: (d["frame"], d["directions"], d["components"]) for field, d in described.items()
+                          if d.get("directions") and d["frame"]}
+            out._from = {field: (d.get("frame"), d.get("directions") or [d["component"]]) for field, d in described.items()
+                         if d.get("directions") or d.get("component")}
         return out
 
 

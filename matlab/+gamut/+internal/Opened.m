@@ -22,8 +22,9 @@ classdef (Abstract) Opened < gamut.internal.Reads
         function v = names(s, kind)
             %NAMES The names of one kind, a cell column: 'inputs', 'results',
             %   'other' (quantities whose producer said neither), 'labels',
-            %   'constants', 'meshes', 'mesh_labels', 'axes', 'vectors' (fields
-            %   that are the components of one) or 'correspondences'. A gamut/1
+            %   'constants', 'meshes', 'mesh_labels', 'axes', 'vectors'
+            %   (quantities that are the components of one), 'correspondences' or
+            %   'frames'. A gamut/1
             %   study also takes 'parameters', 'arrays', 'scalars',
             %   'node_fields', 'cell_fields', 'node_labels', 'cell_labels',
             %   'tables' and 'models', each by alphabet. The 'inputs' of a gamut/1
@@ -40,12 +41,19 @@ classdef (Abstract) Opened < gamut.internal.Reads
             %   for a constant; mesh; role, of an input or a label, or
             %   'result'; dtype; bounds, [lower upper]; axes; categories;
             %   relation, a struct that says what it is the standard deviation,
-            %   quantile or derivative of; vector and component; runGroup;
-            %   longName and description. A vector has components. A mesh has
+            %   quantile or derivative of; vector and component; frame, whose
+            %   direction the component is; referenceValues, a struct of the names
+            %   of what it was made with, by the producer's words; runGroup;
+            %   longName and description. A vector has components, and directions,
+            %   those of its columns. A mesh has
             %   units; dimensions; varies, [] where it is the same in every row,
             %   'points' or 'mesh'; nShapes, nPoints and nCells; and positions,
-            %   the vector whose components are its points, if any. Lists of
-            %   names are cell columns.
+            %   the vector whose components are its points, if any; and frame and
+            %   coordinates, which of the coordinates of that frame they are. A
+            %   frame has parent, origin, axes, a struct of x, y and z, and
+            %   cylindricalAxis: the names of the vectors that hold its origin and
+            %   its axes, or 'same' for that of the parent. Lists of names are cell
+            %   columns.
             if nargin < 2, name = ''; end
             d = s.ask('study_describe', name);
         end

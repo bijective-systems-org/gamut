@@ -356,4 +356,4 @@ Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/exampl
 [Run the examples](README.md#run-the-examples) with
 `examples/12_missing_values.py` in Python or `missing` in the other languages.
 
-Next: [studies larger than memory](large-studies.md).
+Next: [frames](13-frames.md).

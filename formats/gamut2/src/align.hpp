@@ -102,6 +102,14 @@ enum class Bounds { Both, Within };
 std::string other_role(const RowLabel& base, const std::string& role, const std::string& which);
 void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds);
 
+// What gives numbers their meaning is the same in both files, and what one of them leaves out the
+// other leaves out too: nobody but its writer can say that the words of one hold for the numbers of the
+// other. Of a frame that is its description and all its parts, of a support the frame that it is in.
+void same_frame(const Frame& base, const Frame& batch);
+void same_placement(const Support& base, const Support& batch);
+// The same frames, each alike.
+void same_frames(const std::vector<Frame>& base, const std::vector<Frame>& batch);
+
 // The batch in the terms of the base, before the two are compared: the codes of a label with
 // categories mean the base's, by the names of the categories, with those that only the batch
 // has after them; codes are stored as the base stores them; and floating-point values of

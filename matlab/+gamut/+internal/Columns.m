@@ -38,11 +38,14 @@ classdef (Abstract) Columns < handle
             %   mesh. mesh gives the cells, and its own points are a shape to
             %   compare with, unless reference=false.
             %
+            %   frame names the frame that the points are in, and coordinates which
+            %   of its coordinates they have, as in gamut.create.
+            %
             %   longName and description say what it is, for people.
             [run, rows, held] = s.columns(); %#ok<ASGLU>
             what = char(name);
             o = gamut.internal.options(varargin, {'units', 'varies', 'shapeIds', 'shapeOfRow', 'group', ...
-                'positions', 'reference', 'counts', 'longName', 'description'}, 'addMesh');
+                'positions', 'reference', 'counts', 'frame', 'coordinates', 'longName', 'description'}, 'addMesh');
             [ids, o] = taken(o, 'shapeIds');
             [ofRow, o] = taken(o, 'shapeOfRow');
             [counts, o] = taken(o, 'counts');
@@ -102,6 +105,24 @@ classdef (Abstract) Columns < handle
             end
         end
 
+        function addFrame(s, name, varargin)
+            %ADDFRAME Adds a frame to a study written by column, by the words of
+            %   frames in gamut.create.
+            %
+            %       study.addFrame("body", "x aft, y to starboard, z up")
+            %       study.addFrame("wind", parent="body", origin="same", ...
+            %           axes=struct('x', "drag_direction", 'z', "lift_direction"))
+            %
+            %   It comes after its parent, and before the meshes and quantities
+            %   that name it. The vectors that hold its origin and its axes can
+            %   follow, with addQuantity, and are needed when the study is closed.
+            %   Numbers for an origin have units: origin={[6 0 0.5], "m"}.
+            [run, ~, held] = s.columns(); %#ok<ASGLU>
+            if mod(numel(varargin), 2) == 1, varargin = [{'description'}, varargin]; end
+            o = gamut.internal.options(varargin, {'description', 'parent', 'origin', 'axes', 'cylindricalAxis', 'longName'}, 'addFrame');
+            run('writer_declare', 'frame', name, o);
+        end
+
         function addQuantity(s, name, units, values, varargin)
             %ADDQUANTITY Adds a quantity for all rows to a study written by
             %   column.
@@ -135,13 +156,16 @@ classdef (Abstract) Columns < handle
             %   the warning gamut:remark says how many there are.
             %
             %   lower and upper are the bounds of an input, and runGroup the group
-            %   label of a time. of says what it describes, with statistic "std" or
-            %   "quantile", q and method, or withRespectTo an input. longName and
-            %   description say what it is, for people.
+            %   label of a time. frame, component and referenceValues, a struct such
+            %   as struct('area', "sref"), are those of gamut.create. of says what it
+            %   describes, with statistic "std" or "quantile", q and method, or
+            %   withRespectTo an input. longName and description say what it is,
+            %   for people.
             [run, rows, held] = s.columns(); %#ok<ASGLU>
             what = char(name);
             o = gamut.internal.options(varargin, {'role', 'mesh', 'at', 'axes', 'dtype', 'reasons', 'lower', 'upper', ...
-                'vector', 'of', 'statistic', 'q', 'method', 'withRespectTo', 'runGroup', 'longName', 'description'}, ...
+                'vector', 'frame', 'component', 'referenceValues', 'of', 'statistic', 'q', 'method', 'withRespectTo', ...
+                'runGroup', 'longName', 'description'}, ...
                 'addQuantity');
             [reasons, o] = taken(o, 'reasons');
             every = isOneWord(reasons);                  % for all that are NaN, in parts too

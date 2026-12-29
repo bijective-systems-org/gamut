@@ -24,6 +24,8 @@
 
 #include <deque>
 #include "../formats/gamut2/src/exchange_capi.hpp"
+#include "../formats/gamut2/src/frames.hpp"
+#include "../formats/gamut2/src/stored.hpp"
 
 namespace ex = gamut_core::exchange;
 using namespace gamut_core;
@@ -101,12 +103,12 @@ using Names = std::vector<std::string>;
 
 // --- What the names are ------------------------------------------------------
 
-// The vectors of a study: the fields that are the components of one, by
+// The vectors of a study: the quantities that are the components of one, by
 // direction, under a name that is no other object's.
 struct Vector {
   std::string name;
-  Names components;    // the fields, x first
-  Names directions;
+  Names components;    // the quantities, in the order r, theta, x, y, z
+  Names directions;    // "-z" for the opposite one
 };
 
 struct Vectors {
@@ -117,7 +119,9 @@ struct Vectors {
     const auto put = at.emplace(vector, all.size());
     if (put.second) all.push_back({vector, {}, {}});
     Vector& v = all[put.first->second];
-    const auto before = std::upper_bound(v.directions.begin(), v.directions.end(), axis);
+    const auto before = std::upper_bound(v.directions.begin(), v.directions.end(), axis, [](const std::string& a, const std::string& b) {
+      return ex::unsigned_direction(a) < ex::unsigned_direction(b);
+    });
     v.components.insert(v.components.begin() + (before - v.directions.begin()), field);
     v.directions.insert(before, axis);
   }
@@ -138,7 +142,8 @@ std::vector<Vector> vectors_of(const gamut_study& s) {
   }
   const ex::Study& m = s.study();
   for (const ex::Quantity& q : m.quantities) {
-    if (!q.component.empty()) out.add(q.component.vector, q.component.axis, q.name);
+    // One without a vector is a quantity of its own.
+    if (!q.component.vector.empty()) out.add(q.component.vector, q.component.axis, q.name);
   }
   std::set<std::string> held;
   if (!out.all.empty()) {
@@ -146,12 +151,12 @@ std::vector<Vector> vectors_of(const gamut_study& s) {
   }
   return out.without([&](const std::string& name) {
     return held.count(name) != 0 || m.find_support(name) || m.find_axis(name) || m.find_label(name) ||
-           m.find_mesh_label(name) || m.find_correspondence(name);
+           m.find_mesh_label(name) || m.find_correspondence(name) || m.find_frame(name);
   });
 }
 
 const char* const kKinds[] = {"inputs", "results",     "other", "labels",  "constants",
-                              "meshes", "mesh_labels", "axes",  "vectors", "correspondences"};
+                              "meshes", "mesh_labels", "axes",  "vectors", "correspondences", "frames"};
 
 template <class T>
 Names names_in(const std::vector<T>& items) {
@@ -200,6 +205,7 @@ Names names_two(const gamut_study& study, const std::string& kind) {
   if (kind == "labels") return names_in(s.labels);
   if (kind == "mesh_labels") return names_in(s.mesh_labels);
   if (kind == "correspondences") return names_in(s.correspondences);
+  if (kind == "frames") return names_in(s.frames);
   Names out;
   for (const ex::Quantity& q : s.quantities) {
     const char* is = q.association == ex::Association::Constant ? "constants"
@@ -266,7 +272,7 @@ Value bounds(const std::optional<double>& lower, const std::optional<double>& up
 Dict blank(const std::string& name) {
   Dict d;
   for (const char* key : {"units", "at", "mesh", "role", "dtype", "bounds", "length", "categories",
-                          "relation", "vector", "component", "components", "run_group", "round_bits",
+                          "relation", "vector", "component", "components", "frame", "reference_values", "run_group", "round_bits",
                           "long_name", "description"}) {
     d[key] = Value::null();
   }
@@ -335,6 +341,7 @@ Dict vector_of(const gamut_study& s, const std::vector<Vector>& all, const Vecto
   d["name"] = Value::text(v.name);
   d["vector"] = d["component"] = Value::null();
   d["components"] = strings_value(v.components);
+  d["directions"] = strings_value(v.directions);
   return d;
 }
 
@@ -355,7 +362,7 @@ Dict mesh_one(const Schema& s) {
   d["group"] = text(m.per_group());
   d["n_points"] = m.kind == "changing" ? Value::null() : count(m.n_nodes);
   d["n_cells"] = m.kind == "changing" ? Value::null() : count(m.n_cells);
-  d["positions"] = d["long_name"] = d["description"] = Value::null();
+  d["positions"] = d["frame"] = d["coordinates"] = d["long_name"] = d["description"] = Value::null();
   d["has_reference"] = Value::boolean(false);
   return d;
 }
@@ -442,12 +449,39 @@ Dict mesh_two(const ex::Support& m) {
   d["n_cells"] = m.changing() ? Value::null() : count(m.cells ? m.cells->ids.size() : 0);
   d["positions"] = text(m.position_vector);
   d["has_reference"] = Value::boolean(m.position_fields() && m.reference);
+  d["frame"] = text(m.frame);
+  d["coordinates"] = m.frame.empty() ? Value::null() : strings_value(m.directions);
   shown(d, m.shown);
+  return d;
+}
+
+// The frame that a quantity is along a direction of: its own, or for a component that names none that of its mesh.
+std::string frame_of(const ex::Study& m, const ex::Quantity& q) {
+  if (q.component.empty() || !q.component.frame.empty()) return q.component.frame;
+  const ex::Support* mesh = m.find_support(q.support);
+  return mesh == nullptr ? std::string() : mesh->frame;
+}
+
+Dict frame_two(const gamut_study& s, const ex::Frame& f) {
+  const ex::Study& m = s.study();
+  if (m.stored) m.stored->need_frame(static_cast<std::size_t>(&f - m.frames.data()));   // its axes, checked first
+  const auto part = [](const std::string& v) { return v == ex::kSameAsParent ? Value::text("same") : text(v); };
+  Dict d, axes;
+  for (std::size_t k = 0; k < 3; ++k) {
+    if (!f.axes[k].empty()) axes[std::string(1, "xyz"[k])] = part(f.axes[k]);
+  }
+  d["name"] = Value::text(f.name);
+  d["parent"] = text(f.parent);
+  d["origin"] = part(f.origin);
+  d["axes"] = axes.empty() ? Value::null() : Value::dict(std::move(axes));
+  d["cylindrical_axis"] = text(f.cylindrical_axis);
+  shown(d, f.shown);
   return d;
 }
 
 Dict describe_two(const gamut_study& s, const std::string& name) {
   const ex::Study& m = s.study();
+  if (const ex::Frame* f = m.find_frame(name)) return frame_two(s, *f);
   if (const ex::Support* x = m.find_support(name)) return mesh_two(*x);
   if (const ex::Axis* a = m.find_axis(name)) {
     Dict d;
@@ -482,6 +516,12 @@ Dict describe_two(const gamut_study& s, const std::string& name) {
                              q->relation.with_respect_to, "");
     put("vector", q->component.vector);
     put("component", q->component.axis);
+    put("frame", frame_of(m, *q));
+    if (!q->reference_values.empty()) {
+      Dict made;
+      for (const auto& [word, of] : q->reference_values) made[word] = Value::text(of);
+      d["reference_values"] = Value::dict(std::move(made));
+    }
     put("run_group", q->run_group.value_or(""));
     if (q->round_bits) d["round_bits"] = count(*q->round_bits);
     shown(d, q->shown);
@@ -806,6 +846,8 @@ Layout layout(const gamut_study& s, const std::string& name, std::optional<std::
       throw Error("", "\"" + name + "\" is a correspondence between two meshes, which has pairs of points and "
                           "no values", name);
     }
+    require(m.find_frame(name) == nullptr, "\"" + name + "\" is a frame, which has directions and no values; describe it for the names of the "
+                                               "vectors that hold its origin and its axes", name);
     no_name(s, name);
   }
   if (!out.mesh.empty()) {
@@ -1544,6 +1586,7 @@ std::string mesh_words(const Dict& d, std::size_t rows) {
     };
     counts = counted("n_points", "point") + (d.at("n_cells").as_int() > 0 ? counted("n_cells", "cell") : "");
   }
+  if (!or_empty(d.at("frame")).empty()) counts += ", its points in " + listed(d.at("coordinates").items(), ",") + " of " + or_empty(d.at("frame"));
   if (varies.empty()) return "the same in every row" + counts;
   if (!or_empty(d.at("positions")).empty()) {
     return "same points and cells, positions given by " + or_empty(d.at("positions")) + counts;
@@ -1554,9 +1597,14 @@ std::string mesh_words(const Dict& d, std::size_t rows) {
   return out;
 }
 
-// The value of a constant, or that it has one where it cannot be read.
+// The value of a constant, one for each component of a vector, or that it has one where it cannot be read.
 std::string constant_words(const gamut_study& s, const std::string& name) {
   try {
+    if (const auto v = find_vector(s, name)) {
+      std::string out;
+      for (const std::string& part : v->components) out += (out.empty() ? "" : ", ") + constant_words(s, part);
+      return out;
+    }
     const Request r = request(s, name, {nullptr, 0, "", nullptr, 0});
     if (r.l.dtype == DType::Int64) {
       std::int64_t v = 0;
@@ -1593,6 +1641,84 @@ std::string axis_words(const gamut_study& s, const std::string& name, const Dict
   } catch (const Error&) {
     return {};   // what else the file declares still prints
   }
+}
+
+// The components of a vector in a frame that one line can say, by the vector: they differ in nothing but their directions.
+// Those of a vector without a frame are lines of their own.
+std::map<std::string, std::string> on_one_line(const gamut_study& s) {
+  std::map<std::string, std::string> out;
+  if (s.one != nullptr) return out;
+  const ex::Study& m = s.study();
+  for (const Vector& v : vectors_of(s)) {
+    const ex::Quantity& first = *m.find_quantity(v.components.front());
+    if (frame_of(m, first).empty()) continue;
+    const bool alike = std::all_of(v.components.begin(), v.components.end(), [&](const std::string& part) {
+      const ex::Quantity& q = *m.find_quantity(part);
+      return q.role == first.role && ex::capi::stated_result(s.two, q) == ex::capi::stated_result(s.two, first) &&
+             q.lower == first.lower && q.upper == first.upper && q.run_group == first.run_group && q.values.dtype() == first.values.dtype() &&
+             q.relation.of.empty();
+    });
+    for (const std::string& part : v.components) {
+      if (alike) out[part] = v.name;
+    }
+  }
+  return out;
+}
+
+// What the vector `name` is to the frames: "the x axis of wind, written in body", or "".
+std::string use_words(const gamut_study& s, const std::string& name) {
+  Names uses;
+  std::string parent;
+  for (const ex::Frame& f : s.study().frames) {
+    if (f.origin == name) uses.push_back("the origin of " + f.name);
+    for (std::size_t k = 0; k < 3; ++k) {
+      if (f.axes[k] == name) uses.push_back(std::string("the ") + "xyz"[k] + " axis of " + f.name);
+    }
+    if (f.origin == name || std::find(f.axes.begin(), f.axes.end(), name) != f.axes.end()) parent = f.parent;
+  }
+  return uses.empty() ? std::string() : listed(uses) + ", written in " + parent;
+}
+
+// What a frame says of itself, and its description.
+std::string frame_words(const ex::Study& study, const ex::Frame& f) {
+  Names is;
+  const auto same = [](const std::string& v) { return v == ex::kSameAsParent; };
+  if (!f.parent.empty()) is.push_back("in " + f.parent);
+  if (!f.parent.empty()) is.push_back(f.origin.empty() ? "origin not stated" : same(f.origin) ? "same origin" : "origin " + f.origin);
+  // The third follows from two, and shows a sign that somebody meant otherwise.
+  const auto third = [&]() -> std::string {
+    if (std::count(f.axes.begin(), f.axes.end(), "") != 1) return {};
+    const std::size_t k = static_cast<std::size_t>(std::find(f.axes.begin(), f.axes.end(), "") - f.axes.begin()), i = (k + 1) % 3, j = (k + 2) % 3;
+    std::array<std::array<double, 3>, 3> at{};
+    for (const std::size_t a : {i, j}) {
+      if (same(f.axes[a])) {
+        at[a][a] = 1;
+        continue;
+      }
+      for (const ex::Quantity* q : ex::named_by(study, f.axes[a])) {
+        if (q->association != ex::Association::Constant) return std::string(1, "xyz"[k]) + " is " + "xyz"[i] + " cross " + "xyz"[j];
+        const auto c = static_cast<std::size_t>(q->component.axis[0] - 'x');
+        q->values.visit([&](const auto& v) { at[a][c] = static_cast<double>(v[0]); });
+      }
+    }
+    std::string out = std::string(1, "xyz"[k]) + " is then along ";
+    for (std::size_t c = 0; c < 3; ++c) {
+      const double v = at[i][(c + 1) % 3] * at[j][(c + 2) % 3] - at[i][(c + 2) % 3] * at[j][(c + 1) % 3];
+      char digits[32];
+      std::snprintf(digits, sizeof digits, "%.3g", v == 0 ? 0.0 : v);   // no -0
+      out += (c == 0 ? "" : " ") + std::string(digits);
+    }
+    return out;
+  };
+  for (std::size_t k = 0; k < 3; ++k) {
+    const std::string axis(1, "xyz"[k]);
+    if (!f.axes[k].empty()) is.push_back(same(f.axes[k]) ? "same " + axis : axis + " along " + f.axes[k]);
+  }
+  if (const std::string follows = third(); !follows.empty()) is.push_back(follows);
+  if (!f.cylindrical_axis.empty()) is.push_back("r and theta about " + f.cylindrical_axis);
+  // Its words are what says where the axes point, so they are not cut.
+  const std::string text = f.shown.description.empty() ? f.shown.name : f.shown.description, what = listed(is, ",");
+  return what.empty() && text.empty() ? "without a description" : what + (what.empty() || text.empty() ? "" : "; ") + text;
 }
 
 Names summary(const gamut_study& s) {
@@ -1657,13 +1783,18 @@ Names summary(const gamut_study& s) {
   const std::size_t shown_notes = notes.size() > 12 ? 10 : notes.size();
   for (std::size_t i = 0; i < shown_notes; ++i) origin.push_back({i == 0 ? "notes" : "", "", "", notes[i]});
   if (notes.size() > shown_notes) origin.push_back({"", "", "", "and " + std::to_string(notes.size() - shown_notes) + " more"});
+  const std::map<std::string, std::string> joined = on_one_line(s);
   std::size_t described = file.count("description") == 0 || or_empty(file.at("description")).empty() ? 0 : 1;
   for (const char* kind : {"inputs", "results", "other", "labels", "constants", "axes", "meshes", "mesh_labels",
                            "correspondences"}) {
     bool first = true;
     const Names labels = std::strcmp(kind, "inputs") == 0 ? names(s, "labels") : Names();
-    for (const std::string& name : names(s, kind)) {
-      if (std::find(labels.begin(), labels.end(), name) != labels.end()) continue;   // with the labels, by its role
+    std::set<std::string> told;
+    for (const std::string& each : names(s, kind)) {
+      if (std::find(labels.begin(), labels.end(), each) != labels.end()) continue;   // with the labels, by its role
+      const auto whole = joined.find(each);
+      const std::string& name = whole == joined.end() ? each : whole->second;
+      if (whole != joined.end() && !told.insert(name).second) continue;
       const Dict d = describe(s, name);
       if (d.count("description") != 0 && !or_empty(d.at("description")).empty()) ++described;
       Line l{first ? kind : "", name, d.count("units") ? or_empty(d.at("units")) : "", ""};
@@ -1704,7 +1835,13 @@ Names summary(const gamut_study& s) {
         if (!or_empty(d.at("vector")).empty()) {
           l.what += ", " + or_empty(d.at("component")) + " of " + or_empty(d.at("vector"));
         }
-        if (is == "other") l.what += ", input or result not stated";
+        const std::string frame = or_empty(d.at("frame")), use = one ? std::string() : use_words(s, name);
+        // An origin can lack a direction; an axis has them all.
+        if (!frame.empty() && (use.empty() || d.count("directions") == 0 || d.at("directions").items().size() < 3)) {
+          l.what += ", along " + (d.count("directions") != 0 ? listed(d.at("directions").items(), ",") : or_empty(d.at("component"))) + " of " + frame;
+        }
+        if (!use.empty()) l.what += ", " + use;
+        else if (is == "other") l.what += ", input or result not stated";
         if (d.at("relation").kind() == Value::Kind::Dict) {
           const Dict& r = d.at("relation").as_dict();
           const std::string statistic = or_empty(r.at("statistic")), of = or_empty(r.at("of"));
@@ -1712,6 +1849,11 @@ Names summary(const gamut_study& s) {
                     : statistic == "quantile" ? ", quantile " + (r.at("q").kind() == Value::Kind::Float
                                                                      ? format_f64(r.at("q").as_float()) : "") + " of " + of
                                               : ", derivative of " + of + " by " + or_empty(r.at("with_respect_to"));
+        }
+        if (d.at("reference_values").kind() == Value::Kind::Dict) {
+          Names made;
+          for (const auto& [word, of] : d.at("reference_values").as_dict()) made.push_back(of.as_text());
+          l.what += "; made with " + listed(made, ",");
         }
       }
       lines.push_back(std::move(l));
@@ -1723,7 +1865,10 @@ Names summary(const gamut_study& s) {
   Names missing;
   if (!one) {
     for (const ex::Quantity& q : s.study().quantities) {
-      if (!q.reasons.empty()) missing.push_back(q.name);
+      if (q.reasons.empty()) continue;
+      const auto whole = joined.find(q.name);
+      const std::string& called = whole == joined.end() ? q.name : whole->second;
+      if (std::find(missing.begin(), missing.end(), called) == missing.end()) missing.push_back(called);
     }
   }
   Names without;
@@ -1767,6 +1912,16 @@ Names summary(const gamut_study& s) {
   out.push_back(rows);
   for (const Line& l : lines) {
     out.push_back("  " + padded(l.kind, kinds + 2) + padded(l.name, wide + 2) + padded(l.units, units + 2) + l.what);
+  }
+  if (!one) {
+    const std::vector<ex::Frame>& frames = s.study().frames;
+    std::size_t longest = 0;
+    for (const ex::Frame& f : frames) longest = std::max(longest, characters(f.name));
+    for (std::size_t i = 0; i < frames.size(); ++i) {
+      std::string what = frame_words(s.study(), frames[i]);
+      std::replace(what.begin(), what.end(), '\n', ' ');
+      out.push_back("  " + padded(i == 0 ? "frames" : "", kinds + 2) + padded(frames[i].name, longest + 2) + what);
+    }
   }
   // Where a prediction comes from, and what the file says of itself, on one line each.
   for (Line& l : origin) {

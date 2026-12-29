@@ -75,8 +75,8 @@ impl Options {
         Options::default()
     }
 
-    /// The version that [`repack`] writes: "3.1", or "3.0" for a reader that has
-    /// Gamut 3.0. The other calls write 3.1 and refuse this.
+    /// The version that [`repack`] writes: the latest, or "3.0" for a reader that has
+    /// that one. The other calls refuse this.
     pub fn for_reader(self, version: &str) -> Options {
         self.with("for_reader", version.into())
     }
@@ -318,6 +318,7 @@ pub enum Collection {
     Axes,
     RowLabels,
     MeshLabels,
+    Frames,
 }
 
 impl Collection {
@@ -329,6 +330,7 @@ impl Collection {
             Collection::Axes => x::GAMUT_EXCHANGE_AXES,
             Collection::RowLabels => x::GAMUT_EXCHANGE_ROW_LABELS,
             Collection::MeshLabels => x::GAMUT_EXCHANGE_MESH_LABELS,
+            Collection::Frames => x::GAMUT_EXCHANGE_FRAMES,
         }
     }
 }
@@ -689,11 +691,45 @@ pub struct Relation {
 }
 
 /// A field's place in a vector: the vector's name and the coordinate axis,
-/// "x", "y" or "z", of its component.
+/// "x", "y" or "z", of its component. [`FrameComponent`] has those of a frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Component {
     pub vector: String,
     pub axis: String,
+}
+
+/// The origin or an axis of a [`Frame`] that is the one of its parent.
+pub const SAME: &str = "gamut_same";
+
+/// A coordinate frame: right-handed, its origin and axes given in its parent. A
+/// part that is not stated is `None`. The origin and the axes are names of vectors, or
+/// [`SAME`]. cylindrical_axis, "x", "y" or "z", is the axis that r and theta are about.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Frame {
+    pub parent: Option<String>,
+    pub origin: Option<String>,
+    pub x_axis: Option<String>,
+    pub y_axis: Option<String>,
+    pub z_axis: Option<String>,
+    pub cylindrical_axis: Option<String>,
+}
+
+/// The frame that the points of a support are in, and what each of their
+/// coordinates is there, in stored order, such as "x" and "z" or "x" and "r".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SupportFrame {
+    pub frame: String,
+    pub coordinates: Vec<String>,
+}
+
+/// A direction of a frame, "x", "y", "z", "r" or "theta", or one of them after a
+/// minus sign, and the vector that the quantity is a component of. Without a
+/// frame the direction is a coordinate of the quantity's support.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameComponent {
+    pub direction: String,
+    pub frame: Option<String>,
+    pub vector: Option<String>,
 }
 
 /// The claim that site `from_sites[k]` of `from_support` is site
@@ -987,6 +1023,25 @@ impl StudyView {
                             ptr::null_mut(),
                             ptr::null_mut(),
                             ptr::null_mut(),
+                            e,
+                        ),
+                        Collection::Frames => x::gamut_exchange_frame(
+                            s,
+                            i,
+                            p,
+                            NAME_SIZE,
+                            ptr::null_mut(),
+                            0,
+                            ptr::null_mut(),
+                            0,
+                            ptr::null_mut(),
+                            0,
+                            ptr::null_mut(),
+                            0,
+                            ptr::null_mut(),
+                            0,
+                            ptr::null_mut(),
+                            0,
                             e,
                         ),
                     }
@@ -1711,6 +1766,119 @@ impl StudyView {
         }))
     }
 
+    /// The component of any quantity, along a direction of a frame or a
+    /// coordinate of its support; `None` without one.
+    pub fn frame_component(&self, name: &str) -> Result<Option<FrameComponent>> {
+        let index = self.find(Collection::Quantities, name)?;
+        let mut text = [[0u8; NAME_SIZE]; 3];
+        let mut present = 0;
+        let [vector, frame, direction] = &mut text;
+        call(|e| unsafe {
+            x::gamut_exchange_quantity_frame_component(
+                self.handle(),
+                index,
+                &mut present,
+                vector.as_mut_ptr().cast(),
+                NAME_SIZE,
+                frame.as_mut_ptr().cast(),
+                NAME_SIZE,
+                direction.as_mut_ptr().cast(),
+                NAME_SIZE,
+                e,
+            )
+        })?;
+        Ok((present != 0).then(|| FrameComponent {
+            direction: string(&text[2]),
+            frame: stated(&text[1]),
+            vector: stated(&text[0]),
+        }))
+    }
+
+    /// What a quantity was made with: the producer's word, such as "area", and the
+    /// name of the constant, quantity or vector.
+    pub fn reference_values(&self, name: &str) -> Result<BTreeMap<String, String>> {
+        let index = self.find(Collection::Quantities, name)?;
+        let mut n = 0;
+        call(|e| unsafe { x::gamut_exchange_reference_value_count(self.handle(), index, &mut n, e) })?;
+        (0..n)
+            .map(|k| {
+                let (mut word, mut value) = ([0u8; NAME_SIZE], [0u8; NAME_SIZE]);
+                call(|e| unsafe {
+                    x::gamut_exchange_reference_value(
+                        self.handle(),
+                        index,
+                        k,
+                        word.as_mut_ptr().cast(),
+                        NAME_SIZE,
+                        value.as_mut_ptr().cast(),
+                        NAME_SIZE,
+                        e,
+                    )
+                })?;
+                Ok((string(&word), string(&value)))
+            })
+            .collect()
+    }
+
+    /// A frame, by its name; [`Collection::Frames`] lists them.
+    pub fn frame(&self, name: &str) -> Result<Frame> {
+        let index = self.find(Collection::Frames, name)?;
+        let mut text = [[0u8; NAME_SIZE]; 6];
+        let [parent, origin, x_axis, y_axis, z_axis, cylindrical_axis] = &mut text;
+        call(|e| unsafe {
+            x::gamut_exchange_frame(
+                self.handle(),
+                index,
+                ptr::null_mut(),
+                0,
+                parent.as_mut_ptr().cast(),
+                NAME_SIZE,
+                origin.as_mut_ptr().cast(),
+                NAME_SIZE,
+                x_axis.as_mut_ptr().cast(),
+                NAME_SIZE,
+                y_axis.as_mut_ptr().cast(),
+                NAME_SIZE,
+                z_axis.as_mut_ptr().cast(),
+                NAME_SIZE,
+                cylindrical_axis.as_mut_ptr().cast(),
+                NAME_SIZE,
+                e,
+            )
+        })?;
+        Ok(Frame {
+            parent: stated(&text[0]),
+            origin: stated(&text[1]),
+            x_axis: stated(&text[2]),
+            y_axis: stated(&text[3]),
+            z_axis: stated(&text[4]),
+            cylindrical_axis: stated(&text[5]),
+        })
+    }
+
+    /// The frame of a support and its coordinates, where it states them.
+    pub fn support_frame(&self, name: &str) -> Result<Option<SupportFrame>> {
+        let index = self.find(Collection::Supports, name)?;
+        let (mut frame, mut coordinates) = ([0u8; NAME_SIZE], [0u8; NAME_SIZE]);
+        let mut present = 0;
+        call(|e| unsafe {
+            x::gamut_exchange_support_frame(
+                self.handle(),
+                index,
+                &mut present,
+                frame.as_mut_ptr().cast(),
+                NAME_SIZE,
+                coordinates.as_mut_ptr().cast(),
+                NAME_SIZE,
+                e,
+            )
+        })?;
+        Ok((present != 0).then(|| SupportFrame {
+            frame: string(&frame),
+            coordinates: string(&coordinates).split('/').map(str::to_owned).collect(),
+        }))
+    }
+
     /// The group label a time input names as its run group, when it names
     /// one.
     pub fn run_group(&self, name: &str) -> Result<Option<String>> {
@@ -2223,8 +2391,8 @@ impl Study {
         })
     }
 
-    /// A name for people, such as "L/D", for a support, axis, quantity, label
-    /// or correspondence; `None` removes it.
+    /// A name for people, such as "L/D", for a support, axis, quantity, label,
+    /// correspondence or frame; `None` removes it.
     pub fn set_long_name(&mut self, name: &str, display: Option<&str>) -> Result<()> {
         let (name, display) = (c(name)?, display.map(c).transpose()?);
         call(|e| unsafe {
@@ -2232,9 +2400,9 @@ impl Study {
         })
     }
 
-    /// What a support, axis, quantity, label or correspondence is, in words of
+    /// What a support, axis, quantity, label, correspondence or frame is, in words of
     /// at most 4096 bytes. Say what its name and units leave open: a sign
-    /// convention, gauge or absolute pressure, a coordinate frame, what a mean
+    /// convention, gauge or absolute pressure, the axes of a frame, what a mean
     /// or a standard deviation was taken over.
     pub fn set_description(&mut self, name: &str, description: Option<&str>) -> Result<()> {
         let (name, description) = (c(name)?, description.map(c).transpose()?);
@@ -2481,6 +2649,83 @@ impl Study {
                 name.as_ptr(),
                 or_null(&vector),
                 or_null(&axis),
+                e,
+            )
+        })
+    }
+
+    /// Adds a frame. Its parent and its vectors can come after it; what names the
+    /// frame cannot.
+    pub fn add_frame(&mut self, name: &str, frame: &Frame) -> Result<()> {
+        let part = |text: &Option<String>| text.as_deref().map(c).transpose();
+        let (name, parent, origin) = (c(name)?, part(&frame.parent)?, part(&frame.origin)?);
+        let (x_axis, y_axis, z_axis) = (part(&frame.x_axis)?, part(&frame.y_axis)?, part(&frame.z_axis)?);
+        let cylindrical_axis = part(&frame.cylindrical_axis)?;
+        call(|e| unsafe {
+            x::gamut_exchange_add_frame(
+                self.s,
+                name.as_ptr(),
+                or_null(&parent),
+                or_null(&origin),
+                or_null(&x_axis),
+                or_null(&y_axis),
+                or_null(&z_axis),
+                or_null(&cylindrical_axis),
+                e,
+            )
+        })
+    }
+
+    /// Says which frame the points of a support are in; `None` takes it back.
+    pub fn set_support_frame(&mut self, name: &str, placed: Option<&SupportFrame>) -> Result<()> {
+        let name = c(name)?;
+        let (frame, coordinates) = match placed {
+            Some(p) => (Some(c(&p.frame)?), Some(c(&p.coordinates.join("/"))?)),
+            None => (None, None),
+        };
+        call(|e| unsafe {
+            x::gamut_exchange_set_support_frame(
+                self.s,
+                name.as_ptr(),
+                or_null(&frame),
+                or_null(&coordinates),
+                e,
+            )
+        })
+    }
+
+    /// Says along which direction a quantity is given; `None` clears it.
+    pub fn set_frame_component(&mut self, name: &str, component: Option<&FrameComponent>) -> Result<()> {
+        let none = FrameComponent::default();
+        let k = component.unwrap_or(&none);
+        let (name, direction) = (c(name)?, component.map(|k| c(&k.direction)).transpose()?);
+        let frame = k.frame.as_deref().map(c).transpose()?;
+        let vector = k.vector.as_deref().map(c).transpose()?;
+        call(|e| unsafe {
+            x::gamut_exchange_set_frame_component(
+                self.s,
+                name.as_ptr(),
+                or_null(&vector),
+                or_null(&frame),
+                or_null(&direction),
+                e,
+            )
+        })
+    }
+
+    /// Replaces what a quantity, or every component of a vector, was made with; an
+    /// empty map clears it.
+    pub fn set_reference_values(&mut self, name: &str, values: &BTreeMap<String, String>) -> Result<()> {
+        let name = c(name)?;
+        let words = values.keys().map(|word| c(word)).collect::<Result<Vec<_>>>()?;
+        let names = values.values().map(|value| c(value)).collect::<Result<Vec<_>>>()?;
+        call(|e| unsafe {
+            x::gamut_exchange_set_reference_values(
+                self.s,
+                name.as_ptr(),
+                pointers(&words).as_ptr(),
+                pointers(&names).as_ptr(),
+                count(words.len()),
                 e,
             )
         })
@@ -3550,6 +3795,10 @@ fn or_null(s: &Option<CString>) -> *const c_char {
 fn string(buffer: &[u8]) -> String {
     let end = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
     String::from_utf8_lossy(&buffer[..end]).into_owned()
+}
+// The same of a part that is empty where it is not stated.
+fn stated(buffer: &[u8]) -> Option<String> {
+    Some(string(buffer)).filter(|text| !text.is_empty())
 }
 
 // A label's n dictionary entries in order, as `read` copies entry k into a

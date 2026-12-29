@@ -59,8 +59,8 @@ GAMUT_API int gamut_study_find_rows(const gamut_study* s, const int64_t* ids, in
 /* The names of one kind: "inputs", "results", "other" (quantities whose
  * producer said neither), "labels" (with those that are inputs, of the role
  * "design" or "condition"), "constants", "meshes", "mesh_labels",
- * "axes", "vectors" (fields that are the components of one) or
- * "correspondences".  The inputs of a gamut/1 model come in the order in which it reads
+ * "axes", "vectors" (quantities that are the components of one),
+ * "correspondences" or "frames".  The inputs of a gamut/1 model come in the order in which it reads
  * them, and of a file with several models in that of the first.  A gamut/1 study has one mesh at most, called "mesh", and
  * also the groups of gamut_names. */
 GAMUT_API int gamut_study_names(const gamut_study* s, const char* kind, gamut_strings** out,
@@ -73,12 +73,20 @@ GAMUT_API int gamut_study_names(const gamut_study* s, const char* kind, gamut_st
  * for a constant; mesh; role, of an input, a label, or "result"; dtype; bounds,
  * two numbers; axes, the names of the axes it has beside rows and mesh; length,
  * the values per row of a gamut/1 array; categories; relation, a dictionary of
- * of, statistic, q, method, with_respect_to and axis; vector and component of a
- * component; components of a vector; run_group; long_name; description.
+ * of, statistic, q, method, with_respect_to and axis; vector and component, the
+ * direction, of a component; components of a vector, and directions, those of its
+ * columns; frame, whose directions they are, which is that of the mesh where a component
+ * names none; reference_values, a dictionary of the names of what it was made with, by the
+ * producer's words; run_group; long_name; description.
  * A mesh: name; units; dimensions; varies, null where it is the same in every
  * row, "points" or "mesh"; positions, the vector whose components are its points;
  * has_reference; n_shapes; group; n_points and n_cells, null where they differ
- * from row to row; long_name; description.
+ * from row to row; frame, that its points are in, and coordinates, the names of
+ * theirs in that frame; long_name; description.
+ * A frame: name; parent, the frame that the rest is given in; origin and axes, a dictionary
+ * of x, y and z, each the name of a vector, or "same" for that of the parent, and left
+ * out where it is not stated; cylindrical_axis, that r and theta are about; long_name; description.
+ * It has no values.
  * An axis: name; units; kind, "coordinates", "labels" or "index"; length;
  * long_name; description.
  * The file: format; kind, "study", "prediction" or, of gamut/1, "model"; n_rows; its
@@ -202,9 +210,14 @@ GAMUT_API int gamut_writer_note(gamut_writer* w, const gamut_tree* notes, gamut_
  * kind "input" or "result": units; mesh, needed where the study has several; at,
  *   "node" or "cell" of a field ("node" unless given, where mesh is); dtype
  *   "float32", "float64" or "int64"; long_name; description; axes, names of
- *   declared axes; vector, the directions "x", "y", "z" of a field with one
- *   column for each.  Of an input: role, "design" for what is
- *   built, "time", or "condition" for everything else that is set; lower and upper; run_group, the group label of a time; length, the
+ *   declared axes; vector, the directions of its columns in the order "r", "theta",
+ *   "x", "y", "z", each a coordinate of its mesh or, with frame, a direction of
+ *   that frame, which can have a minus sign for the opposite one, as "-z"; or component, one
+ *   direction of frame that a single value is along; reference_values, a dictionary of names of
+ *   constants, of quantities with one value per row or of vectors of them, by words of the caller's.
+ *   With a frame a vector need not be on a mesh.  gamut/1 has no frames and no reference values.
+ *   Of an input: role, "design" for what is built, "time", or "condition" for everything else that
+ *   is set; lower and upper; run_group, the group label of a time; length, the
  *   values per row of an array in gamut/1.  Of a result: of, with statistic
  *   "std" or "quantile", q and method, or with_respect_to an input; axis, of a
  *   derivative by "coordinates" in gamut/1.
@@ -212,13 +225,25 @@ GAMUT_API int gamut_writer_note(gamut_writer* w, const gamut_tree* notes, gamut_
  *   description.
  * kind "mesh": units; varies, "points" or "mesh", or left out where every row
  *   has the same; group, a label of the role "group" whose categories each have
- *   one shape, stored once, which every run brings; long_name; description.
+ *   one shape, stored once, which every run brings; frame, that the points are in, with
+ *   coordinates, the names of theirs: of "x", "y", "z", all three unless given, or "r", alone or
+ *   followed by the cylindrical axis; long_name; description.
  *   gamut/1 has one, called "mesh".
  * kind "mesh_label": mesh; at; categories, without which a value is a whole
  *   number; long_name; description.  Its values come with the mesh.
- * kind "constant": value; units; dtype; long_name; description.
+ * kind "constant": value; units; dtype; vector with a value for each direction, component,
+ *   frame and reference_values as above; long_name; description.
  * kind "axis" (gamut/2): coordinates and units, or labels, or length; long_name;
- *   description. */
+ *   description.
+ * kind "frame" (gamut/2): a right-handed coordinate frame.  parent; origin and axes, given in the
+ *   parent: axes is a dictionary of any of x, y and z.  Each is the name of a vector, "same" for
+ *   that of the parent, or three numbers, a dictionary of value and units for an origin, which become the
+ *   constant <frame>_origin or <frame>_x_axis.  cylindrical_axis, "x", "y" or "z", that r and theta are
+ *   about; long_name; description.  An axis is a direction of length 1, and any two are at right
+ *   angles, within 0.002.  A vector that an axis names and nothing declares is declared by it, with one
+ *   value per row and no role, and every run gives it.  In a study written by column a
+ *   frame can also be declared after gamut_writer_rows or gamut_writer_of, after its parent and before
+ *   what names it; the vectors that it names can follow, and are needed when the study is finished. */
 GAMUT_API int gamut_writer_declare(gamut_writer* w, const char* kind, const char* name,
                                    const gamut_tree* entries, gamut_error* err);
 /* Ends the declarations and checks them together.  The first run or column does
@@ -260,6 +285,14 @@ GAMUT_API int gamut_writer_mesh(gamut_writer* w, const char* mesh, const char* u
                                 const int64_t* cell_offsets, int64_t n_corners,
                                 const int64_t* cell_connectivity, const int64_t* cell_ids,
                                 int has_shape_id, int64_t shape_id, gamut_error* err);
+/* The frame that a mesh of the caller is in, where the caller knows it, as from the study that it was read
+ * from: it must be the declared one, and so must the directions of the columns, or of the coordinates of
+ * its points.  where and name NULL are the points; otherwise "node" or "cell" and the values name on it.
+ * frame NULL is not known.  This only checks, before or after the mesh is given; while a mesh is written by
+ * column, it is that one.  gamut/1 has no frames, so any frame is refused. */
+GAMUT_API int gamut_writer_mesh_frame(gamut_writer* w, const char* mesh, const char* where, const char* name,
+                                      const char* frame, const char* const* directions, int64_t n_directions,
+                                      gamut_error* err);
 /* Or why the run has no such mesh, in the words of gamut_writer_text, where varies
  * is "mesh" (gamut/2).  The results on it are then left out, and gamut_study_values
  * gives the reason under the name of the mesh, one per row. */

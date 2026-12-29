@@ -13,7 +13,7 @@ The calls in short:
 | To do this | Call |
 |---|---|
 | Write a study, run by run | `study = gamut.create(path, inputs=..., results=..., meshes=...)`, `study.addRun(values, mesh=...)`, `study.close()` |
-| Write it a column at a time (`gamut/2`) | `gamut.create(path, format="gamut/2", nRows=n)`, `study.addMesh`, `addQuantity`, `addLabel` |
+| Write it a column at a time (`gamut/2`) | `gamut.create(path, format="gamut/2", nRows=n)`, `study.addMesh`, `addQuantity`, `addLabel`, `addFrame` |
 | Open a study of either format | `gamut.open(path)` |
 | Add runs to a `gamut/1` file | `gamut.open(path, mode="a")`, `study.addRun(values, mesh=...)` |
 | See what it holds | `disp(study)`, `study.names(kind)`, `study.describe(name)` |
@@ -37,12 +37,13 @@ place holds names that no field can have, such as `p-mean`.
 | Setting | What it declares |
 |---|---|
 | `inputs` | A struct with `units`; `role`, `"design"` for what is built, `"time"`, or `"condition"` for everything else that is set for the run, such as a speed or a mesh size; `lower` and `upper`, both or neither; `dtype`; `runGroup`, the group label of a time; in `gamut/1` also `length`, for an array of that many values per run |
-| `results` | The units alone, or a struct with `units`; for a field `at`, `"node"` or `"cell"`, and `mesh` where there are several; `vector`, its directions, such as `["x" "y" "z"]`; `dtype`; `of`, the result it describes, with `statistic` `"std"` or `"quantile"`, `q` and `method`, or with `withRespectTo` an input |
-| `meshes` | The units alone, or a struct with `units` and `varies`: `"points"` where the points move from run to run, `"mesh"` where each run has a mesh of its own, left out where every run has the same. Where runs share shapes, `group` names the label, of the role `"group"`, that says which shape each has: every run brings its mesh, and each shape is stored once. In `gamut/1`, which has one mesh, called `mesh`, also `dtype` |
+| `results` | The units alone, or a struct with `units`; for a field `at`, `"node"` or `"cell"`, and `mesh` where there are several; `vector`, its directions, such as `["x" "y" "z"]`; `frame`, whose directions these are, with `vector`, or with `component`, such as `"-z"`, for a single value; `referenceValues`, a struct of the names of what it was made with, `struct('area', 'sref')`; `dtype`; `of`, the result it describes, with `statistic` `"std"` or `"quantile"`, `q` and `method`, or with `withRespectTo` an input |
+| `meshes` | The units alone, or a struct with `units` and `varies`: `"points"` where the points move from run to run, `"mesh"` where each run has a mesh of its own, left out where every run has the same. Where runs share shapes, `group` names the label, of the role `"group"`, that says which shape each has: every run brings its mesh, and each shape is stored once. `frame`, that the points are in, and `coordinates`, which of its coordinates they have, such as `["x" "z"]`. In `gamut/1`, which has one mesh, called `mesh`, also `dtype` |
 | `labels` | The role alone, `"categorical"`, `"group"`, `"split"` or `"status"`, or a struct with `role` and `categories` |
 | `meshLabels` | Where the values are, `"node"` or `"cell"`, or a struct with `at`, `mesh` and `categories`. Without categories the values are whole numbers |
-| `constants` | The value and its units, `struct('area', {{2.5, 'm2'}})` |
+| `constants` | The value and its units, `struct('area', {{2.5, 'm2'}})`. In `gamut/2` a vector is a struct with `value`, `units`, `vector` and `frame` |
 | `axes` | `gamut/2`: `{coordinates, units}`, labels as a string array, or a length. An input or result names those it has in `axes` |
+| `frames` | `gamut/2`: coordinate frames, each its description alone, or a struct with `parent`, `origin`, `axes`, a struct of `x`, `y` and `z`, `cylindricalAxis`, `longName` and `description`. The origin and each axis is the name of a vector, `'same'` for that of the parent, or numbers: `[1 0 0]` for an axis, and `{[6 0 0.5], 'm'}` for an origin, in `struct()` in double braces ([frames](../guide/13-frames.md)) |
 | `notes` | Free public notes: text, `int64` or `double` |
 
 `dtype` is `"double"`, `"single"` or `"int64"`. Without it numbers are stored as
@@ -106,7 +107,7 @@ each result, as the warning `gamut:remark`.
 
 A run that is refused leaves nothing behind, and the study takes the next one. The points
 of a mesh from another study have units, and other units than those declared are
-refused.
+refused. So is another frame, for the points and for the vectors on the mesh.
 
 ### close
 
@@ -134,6 +135,7 @@ gives the mesh of row `k`, for meshes larger than memory. With `varies="mesh"`, 
 | `group` | A label of the rows, of the role `group`. There is one shape for each of its categories, in their order |
 | `counts` | With `varies="mesh"`, `{nPoints, nCells, nCorners}`: the points of each shape, the cells of each, and the length of all their connectivity together. Without it all shapes are held in memory to be counted |
 | `positions` | The vector that holds the points of each row, for a shape that a model predicts or that was measured. The points of `mesh` are then a shape to compare with, unless `reference=false` |
+| `frame`, `coordinates` | The frame that the points are in, and which of its coordinates they have |
 | `longName`, `description` | What it is, for people |
 
 ### addQuantity
@@ -153,7 +155,7 @@ can be the cell `{values, reasons}`. A `NaN` without a reason is stored as `"uns
 warning `gamut:remark` says how many there are.
 
 The other settings are the words of a declaration in `gamut.create`: `mesh`, `at`, `axes`,
-`dtype`, `lower`, `upper`, `vector`, `of`, `statistic`, `q`, `method`, `withRespectTo`,
+`dtype`, `lower`, `upper`, `vector`, `frame`, `component`, `referenceValues`, `of`, `statistic`, `q`, `method`, `withRespectTo`,
 `runGroup`, `longName` and `description`.
 
 ### addLabel
@@ -163,6 +165,13 @@ string array, a cell array of text, `categorical` or `logical`. With `mesh` and 
 for each node or cell of a mesh, as text or as whole numbers. `categories` lists those
 that come first, and others follow as they appear. A label that `gamut.create` declared
 needs only its values.
+
+### addFrame
+
+`study.addFrame(name, description, parent="body", origin="same", axes=struct('x', 'drag_direction'))`
+adds a frame, by the words of `frames` in `gamut.create`. The description can be left out. A frame comes
+after its parent and before the meshes and quantities that name it. The vectors that hold its
+origin and its axes can follow, and are needed at `close`.
 
 ## Reading
 
@@ -174,7 +183,7 @@ a `containers.Map`. `disp(study)`, or `study` without a semicolon, shows what it
 
 `study.names(kind)` gives the names of one kind as a cell column. The kinds are `'inputs'`,
 `'results'`, `'other'` (quantities whose producer said neither), `'labels'`, `'constants'`,
-`'meshes'`, `'mesh_labels'`, `'axes'`, `'vectors'` and `'correspondences'`.
+`'meshes'`, `'mesh_labels'`, `'axes'`, `'vectors'`, `'correspondences'` and `'frames'`.
 
 ### describe
 
@@ -183,8 +192,9 @@ struct. What does not apply is `[]`, and lists of names are cell columns.
 
 | Of | Fields |
 |---|---|
-| A quantity, label or vector | `units`; `at`, `'row'`, `'node'` or `'cell'`, `[]` for a constant; `mesh`; `role`; `dtype`; `bounds`, `[lower upper]`; `axes`; `length`; `categories`; `relation`, a struct with `of`, `statistic`, `q`, `method`, `withRespectTo` and `axis`; `vector` and `component`, or for a vector its `components`; `runGroup`; `longName`; `description` |
-| A mesh | `units`; `dimensions`; `varies`; `nPoints` and `nCells`, `[]` where they differ from row to row; `nShapes`; `group`; `positions`; `hasReference`; `longName`; `description` |
+| A quantity, label or vector | `units`; `at`, `'row'`, `'node'` or `'cell'`, `[]` for a constant; `mesh`; `role`; `dtype`; `bounds`, `[lower upper]`; `axes`; `length`; `categories`; `relation`, a struct with `of`, `statistic`, `q`, `method`, `withRespectTo` and `axis`; `vector` and `component`, or for a vector its `components` and `directions`; `frame`; `referenceValues`, a struct with the producer's words as its fields; `runGroup`; `longName`; `description` |
+| A mesh | `units`; `dimensions`; `varies`; `nPoints` and `nCells`, `[]` where they differ from row to row; `nShapes`; `group`; `positions`; `hasReference`; `frame`; `coordinates`; `longName`; `description` |
+| A frame | `parent`; `origin`; `axes`, a struct of `x`, `y` and `z`; `cylindricalAxis`; `longName`; `description` |
 | An axis | `units`; `kind`, `'coordinates'`, `'labels'` or `'index'`; `length`; `longName`; `description` |
 | The file | `format`; `kind`; `nRows`; its texts; and for `gamut/2` `fileId`, `versionId`, `revision` and where it comes from |
 
@@ -242,7 +252,8 @@ points alone.
 `pointData` and `cellData` have an array for each name, a value for each point or cell first,
 such as `m.cellData.pressure`. `pointIds` and `cellIds` are your own numbers, counted from 0 unless
 given. `nPoints` and `nCells` are the sizes. A mesh from a study also has the `units` of its points,
-its `name` there, and the `shapeId` of the stored shape it is. If you convert the points, set the
+its `name` there, the `shapeId` of the stored shape it is, and the `frame` of its points with their
+`coordinates`. If you convert the points, set the
 units with them: `m.points = m.points / 1000; m.units = 'm';`.
 
 The cells index the points, so a mesh of triangles is drawn by
@@ -389,13 +400,16 @@ from source, [build both gateways and set the MATLAB path](../install.md).
 | `exchange.open_study(path)`, `exchange.new_study()` | `gamutexchange.openStudy(path)`, `gamutexchange.newStudy()` |
 | `study.block(name, rows)`, `study.attribution()` | `study.block(name, rows)`, `study.attribution()` |
 | `study.block(name, rows, {"wall": (4, 5)})` | `study.block(name, rows, {'wall', 5:9})`, positions from 1 |
+| `study.add_frame(name, parent=..., axes=...)`, `study.frame(name)` | `study.addFrame(name, parent=..., axes=struct(...))`, `study.frame(name)` |
+| `study.set_support_frame`, `set_frame_component`, `set_reference_values` | `study.setSupportFrame`, `setFrameComponent`, `setReferenceValues` |
+| `study.support_frame(name)`, `frame_component`, `reference_values` | `study.supportFrame(name)`, `frameComponent`, `referenceValues` |
 | `study.create(path)` | `study.create(path)` |
 | `exchange.repack(source, path, for_reader="3.0")` | `gamutexchange.repack(source, path, 'forReader', '3.0')` |
 | `exchange.identify(path)` | `gamutexchange.identify(path)`: `'study'`, `'contract'`, `'v1_data'` or `'v1_model'` |
 
 **A `gamutexchange.Study` has its rows by ID**, as `rows` in `block` and `prepareRequest`. Its
 `values`, `reasons` and `mesh` take `rowIds` or `rowId`, and refuse a position. It takes `addMesh`,
-`addQuantity` and `addLabel` too, once `setRows` has given the rows. `gamut.OpenStudy(study)`
+`addQuantity`, `addLabel` and `addFrame` too, once `setRows` has given the rows. `gamut.OpenStudy(study)`
 gives the other calls of an open study, such as `describe` with a role, and `prepareRequest`,
 `createRevision` and `addResults` take either kind of study.
 

@@ -20,6 +20,10 @@ classdef Mesh
     %   there, and the shapeId of the stored shape it is, [] where it has none. Where
     %   units are set, a study takes the mesh only if they are those it declares, so
     %   change them with the points: m.points = m.points / 1000; m.units = 'm'.
+    %   A mesh from a study also has the frame that its points are in, and coordinates,
+    %   the names of theirs in that frame, where the study says so. A study that
+    %   declares another frame refuses the mesh, and the vectors that were read
+    %   with it until other numbers take their place.
     %
     %   The cells index the points, so a mesh of triangles is drawn by
     %       patch(Faces=reshape(m.cellConnectivity, 3, []).', Vertices=m.points, ...
@@ -35,6 +39,8 @@ classdef Mesh
         units = ''
         name = ''
         shapeId = []
+        frame = ''
+        coordinates = {}
     end
     properties (Dependent)
         pointIds
@@ -47,6 +53,11 @@ classdef Mesh
     properties (Hidden, SetAccess = private)
         OwnPointIds = []   % [] where they are counted
         OwnCellIds = []
+    end
+    properties (Hidden, SetAccess = {?gamut.internal.Reads})
+        % The frame and the directions of what is along any in the study it came from,
+        % by name.
+        From = struct('name', {}, 'frame', {}, 'directions', {})
     end
 
     methods
@@ -84,6 +95,8 @@ classdef Mesh
         function v = get.cellIds(m), v = ids(m.OwnCellIds, m.nCells); end
         function m = set.pointIds(m, v), m.OwnPointIds = own(v, 'pointIds', m.nPoints); end
         function m = set.cellIds(m, v), m.OwnCellIds = own(v, 'cellIds', m.nCells); end
+        function m = set.pointData(m, v), m = m.forget(m.pointData, v); m.pointData = v; end %#ok<MCSUP>
+        function m = set.cellData(m, v), m = m.forget(m.cellData, v); m.cellData = v; end %#ok<MCSUP>
         function n = get.nPoints(m), n = size(m.points, 1); end
         function n = get.nCells(m), n = numel(m.celltypes); end
 
@@ -93,8 +106,19 @@ classdef Mesh
             called = ''; in = '';
             if ~isempty(m.name), called = [' ''' char(m.name) '''']; end
             if ~isempty(m.units), in = [' in ' char(m.units)]; end
+            if ~isempty(m.frame), in = [in ', ' strjoin(cellstr(m.coordinates), ', ') ' of ' char(m.frame)]; end
             fprintf('Mesh%s\n  points      %d, %d coordinates each%s\n  cells       %d\n  point data  %s\n  cell data   %s\n', ...
                 called, m.nPoints, size(m.points, 2), in, m.nCells, listed(m.pointData), listed(m.cellData));
+        end
+    end
+
+    methods (Access = private)
+        function m = forget(m, old, new)
+            % Of an array that is put in the place of one from a study, nothing is known.
+            for k = numel(m.From):-1:1
+                name = m.From(k).name;
+                if isfield(old, name) && ~(isfield(new, name) && isequaln(new.(name), old.(name))), m.From(k) = []; end
+            end
         end
     end
 end

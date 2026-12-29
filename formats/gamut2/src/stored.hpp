@@ -146,6 +146,8 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
   void decide_row_label(const std::string& name) { use_label(name); }
   void decide_axis(std::size_t i) { axes_[i].check(); use_axis(i); }
   void decide_mesh_label(std::size_t i);
+  // Refuses the frame at `i` when what was checked of it failed.
+  void need_frame(std::size_t i) const { frames_[i].check(); }
 
  private:
   explicit StoredStudy(Study raw, std::map<std::string, Array<std::int64_t>> positions);
@@ -178,13 +180,17 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
 
   // Records the failure being handled at the object `path` names.
   void fail_named(const std::string& path);
+  // The same for the frame `name`, the frames given in it, and what is along
+  // or in one of them.
+  void fail_frame(const std::string& name);
 
   Study raw_;
   std::map<std::string, Array<std::int64_t>> positions_;
   bool all_ = false;
   Once rows_, whole_;
   std::vector<SupportSteps> supports_;
-  std::vector<Once> axes_, pairs_, labels_, mesh_labels_, quantities_, dimensions_;
+  std::vector<Once> axes_, pairs_, labels_, mesh_labels_, quantities_, dimensions_, frames_;
+  std::vector<bool> radii_;   // the quantities that are a coordinate r
 };
 
 }  // namespace exchange

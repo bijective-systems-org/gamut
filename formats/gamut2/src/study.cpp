@@ -9,6 +9,8 @@
 #include <type_traits>
 #include <utility>
 
+#include "frames.hpp"
+#include "marker.hpp"
 #include "names.hpp"
 #include "schema.hpp"
 #include "spool.hpp"
@@ -1185,6 +1187,8 @@ const MeshLabel* Study::find_mesh_label(const std::string& name) const {
   return find_named(mesh_labels, name);
 }
 
+const Frame* Study::find_frame(const std::string& name) const { return find_named(frames, name); }
+
 QuantityValues QuantityValues::none(DType dtype) {
   switch (dtype) {
     case DType::Float64: return QuantityValues(Float64());
@@ -1238,6 +1242,7 @@ std::string quantity_path(const std::string& name) { return "quantity/" + name; 
 std::string correspondence_path(const std::string& name) { return "correspondence/" + name; }
 std::string label_path(const std::string& name) { return "label/" + name; }
 std::string mesh_label_path(const std::string& name) { return "mesh_label/" + name; }
+std::string frame_path(const std::string& name) { return "frame/" + name; }
 const char kGeneralisationGroupPath[] = "generalisation_group";
 
 std::string join_names(const std::vector<std::string>& names) {
@@ -2196,8 +2201,21 @@ void check_support(const Support& s) {
   check_support_index(s);
   const std::string path = support_path(s.name);
   if (s.changing()) check_instance_sites(s, path);
-  check_numbers(s.points, "coordinate", path);
+  s.points.each_block([&](std::size_t first, const double* points, std::size_t n) {
+    check_points(s, points, first, n);
+  });
   if (s.cells) check_cells(s, *s.cells, path);
+}
+
+void check_points(const Support& s, const double* points, std::size_t first, std::size_t n) {
+  const std::string path = support_path(s.name);
+  check_numbers(points, first, n, "coordinate", path);
+  const auto r = std::find(s.directions.begin(), s.directions.end(), "r");
+  if (r == s.directions.end()) return;
+  const auto at = static_cast<std::size_t>(r - s.directions.begin());
+  for (std::size_t k = 0; k < n; ++k) {
+    if ((first + k) % s.dimensions == at) check_radii(points + k, 1, path);
+  }
 }
 
 void check_support_declared(const Support& s) {
@@ -2208,6 +2226,7 @@ void check_support_declared(const Support& s) {
        path + " is a " + support_kind_name(s) + " support, whose shapes all have the same sites; "
               "it has no reasons why they have none",
        path);
+  check_placement_declared(s);
   if (s.group) {
     need(s.selecting(), "X2",
          path + " names a group but only a moving or changing support, whose rows select "
@@ -2612,6 +2631,20 @@ void check_relation_declared(const Study& study, const Quantity& q) {
            quantity_description(*of) +
            "; a relation has the association, support and fixed axes of the result it describes",
        path);
+  // A statistic or a derivative of a component is that of the component, in
+  // the direction which that one has. It can leave it out or say it again.
+  const std::string frame = effective_frame(study, q), target = effective_frame(study, *of);
+  if (!q.component.empty() && !(frame.empty() && target.empty())) {
+    const auto along = [](const Component& c, const std::string& in) {
+      return c.empty()    ? std::string("along no direction")
+             : in.empty() ? "along " + c.axis + " and in no frame"
+                          : "along " + c.axis + " of the frame " + quoted(in);
+    };
+    need(frame == target && q.component.axis == of->component.axis, "X2",
+         path + " is " + along(q.component, frame) + " and describes " + quoted(of->name) + ", which is " +
+             along(of->component, target) + "; it has the direction of what it describes, or states none",
+         path);
+  }
   if (!r.statistic.empty()) {
     need(q.units == of->units, "X9",
          path + " is in " + quoted(q.units) + " and " + quoted(of->name) + " in " +
@@ -2667,22 +2700,36 @@ void set_relation(Study& study, const std::string& quantity, Relation relation) 
 
 namespace {
 
-// Validate one declaration before comparing it with the other fields.
+// The coordinate of its support that the component of `q`, which names no
+// frame, is along. Validate one declaration before comparing it with the other
+// fields.
 std::size_t component_position(const Study& study, const Quantity& q) {
   const auto& c = q.component;
   const std::string path = quantity_path(q.name);
   need(!c.vector.empty() && !c.axis.empty(), "X2",
-       path + " needs both a vector name and a component axis", path);
+       path + " needs both a vector name and a component axis" +
+           (study.version == Version::V3_0 ? "" : ", or a frame and a direction of it"),
+       path);
   check_name(c.vector, path);
   need(q.association == Association::Node || q.association == Association::Cell, "X2",
-       path + " is " + quantity_description(q) + ". Only a node or cell field can be a component",
+       path + " is " + quantity_description(q) + ". Only a node or cell field can be a component" +
+           (study.version == Version::V3_0 ? "" : " that names no frame"),
+       path);
+  const Support* s = study.find_support(q.support);
+  const bool named = s != nullptr && !s->directions.empty();
+  const bool known = std::find(std::begin(kComponentAxes), std::end(kComponentAxes), c.axis) !=
+                     std::end(kComponentAxes);
+  need(known || named, "X2",
+       path + " needs a component axis of x, y or z" +
+           (study.version == Version::V3_0 ? "" : "; other directions are those of a frame"),
        path);
   std::size_t at = 0;
-  while (at < kMaxDimensions && c.axis != kComponentAxes[at]) ++at;
-  need(at < kMaxDimensions, "X2", path + " needs a component axis of x, y or z", path);
-  const Support* s = study.find_support(q.support);
+  while (s != nullptr && at < s->dimensions && coordinate_name(*s, at) != c.axis) ++at;
   need(s && at < s->dimensions, "X3",
-       path + ": support " + quoted(q.support) + " has no " + quoted(c.axis) + " coordinate",
+       path + ": support " + quoted(q.support) + " has no " + quoted(c.axis) + " coordinate" +
+           (named ? "; its coordinates are " + quoted(coordinate_names(*s)) +
+                        ", and a component along another direction names the frame"
+                  : ""),
        path);
   return at;
 }
@@ -2692,31 +2739,56 @@ std::size_t component_position(const Study& study, const Quantity& q) {
 void check_components(const Study& study, const Quantity* pending) {
   struct Group {
     const Quantity* first;
-    std::array<const Quantity*, kMaxDimensions> by_axis;
+    std::map<std::string, const Quantity*> by_axis;   // without a minus sign
   };
   std::map<std::string, Group> groups;
   const auto check = [&](const Quantity& q) {
     const auto& c = q.component;
     if (c.empty()) return;
-    const std::size_t at = component_position(study, q);
+    if (c.frame.empty()) {
+      component_position(study, q);
+    } else {
+      check_framed_direction(study, q);
+      if (c.vector.empty()) return;   // one component by itself
+      check_name(c.vector, quantity_path(q.name));
+    }
     Group& g = groups.try_emplace(c.vector, Group{&q, {}}).first->second;
     const Quantity& first = *g.first;
+    const auto differ = [&](const char* rule, const std::string& how) {
+      throw Error(rule, quoted(q.name) + " and " + quoted(first.name) + " in vector " + quoted(c.vector) + how,
+                  quantity_path(q.name));
+    };
     if (first.association != q.association || first.support != q.support || first.axes != q.axes) {
-      throw Error("X3", quoted(q.name) + " and " + quoted(first.name) + " in vector " +
-                            quoted(c.vector) + " must share a support, location and ordered axes",
+      differ("X3", " must share a support, location and ordered axes");
+    }
+    if (first.units != q.units) differ("X9", " must have the same units");
+    if (first.component.frame != c.frame) {
+      const auto frame = [](const std::string& name) { return name.empty() ? std::string("no frame") : quoted(name); };
+      differ("X3", " name " + frame(c.frame) + " and " + frame(first.component.frame) +
+                       "; the components of a vector are along directions of one frame");
+    }
+    if (first.reference_values != q.reference_values) {
+      differ("X3", " were made with different reference values, " + made_with(q) + " and " + made_with(first) +
+                       ", so they are not one vector. Components that were divided by different lengths, for "
+                       "one, are quantities of their own: give each its frame, its component and its reference "
+                       "values, and no vector");
+    }
+    const std::string direction = unsigned_direction(c.axis);
+    const auto put = g.by_axis.emplace(direction, &q);
+    if (!put.second) {
+      throw Error("X2", quoted(q.name) + " and " + quoted(put.first->second->name) + " in vector " +
+                            quoted(c.vector) + " both declare direction " + quoted(direction),
                   quantity_path(q.name));
     }
-    if (first.units != q.units) {
-      throw Error("X9", quoted(q.name) + " and " + quoted(first.name) + " in vector " +
-                            quoted(c.vector) + " must have the same units",
-                  quantity_path(q.name));
+    if (c.frame.empty() || (g.by_axis.count("r") == 0 && g.by_axis.count("theta") == 0)) return;
+    const std::string& about = study.find_frame(c.frame)->cylindrical_axis;
+    for (const auto& along : g.by_axis) {
+      need(along.first == "r" || along.first == "theta" || along.first == about, "X3",
+           quantity_path(q.name) + ": the vector " + quoted(c.vector) + " is along r or theta and along " +
+               along.first + ", and with r and theta goes only " + about + ", the cylindrical axis of " +
+               quoted(c.frame),
+           quantity_path(q.name));
     }
-    if (const auto* other = g.by_axis[at]) {
-      throw Error("X2", quoted(q.name) + " and " + quoted(other->name) + " in vector " +
-                            quoted(c.vector) + " both declare direction " + quoted(c.axis),
-                  quantity_path(q.name));
-    }
-    g.by_axis[at] = &q;
   };
   for (const Quantity& q : study.quantities) check(q);
   if (pending) check(*pending);
@@ -2737,6 +2809,10 @@ std::array<const Quantity*, kMaxDimensions> position_components(const Study& stu
          qp + " holds int64 values; positions are float32 or float64", qp);
     need(q.relation.empty(), "X2",
          qp + " describes another result, so it is no position of " + quoted(s.name), qp);
+    need(q.component.frame.empty(), "X2",
+         qp + " names the frame " + quoted(q.component.frame) + " and is a position of " + quoted(s.name) +
+             "; positions are in the frame of the support, which names it",
+         qp);
     need(q.units == s.units, "X9",
          qp + " is in " + quoted(q.units) + " and " + path + " in " + quoted(s.units) +
              "; positions have the support's units",
@@ -2747,12 +2823,35 @@ std::array<const Quantity*, kMaxDimensions> position_components(const Study& stu
   for (std::size_t k = 0; k < s.dimensions; ++k) {
     need(found[k] != nullptr, "X3",
          path + " takes its positions from the vector " + quoted(s.position_vector) +
-             ", which has no component along " + quoted(kComponentAxes[k]) +
+             ", which has no component along " + quoted(coordinate_name(s, k)) +
              "; a direction that never changes is given too",
          path);
   }
   return found;
 }
+
+namespace {
+
+// The name of a vector that names a frame is that of no object.
+void check_vector_name(const Study& study, const std::string& name, const std::string& path) {
+  need(name != "same" && name != kSameAsParent, "X3",
+       path + ": a vector in a frame is not called " + quoted(name) + ", which says that an origin or an axis is that of the parent", path);
+  need(!names_object(study, name), "X3",
+       path + ": " + quoted(name) + " is the name of a vector in a frame and also names a support, axis, "
+                                    "quantity, correspondence, label or frame",
+       path);
+}
+
+// Every position along r is a distance.
+void check_radius(const Quantity& q) {
+  q.values.visit([&](const auto& values) {
+    values.each_block([&](std::size_t, const auto* block, std::size_t n) {
+      check_radii(block, n, quantity_path(q.name));
+    });
+  });
+}
+
+}  // namespace
 
 void set_component(Study& study, const std::string& quantity, Component component) {
   need(!study.attribution, "P7",
@@ -2766,7 +2865,16 @@ void set_component(Study& study, const std::string& quantity, Component componen
                 "a component swaps without throwing");
   std::swap(q.component, component);
   try {
+    if (!q.component.frame.empty() && !q.component.vector.empty()) {
+      check_name(q.component.vector, quantity_path(q.name));
+      check_vector_name(study, q.component.vector, quantity_path(q.name));
+    }
     check_components(study);
+    if (!q.component.empty()) check_relations_declared(study);
+    check_frames_about(study, q.name, Named::Later);
+    if (!q.component.vector.empty()) check_frames_about(study, q.component.vector, Named::Later);
+    check_frame_numbers(study, q.component.vector);
+    if (is_radius(study, q)) check_radius(q);
   } catch (...) {
     std::swap(q.component, component);
     throw;
@@ -3159,13 +3267,19 @@ void check_pairs(const Study& study, const Correspondence& c) {
   check_side(c.to_sites, *study.find_support(c.to));
 }
 
+bool names_object(const Study& study, const std::string& name) {
+  return study.find_support(name) != nullptr || study.find_axis(name) != nullptr ||
+         study.find_quantity(name) != nullptr || study.find_correspondence(name) != nullptr ||
+         study.find_label(name) != nullptr || study.find_mesh_label(name) != nullptr ||
+         study.find_frame(name) != nullptr;
+}
+
 void check_unused(const Study& study, const std::string& name, const std::string& path) {
   check_name(name, path);
-  need(study.find_support(name) == nullptr && study.find_axis(name) == nullptr &&
-           study.find_quantity(name) == nullptr && study.find_correspondence(name) == nullptr &&
-           study.find_label(name) == nullptr && study.find_mesh_label(name) == nullptr,
-       "X3", quoted(name) + " already names a support, axis, quantity, correspondence or label",
-       path);
+  need(!names_object(study, name), "X3",
+       quoted(name) + " already names a support, axis, quantity, correspondence, label or frame", path);
+  need(!names_framed_vector(study, name), "X3",
+       quoted(name) + " already names a vector in a frame", path);
 }
 
 void check_declarations(const Study& study) {
@@ -3177,7 +3291,7 @@ void check_declarations(const Study& study) {
   const auto claim = [&](const std::string& name, const Shown& shown, const std::string& path) {
     check_shown(shown, path);
     need(names.insert(name).second, "X3",
-         quoted(name) + " names more than one support, axis, quantity, correspondence or label",
+         quoted(name) + " names more than one support, axis, quantity, correspondence, label or frame",
          path);
   };
   for (const Support& s : study.supports) {
@@ -3204,12 +3318,22 @@ void check_declarations(const Study& study) {
     check_mesh_label_declared(study, l);
     claim(l.name, l.shown, mesh_label_path(l.name));
   }
+  for (const Frame& f : study.frames) {
+    check_frame_declared(f);
+    claim(f.name, f.shown, frame_path(f.name));
+  }
+  for (const Quantity& q : study.quantities) {
+    if (q.component.frame.empty() || names.count(q.component.vector) == 0) continue;
+    check_vector_name(study, q.component.vector, quantity_path(q.name));
+  }
   check_links_declared(study);
   // Every quantity is in the study, so each relation is decided against all
   // of them, whatever order they were added or read in.
   for (const Quantity& q : study.quantities) check_relation_declared(study, q);
   // Likewise each vector's components, in one pass over the quantities.
+  for (const Support& s : study.supports) check_placement(study, s);
   check_components(study);
+  check_frames(study);
   for (const Support& s : study.supports) {
     if (s.position_fields()) position_components(study, s);
   }
@@ -3243,6 +3367,10 @@ void validate(const Study& study) {
   for (const MeshLabel& l : study.mesh_labels) check_mesh_label(study, l);
   check_links(study);
   check_relations(study);
+  check_frame_numbers(study);
+  for (const Quantity& q : study.quantities) {
+    if (is_radius(study, q)) check_radius(q);
+  }
   if (study.version == Version::V3_0) check_unmarked(study);
 }
 
@@ -3307,6 +3435,9 @@ void check_unmarked(const Study& study) {
        "X2",
        "an unmarked file has no version ids; gamut/2 has them from version 3.1 on",
        "version_id");
+  need(!uses_frames(study), "X2",
+       "an unmarked file has no frames and no reference values; gamut/2 has them from version 3.1 on",
+       study.frames.empty() ? std::string("the study") : frame_path(study.frames.front().name));
   const auto display = [](const Shown& given, const std::string& path) {
     need(given.name.empty() && given.description.empty(), "X2",
          path + " has a " + (given.name.empty() ? "description" : "long name") +
@@ -3591,7 +3722,8 @@ void check_catalog_bytes_with(const Study& study, const CatalogCounts& c, const 
 Before::Before(const Study& study)
     : supports_(study.supports.size()), axes_(study.axes.size()), quantities_(study.quantities.size()),
       correspondences_(study.correspondences.size()), labels_(study.labels.size()),
-      mesh_labels_(study.mesh_labels.size()), spool_(study.spool), kept_(spool_ ? spool_->kept() : 0) {}
+      mesh_labels_(study.mesh_labels.size()), frames_(study.frames.size()), spool_(study.spool),
+      kept_(spool_ ? spool_->kept() : 0) {}
 
 void Before::restore(Study& study) const {
   const auto back = [](auto& items, std::size_t n) {
@@ -3603,6 +3735,7 @@ void Before::restore(Study& study) const {
   back(study.correspondences, correspondences_);
   back(study.labels, labels_);
   back(study.mesh_labels, mesh_labels_);
+  back(study.frames, frames_);
   if (spool_ != nullptr) spool_->take_back(kept_);
 }
 

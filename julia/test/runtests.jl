@@ -1,7 +1,7 @@
 # The Julia package over the shared core: each kind of study written with
 # the package and read back with it, the refusals, and model files evaluated
 # by test-only model types registered here; then the gamut/2 exchange
-# (exchange.jl).
+# (exchange.jl), the calls for both formats (shared.jl) and frames (frames.jl).
 using Test
 using GamutFile
 
@@ -1142,3 +1142,4 @@ end
 
 include("exchange.jl")
 include("shared.jl")
+include("frames.jl")

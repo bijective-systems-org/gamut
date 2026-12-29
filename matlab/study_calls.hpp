@@ -58,6 +58,7 @@ inline const std::vector<std::pair<std::string, std::string>>& spellings() {
       {"longName", "long_name"}, {"runGroup", "run_group"}, {"withRespectTo", "with_respect_to"},
       {"rowId", "row_id"}, {"rowIds", "row_ids"}, {"nRows", "n_rows"}, {"shapeId", "shape_id"},
       {"shapeIds", "shape_ids"}, {"shapeOfRow", "shape_of_row"},
+      {"referenceValues", "reference_values"}, {"cylindricalAxis", "cylindrical_axis"},
       {"portionMarking", "portion_marking"}, {"generalisationGroup", "generalisation_group"},
       {"fileId", "file_id"}, {"parentRevision", "parent_revision"},
       {"createRevision", "create_revision"}, {"addResults", "add_results"},
@@ -390,13 +391,14 @@ using Tree = gamut::detail::Tree;
 
 inline mxArray* value_out(const Tree& t, const std::string& key, bool keep_class);
 
-// A dictionary as a struct, what does not apply as [].
+// A dictionary as a struct, what does not apply as [].  The words of reference values
+// are the producer's own, and stay as they are.
 inline mxArray* struct_out(const Tree& t, const std::string& prefix) {
   gamut::detail::Strings s;
   call([&](gamut_error* e) { return gamut_tree_keys(t.t, prefix.c_str(), &s.s, e); });
   mxArray* out = mxCreateStructMatrix(1, 1, 0, nullptr);
   for (const std::string& key : s.take()) {
-    const std::string name = field_out(key);
+    const std::string name = prefix == "reference_values" ? key : field_out(key);
     mxAddField(out, name.c_str());
     mxSetField(out, 0, name.c_str(), value_out(t, prefix.empty() ? key : prefix + "/" + key, false));
   }
@@ -439,7 +441,7 @@ struct Declared {
   Tree tree;
   std::size_t rank = 0;   // the extents of its values in one row
 
-  Declared(const std::string& name, const mxArray* entries) {
+  Declared(const std::string& name, const mxArray* entries, bool frame = false) : frame_(frame) {
     call([&](gamut_error* e) { return gamut_tree_new(&tree.t, e); });
     if (entries == nullptr || !mxIsStruct(entries) || mxGetNumberOfElements(entries) != 1) {
       usage(name + ": a declaration is one struct");
@@ -454,17 +456,64 @@ struct Declared {
       }
       set(name, key, v);
       field = field || ((key == "mesh" || key == "at") && is_text(v) && texts(v, name) != std::vector<std::string>{""});
-      if (key == "axes") rank += list_of_texts(v, name + ": axes").size();
+      if (key == "axes" && !frame) rank += list_of_texts(v, name + ": axes").size();   // a frame has directions there
       if (key == "vector" || key == "length") ++rank;
     }
     rank += field;
   }
 
  private:
+  bool frame_;
+
+  // A key, or a path of them, as MATLAB spells it: of a path the first, as the others are the caller's.
+  static std::string here(const std::string& key) {
+    const std::size_t end = std::min(key.find('/'), key.size());
+    return message_out(key.substr(0, end)) + key.substr(end);
+  }
+
+  // One of a dictionary within the declaration, by a word of the caller's.
+  void set_in(const std::string& name, const std::string& key, const std::string& word, const mxArray* v) {
+    if (word.find('/') != std::string::npos) usage(name + ": " + here(key) + ": the name \"" + word + "\" has a \"/\", which it cannot have");
+    const std::string whole = key + "/" + word;
+    if (is_none(v)) {
+      call([&](gamut_error* e) { return gamut_tree_set_null(tree.t, whole.c_str(), e); });
+    } else {
+      set(name, whole, v);
+    }
+  }
+  // A struct, or a containers.Map for names that no field can have.
+  void set_dictionary(const std::string& name, const std::string& key, const mxArray* v) {
+    const std::string what = name + ": " + here(key);
+    if (mxIsStruct(v) && mxGetNumberOfElements(v) != 1) {
+      usage(what + " is one struct, not an array of them. In struct(), write a cell array in double braces");
+    }
+    call([&](gamut_error* e) { return gamut_tree_set_dict(tree.t, key.c_str(), e); });
+    if (mxIsStruct(v)) {
+      for (int i = 0; i < mxGetNumberOfFields(v); ++i) set_in(name, key, mxGetFieldNameByNumber(v, i), mxGetFieldByNumber(v, 0, i));
+      return;
+    }
+    mxArray* words = matlab("keys", v, what);
+    mxArray* values = matlab("values", v, what);
+    const std::vector<std::string> all = texts(words, what);
+    for (std::size_t i = 0; i < all.size(); ++i) set_in(name, key, all[i], mxGetCell(values, i));
+    mxDestroyArray(words);
+    mxDestroyArray(values);
+  }
+  // {numbers, units}, for the origin of a frame or an axis.
+  static bool with_units(const mxArray* v) {
+    return mxIsCell(v) && mxGetNumberOfElements(v) == 2 && mxGetCell(v, 0) != nullptr && mxIsNumeric(mxGetCell(v, 0));
+  }
+
   void set(const std::string& name, const std::string& key, const mxArray* v) {
-    const std::string what = name + ": " + key;
+    const std::string what = name + ": " + here(key);
     const char* k = key.c_str();
-    if (mxIsLogical(v) && mxGetNumberOfElements(v) == 1) {
+    if (mxIsStruct(v) || mxIsClass(v, "containers.Map")) {
+      set_dictionary(name, key, v);
+    } else if (frame_ && with_units(v)) {
+      call([&](gamut_error* e) { return gamut_tree_set_dict(tree.t, k, e); });
+      set_in(name, key, "value", mxGetCell(v, 0));
+      set_in(name, key, "units", mxGetCell(v, 1));
+    } else if (mxIsLogical(v) && mxGetNumberOfElements(v) == 1) {
       call([&](gamut_error* e) { return gamut_tree_set_bool(tree.t, k, mxIsLogicalScalarTrue(v), e); });
     } else if (is_text(v) && (!mxIsLogical(v) || key == "categories")) {
       std::vector<std::string> all = list_of_texts(v, what);
@@ -481,14 +530,22 @@ struct Declared {
       call([&](gamut_error* e) { return gamut_tree_set_strings(tree.t, k, address(p), n, e); });
     } else {
       const Numbers n = numbers(v, what, 0);
+      if (key == "value" && n.dtype == GAMUT_INT64 && !n.shape.empty()) {
+        call([&](gamut_error* e) {
+          return gamut_tree_set_array(tree.t, k, GAMUT_INT64, address(n.bytes), static_cast<int64_t>(n.bytes.size() / 8),
+                                      static_cast<int>(n.shape.size()), n.shape.data(), e);
+        });
+        return;
+      }
       if (!n.shape.empty()) {
         std::vector<double> x;
         const std::size_t width = n.dtype == GAMUT_FLOAT32 ? 4 : 8;
         for (std::size_t i = 0; i < n.bytes.size() / width; ++i) x.push_back(real(n, i, what));
-        const int64_t shape[1] = {static_cast<int64_t>(x.size())};
-        if (n.shape.size() != 1) usage(what + " are one list of numbers, not a matrix");
+        // The core says what a frame takes in place of a matrix.
+        if (n.shape.size() != 1 && !frame_) usage(what + " are one list of numbers, not a matrix");
         call([&](gamut_error* e) {
-          return gamut_tree_set_array(tree.t, k, GAMUT_FLOAT64, address(x), shape[0], 1, shape, e);
+          return gamut_tree_set_array(tree.t, k, GAMUT_FLOAT64, address(x), static_cast<int64_t>(x.size()),
+                                      static_cast<int>(n.shape.size()), n.shape.data(), e);
         });
         return;
       }
@@ -532,7 +589,10 @@ struct MeshIn {
   const int64_t *point_ids, *cell_ids;   // NULL to count them
   std::vector<uint8_t> types;
   std::string units;                     // of its points, "" where nobody said
+  std::string frame;                     // that they are in, "" where nobody said, and which of its
+  std::vector<std::string> coordinates;  // coordinates they have
   const mxArray *point_data, *cell_data;
+  const mxArray* from;                   // the frame and the directions of values from a study, by name
 
   MeshIn(const mxArray* m, const std::string& what) {
     const auto part = [&](const char* name) {
@@ -558,8 +618,11 @@ struct MeshIn {
     cell_ids = ids("cellIds", n_cells(), own_cells);
     if (offsets.size() != types.size() + 1) usage(what + ": cellOffsets has one more entry than there are cells");
     if (!is_none(part("units"))) units = text(part("units"), what + ": units");
+    if (!is_none(part("frame"))) frame = text(part("frame"), what + ": frame");
+    if (!mxIsEmpty(part("coordinates"))) coordinates = list_of_texts(part("coordinates"), what + ": coordinates");
     point_data = part("pointData");
     cell_data = part("cellData");
+    from = part("from");
   }
   MeshIn(const MeshIn&) = delete;
   // The core refuses points in other units than those declared, where they are known.
@@ -832,8 +895,8 @@ class Calls {
     if (!yes("data", true)) at.without_data();
     const gamut::Mesh m = s.mesh(name, at);
     const char* fields[] = {"points", "celltypes", "cellOffsets", "cellConnectivity", "pointIds", "cellIds",
-                            "name", "units", "shapeId", "pointData", "cellData"};
-    mxArray* out = mxCreateStructMatrix(1, 1, 11, fields);
+                            "name", "units", "shapeId", "pointData", "cellData", "frame", "coordinates", "from"};
+    mxArray* out = mxCreateStructMatrix(1, 1, 14, fields);
     mxSetField(out, 0, "points", array_out(m.points, {m.n_points(), m.dimensions}));
     mxSetField(out, 0, "celltypes", column_out(m.celltypes));
     mxSetField(out, 0, "cellOffsets", column_out(m.cell_offsets));
@@ -843,6 +906,9 @@ class Calls {
     mxSetField(out, 0, "name", mxCreateString(m.name.c_str()));
     mxSetField(out, 0, "units", mxCreateString(m.units.c_str()));
     mxSetField(out, 0, "shapeId", m.shape_id ? array_out(std::vector<int64_t>{*m.shape_id}, {}) : none());
+    mxSetField(out, 0, "frame", mxCreateString(m.frame.c_str()));
+    mxSetField(out, 0, "coordinates", cell_column(m.coordinates));
+    std::vector<std::pair<std::string, const gamut::Data*>> along;
     for (const bool nodes : {true, false}) {
       const auto& data = nodes ? m.point_data : m.cell_data;
       mxArray* on = mxCreateStructMatrix(1, 1, 0, nullptr);
@@ -853,10 +919,19 @@ class Calls {
       for (const std::string& field : names.take()) {
         if (const auto values = data.find(field); values != data.end()) {
           mxSetFieldByNumber(on, 0, mxAddField(on, field.c_str()), data_out(values->second));
+          if (!values->second.directions.empty()) along.emplace_back(field, &values->second);
         }
       }
       mxSetField(out, 0, nodes ? "pointData" : "cellData", on);
     }
+    const char* of[] = {"name", "frame", "directions"};
+    mxArray* from = mxCreateStructMatrix(1, along.size(), 3, of);
+    for (std::size_t i = 0; i < along.size(); ++i) {
+      mxSetField(from, i, "name", mxCreateString(along[i].first.c_str()));
+      mxSetField(from, i, "frame", mxCreateString(along[i].second->frame.c_str()));
+      mxSetField(from, i, "directions", cell_column(along[i].second->directions));
+    }
+    mxSetField(out, 0, "from", from);
     return out;
   }
 
@@ -912,7 +987,7 @@ class Calls {
       note(h, text(arg(2), "the key of a note"), arg(3));
     } else if (cmd == "writer_declare") {   // kind, name, entries
       const std::string kind = text(arg(2), "the kind"), name = text(arg(3), "a name");
-      const Declared d(name, arg(4));
+      const Declared d(name, arg(4), kind == "frame");
       call([&](gamut_error* e) { return gamut_writer_declare(h, kind.c_str(), name.c_str(), d.tree.t, e); });
       w.names[name] = {d.rank, kind == "mesh_label"};
     } else if (cmd == "writer_rows") {   // how many, IDs or []
@@ -933,6 +1008,7 @@ class Calls {
       call([&](gamut_error* e) { return gamut_writer_no_shape(h, why.c_str(), e); });
     } else if (cmd == "writer_shape") {   // mesh
       const MeshIn m(arg(2), "a mesh");
+      in_frame(h, "", m);
       call([&](gamut_error* e) {
         return gamut_writer_shape(h, m.in(), m.n_points(), m.dimensions(), m.points.dtype, address(m.points.bytes), m.point_ids,
                                   m.n_cells(), address(m.types), address(m.offsets), size(m.corners),
@@ -1047,21 +1123,28 @@ class Calls {
       const mxArray* v = mxGetCell(arg(3), i);
       if (v == nullptr) usage(name + " has no value");
       const auto known = w.names.find(name);
-      if (known != w.names.end() && is_text(v)) {
-        const std::vector<std::string> one = texts(v, name);
-        if (one.size() != 1) usage(name + ": a run has one category of a label, or one reason");
-        call([&](gamut_error* e) { return gamut_writer_text(h, name.c_str(), one.front().c_str(), e); });
-        continue;
+      const auto give = [&](const Numbers& n) {
+        call([&](gamut_error* e) {
+          return gamut_writer_value(h, name.c_str(), n.dtype, static_cast<int>(n.shape.size()), address(n.shape),
+                                    address(n.bytes), e);
+        });
+      };
+      try {
+        if (is_text(v)) {
+          const std::vector<std::string> one = texts(v, name);
+          if (one.size() != 1) usage(name + ": a run has one category of a label, or one reason");
+          call([&](gamut_error* e) { return gamut_writer_text(h, name.c_str(), one.front().c_str(), e); });
+          continue;
+        }
+        // One NaN is a run without the result, also where that has a mesh or axes.
+        const bool absent = (mxIsDouble(v) || mxIsSingle(v)) && mxGetNumberOfElements(v) == 1 && std::isnan(mxGetScalar(v)) &&
+                            !each_told(name);
+        give(numbers(v, name, absent || known == w.names.end() ? 0 : known->second.rank));
+      } catch (const Refusal&) {
+        // The core refuses a name that is not declared, whatever its value, and knows those that a frame declared.
+        if (known == w.names.end()) give(unknown(shape_in(v, 0)));
+        throw;
       }
-      // One NaN is a run without the result, also where that has a mesh or axes.
-      const bool absent = (mxIsDouble(v) || mxIsSingle(v)) && mxGetNumberOfElements(v) == 1 && std::isnan(mxGetScalar(v)) &&
-                          !each_told(name);
-      // The core refuses a name that is not declared, whatever its value.
-      const Numbers n = known == w.names.end() ? unknown({}) : numbers(v, name, absent ? 0 : known->second.rank);
-      call([&](gamut_error* e) {
-        return gamut_writer_value(h, name.c_str(), n.dtype, static_cast<int>(n.shape.size()), address(n.shape),
-                                  address(n.bytes), e);
-      });
     }
     for (std::size_t i = 0; i < missing.size(); ++i) {
       const std::string& name = missing[i];
@@ -1091,13 +1174,14 @@ class Calls {
         continue;
       }
       const MeshIn m(given, name.empty() ? "mesh" : name);
+      in_frame(h, name, m);
       call([&](gamut_error* e) {
         return gamut_writer_mesh(h, name.c_str(), m.in(), m.n_points(), m.dimensions(), m.points.dtype,
                                  address(m.points.bytes), m.point_ids, m.n_cells(), address(m.types), address(m.offsets), size(m.corners),
                                  address(m.corners), m.cell_ids, is_none(shape) ? 0 : 1, id, e);
       });
-      on_mesh(w, name, "node", m.point_data);
-      on_mesh(w, name, "cell", m.cell_data);
+      on_mesh(w, name, "node", m.point_data, m.from);
+      on_mesh(w, name, "cell", m.cell_data, m.from);
     }
     const mxArray* row = arg(5);
     const int64_t row_id = is_none(row) ? 0 : whole_number(row, "rowId");
@@ -1110,7 +1194,9 @@ class Calls {
   static Numbers unknown(std::vector<int64_t> shape) {
     Numbers n;
     n.shape = std::move(shape);
-    n.bytes.resize(8);
+    std::size_t count = 1;
+    for (const int64_t d : n.shape) count *= static_cast<std::size_t>(d);
+    n.bytes.resize(8 * count);
     return n;
   }
   static Numbers whole(const std::vector<int64_t>& v) {
@@ -1121,7 +1207,19 @@ class Calls {
     if (!v.empty()) std::memcpy(n.bytes.data(), v.data(), n.bytes.size());
     return n;
   }
-  static void on_mesh(Writer& w, const std::string& mesh, const char* where, const mxArray* data) {
+  // Has the core compare the frame that a mesh, or a value on it, came with and the declared one.
+  static void in_frame(gamut_writer* h, const std::string& mesh, const MeshIn& m) {
+    if (!m.frame.empty()) in_frame(h, mesh, nullptr, nullptr, m.frame, m.coordinates);
+  }
+  static void in_frame(gamut_writer* h, const std::string& mesh, const char* where, const char* name,
+                       const std::string& frame, const std::vector<std::string>& directions) {
+    const std::vector<const char*> p = gamut::detail::pointers(directions);
+    call([&](gamut_error* e) {
+      return gamut_writer_mesh_frame(h, mesh.c_str(), where, name, frame.empty() ? nullptr : frame.c_str(), address(p),
+                                     static_cast<int64_t>(p.size()), e);
+    });
+  }
+  static void on_mesh(Writer& w, const std::string& mesh, const char* where, const mxArray* data, const mxArray* from) {
     if (!mxIsStruct(data) || mxGetNumberOfElements(data) != 1) {
       usage("pointData and cellData are one struct each, with an array for each name");
     }
@@ -1129,6 +1227,17 @@ class Calls {
       const std::string name = mxGetFieldNameByNumber(data, i);
       const mxArray* v = mxGetFieldByNumber(data, 0, i);
       if (v == nullptr) usage(name + " has no value");
+      for (mwIndex k = 0; mxIsStruct(from) && k < mxGetNumberOfElements(from); ++k) {
+        if (text(mxGetField(from, k, "name"), "a name") != name) continue;
+        try {
+          in_frame(w.study.get(), mesh, where, name.c_str(), text(mxGetField(from, k, "frame"), "a frame"),
+                   texts(mxGetField(from, k, "directions"), "the directions"));
+        } catch (const gamut::Error& e) {
+          // An array that is put in the place of one with the same numbers cannot be told from it.
+          throw gamut::Error("", std::string(e.what()) + ". If you have converted it and its numbers are still the same, take it off "
+                                       "the mesh with rmfield and put it on again");
+        }
+      }
       const auto known = w.names.find(name);
       if (known != w.names.end() && is_text(v)) {
         const std::vector<std::string> all = list_of_texts(v, name);

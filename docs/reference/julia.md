@@ -21,16 +21,21 @@ These read and write studies of both formats.
 | `study.add_run(values, mesh=m)` | `GamutFile.add_run!(study, values; mesh=m)` |
 | `study.add_run(values, reasons={"cp": "failed"})`, for `gamut/2` | `GamutFile.add_run!(study, values; reasons=(cp="failed",))` |
 | `study.add_run(values, mesh="failed")`, for `gamut/2` | `GamutFile.add_run!(study, values; mesh="failed")` |
+| `frames={"wind": {"parent": "body", "origin": "same", "axes": {"x": "drag_direction"}}}`, for `gamut/2` | `frames=(wind=(parent="body", origin="same", axes=(x="drag_direction",)),)` |
+| `"origin": ([6.0, 0.0, 0.5], "m")`, `"reference_values": {"area": "sref"}` | `origin=([6.0, 0.0, 0.5], "m")`, `reference_values=(area="sref",)` |
 | `with gamut.open(path, "a") as study:`, for `gamut/1` | `GamutFile.open(path; mode="a") do study`, then the same `add_run!` |
 | `study.add_mesh`, `add_quantity`, `add_label`, for a study written by column | `GamutFile.add_mesh!`, `add_quantity!`, `add_label!` |
+| `study.add_frame("wind", parent="body", ...)`, for a study written by column | `GamutFile.add_frame!(study, "wind"; parent="body", ...)` |
 | `gamut.Mesh(points, cells, point_data=...)` | `GamutFile.Mesh(points, cells; point_data=...)` |
 | `with gamut.open(path) as study:` | `GamutFile.open(path) do study` |
 | `gamut.open(path, check="all", memory=n)`, for `gamut/2` | `GamutFile.open(path; check="all", memory=n)` |
 | `print(study)` | `println(study)` |
 | `study.names("results")`, `study.describe("cl").units` | `GamutFile.names(study, "results")`, `GamutFile.describe(study, "cl").units` |
+| `study.describe("wind").axes["x"]`, `study.describe("cl").reference_values["area"]` | `GamutFile.describe(study, "wind").axes["x"]`, `GamutFile.describe(study, "cl").reference_values["area"]` |
 | `study.values("p", rows=r, nodes=n)` | `GamutFile.values(study, "p"; rows=r, nodes=n)` |
 | `study.reasons("cl")` | `GamutFile.reasons(study, "cl")` |
 | `study.mesh(row=0)` | `GamutFile.mesh(study; row=1)`: positions count from 1 |
+| `mesh.frame`, `mesh.coordinates` | the same |
 | `study.n_rows`, `study.row_ids`, `study.notes` | the same |
 | `gamut.validate(path)` | `GamutFile.validate(path)`, the findings |
 
@@ -82,7 +87,7 @@ directly, and `cell_offsets` starts at 1. Two triangles are
 `([5, 5], [1, 4, 7], [1, 2, 3, 2, 4, 3])`. The mesh of a run is read whole, with
 every array on it. `mesh(study; row=1, data=false)` reads the points and cells
 alone. A mesh from a study has the `units` of its points, and a study whose mesh
-is declared in other units refuses it. `copy(mesh)` gives one to change. There is
+is declared in other units or in another [frame](../guide/13-frames.md) refuses it. `copy(mesh)` gives one to change. There is
 no conversion to PyVista.
 
 A `do` block finishes the file when it ends. If the block throws, a `gamut/1`
@@ -209,6 +214,9 @@ above.
 | `study.add_results(results, revision, path)` | `add_results(study, results, revision, path)` |
 | `exchange.open_study(path, check="all")` | `open_study(path; check="all")` |
 | `study.add_mesh(...)`, `study.add_quantity(...)` with the words of `create` | `GamutFile.add_mesh!(study, ...)`, `GamutFile.add_quantity!(study, ...)` |
+| `study.add_frame(name, parent=..., axes=...)` | `GamutFile.add_frame!(study, name; parent=..., axes=...)`, or by names alone `add_frame!(study, name; parent=..., x_axis=...)` |
+| `study.frame(name)`, `support_frame`, `frame_component`, `reference_values` | `frame(study, name)`, whose axes are `x_axis`, `y_axis` and `z_axis`; `support_frame`, `frame_component`, `reference_values` |
+| `study.set_support_frame(...)`, `set_frame_component`, `set_reference_values` | `set_support_frame!(study, ...)`, `set_frame_component!`, `set_reference_values!` |
 | `study.values(name, row_ids=ids)`, `reasons` and `mesh`, by row ID | `GamutFile.values(study, name; row_ids=ids)`, `reasons` and `mesh`, also `names` and `describe` |
 | `study.create(path)` | `create(study, path)` |
 | `exchange.repack(source, path, for_reader="3.0")` | `repack(source, path; for_reader="3.0")` |

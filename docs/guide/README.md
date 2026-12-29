@@ -20,6 +20,7 @@ field and plots one run. Then pick the example that fits your study.
 | 10 | [VTK and PyVista](10-vtk.md) | PyVista meshes, or a folder of VTK files, to bring in or write back out | Python, command line |
 | 11 | [Several meshes](11-several-meshes.md) | several meshes in one run, forces and their axes, values over frequency, or your own run numbers | Python; the forces in all five |
 | 12 | [Missing values](12-missing-values.md) | runs that lack a result or a mesh, and why; what only some runs have | Python, MATLAB, Julia, C++, Rust |
+| 13 | [Frames](13-frames.md) | forces and coefficients along named axes, reference areas, or bodies that move | Python, MATLAB, Julia, C++, Rust |
 | | [Studies larger than memory](large-studies.md) | data written by column, each field in parts, and read a part at a time | Python |
 | | [Models, predictions and revisions](exchange.md) | results that arrive later, and models that take or give fields | Python |
 
@@ -195,6 +196,7 @@ For another example, replace `01_run_table.py` in Python or every
 | 10 | `10_vtk.py`, with the [`vtk` extra](10-vtk.md) | |
 | 11 | `11_several_meshes.py` | `forces`, its last part |
 | 12 | `12_missing_values.py` | `missing` |
+| 13 | `13_frames.py` | `frames` |
 
 The [reference](../reference/command-line.md) has the command line and
 each language's spelling of the same calls. [How it works](../concepts/README.md)

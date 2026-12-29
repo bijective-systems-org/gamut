@@ -48,7 +48,9 @@ def _known(name: str, spec: Mapping[str, Any], kind: str) -> None:
         if word not in _WORDS[kind]:
             meant = _MEANT.get((kind, word))
             _no_effect(f"{name}: a {kind} has no {word!r}, so it has no effect" +
-                       (f"; its type is its {meant!r}" if meant else f"; it has {', '.join(_WORDS[kind])}"))
+                       (f"; its type is its {meant!r}" if meant else
+                        "; a study in the format gamut/2 has it" if word in ("frame", "component", "reference_values") else
+                        f"; it has {', '.join(_WORDS[kind])}"))
 
 
 def _spec(name: str, value: Any, kind: str) -> dict:
@@ -1056,7 +1058,7 @@ class _NotesWriter:
 
 # What only the earlier form of `create` takes, and only the present one.
 _OLDER = ("parameters", "arrays", "scalars", "fields", "mesh", "per", "coordinates", "precision", "round_bits")
-_NEWER = ("format", "inputs", "results", "meshes", "axes", "notes", "n_rows", "row_ids", "file_id",
+_NEWER = ("format", "inputs", "results", "meshes", "axes", "frames", "notes", "n_rows", "row_ids", "file_id",
           "revision", "parent_revision", "computed_from_version_id", "derived_from_version_ids")
 
 
@@ -1064,8 +1066,8 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
            inputs: Mapping[str, Any] | None = None, results: Mapping[str, Any] | None = None,
            meshes: Mapping[str, Any] | None = None, labels: Mapping[str, Any] | None = None,
            mesh_labels: Mapping[str, Any] | None = None, constants: Mapping[str, Any] | None = None,
-           axes: Mapping[str, Any] | None = None, notes: Mapping[str, Any] | None = None,
-           n_rows: int | None = None, row_ids: Any = None, title: str | None = None, license: str | None = None,
+           axes: Mapping[str, Any] | None = None, frames: Mapping[str, Any] | None = None,
+           notes: Mapping[str, Any] | None = None, n_rows: int | None = None, row_ids: Any = None, title: str | None = None, license: str | None = None,
            references: str | None = None, source: str | None = None, portion_marking: str | None = None,
            generalisation_group: str | None = None, compression: Any = True,
            file_id: str | None = None, revision: int | None = None, parent_revision: int | None = None,
@@ -1104,16 +1106,17 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
       run gives them so, and a later one of float64 is then refused; an input there is
       float64 or int64); a whole number that
       would be rounded is refused. "vector", as `["x", "y", "z"]`, for one column per
-      direction, stored as a field each; "axes", the names of others in `axes`;
+      direction, stored as a quantity each; "reference_values", as
+      `{"area": "sref"}`, the names of what the numbers were made with; "axes", the names of others in `axes`;
       "long_name", a name for people, and "description". gamut/1 has no axes, long
       names or descriptions, has whole numbers in inputs alone, and gives an input with
       several values a "length".
     - `meshes`: "units" of the points; "varies", "points" where only they move from run to
       run, "mesh" where each run has a mesh of its own, left out where every run
-      has the same. With either, "group" names a label of the role "group" whose categories
-      have one shape each: every run gives its mesh, and each is stored once. gamut/1 has
-      one mesh, called "mesh", and takes a "dtype" for its points, "float32" or "float64",
-      which are otherwise stored as the first ones are given.
+      has the same. Where runs share shapes, "group" names a label of
+      the role "group" whose categories have one shape each: every run gives its mesh, and each
+      is stored once. gamut/1 has one mesh, called "mesh", and takes a "dtype" for its points,
+      "float32" or "float64", which are otherwise stored as the first ones are given.
     - `labels`: names rather than numbers, by their role or as `{"status": {"role": "status",
       "categories": ["converged", "failed"]}}`. Role "categorical", "group", "status",
       "split", and in gamut/2 "design", "condition" and "result". A name not
@@ -1123,6 +1126,8 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
     - `constants`: one number for the whole study, as `{"area": (12.5, "m2")}`.
     - `axes` (gamut/2): `{"frequency": (values, "Hz")}`, `{"part": ["real", "imaginary"]}`,
       or a length alone.
+    - `frames` (gamut/2): right-handed sets of axes, as `{"body": "x aft, y to starboard, z up"}`.
+      Quantities and meshes name one as "frame". The guide page "Frames" has the words for them.
     - `n_rows` or `row_ids` (gamut/2): the rows, to write the study a column at a time with
       `add_mesh`, `add_quantity` and `add_label` in place of `add_run`, for data that
       is at hand by column or larger than memory. Inputs, results and meshes
@@ -1150,8 +1155,8 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
                              "inputs, results and meshes for all of it")
     if newer:
         return new_study(path, format or "gamut/1", inputs=inputs, results=results, meshes=meshes, labels=labels,
-                         mesh_labels=mesh_labels, constants=constants, axes=axes, notes=notes, n_rows=n_rows,
-                         row_ids=row_ids, compression=compression,
+                         mesh_labels=mesh_labels, constants=constants, axes=axes, frames=frames, notes=notes,
+                         n_rows=n_rows, row_ids=row_ids, compression=compression,
                          texts={"writer": writer, "title": title, "license": license, "references": references,
                                 "source": source, "portion_marking": portion_marking,
                                 "generalisation_group": generalisation_group,

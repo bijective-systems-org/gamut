@@ -412,9 +412,34 @@ struct Relation {
 };
 
 // A field's place in a vector: the vector's name and the coordinate axis,
-// "x", "y" or "z", of its component.
+// "x", "y" or "z", of its component.  FrameComponent has those of a frame.
 struct Component {
   std::string vector, axis;
+};
+
+// A coordinate frame: right-handed, its origin and axes given in its parent.
+// A part that is not stated is nullopt.  The origin and the axes are names of
+// vectors, or kSame where they are the parent's.  cylindrical_axis, "x", "y" or
+// "z", is the axis that r and theta are about.
+inline constexpr char kSame[] = "gamut_same";
+struct Frame {
+  std::string name;
+  std::optional<std::string> parent{}, origin{}, x_axis{}, y_axis{}, z_axis{}, cylindrical_axis{};
+};
+
+// The frame that the points of a support are in, and what each of their
+// coordinates is there, in stored order: {"x", "z"} or {"r", "x"}.
+struct SupportFrame {
+  std::string frame;
+  std::vector<std::string> coordinates;
+};
+
+// A direction of a frame, "x", "y", "z", "r" or "theta", or one of them after a
+// minus sign, and the vector that the quantity is a component of.  Without a
+// frame the direction is a coordinate of the quantity's support.
+struct FrameComponent {
+  std::string direction;
+  std::optional<std::string> frame{}, vector{};
 };
 
 // The claim that site from_sites[k] of from_support is site to_sites[k] of
@@ -729,6 +754,10 @@ class StudyView {
         case GAMUT_EXCHANGE_ROW_LABELS:
           status = gamut_exchange_row_label(s_, i, name, size, nullptr, 0, nullptr, nullptr, nullptr, &e);
           break;
+        case GAMUT_EXCHANGE_FRAMES:
+          status = gamut_exchange_frame(s_, i, name, size, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0,
+                                        nullptr, 0, nullptr, 0, &e);
+          break;
         default:
           status = gamut_exchange_mesh_label(s_, i, name, size, nullptr, 0, nullptr, nullptr, nullptr,
                                              nullptr, &e);
@@ -1001,6 +1030,62 @@ class StudyView {
                                                     sizeof vector, axis, sizeof axis, &e), e);
     if (!present) return std::nullopt;
     return Component{vector, axis};
+  }
+  // The component of any quantity, along a direction of a frame or a coordinate
+  // of its support; nullopt without one.
+  std::optional<FrameComponent> frame_component(const std::string& name) const {
+    char vector[GAMUT_EXCHANGE_NAME_SIZE] = "", frame[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    char direction[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int present = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_quantity_frame_component(s_, find(GAMUT_EXCHANGE_QUANTITIES, name), &present,
+                                                          vector, sizeof vector, frame, sizeof frame, direction,
+                                                          sizeof direction, &e), e);
+    if (!present) return std::nullopt;
+    const auto part = [](const char* s) { return *s ? std::optional<std::string>(s) : std::nullopt; };
+    return FrameComponent{direction, part(frame), part(vector)};
+  }
+  // What a quantity was made with: the producer's word, such as "area", and the
+  // name of the constant, quantity or vector.
+  std::map<std::string, std::string> reference_values(const std::string& name) const {
+    const int64_t index = find(GAMUT_EXCHANGE_QUANTITIES, name);
+    int64_t n = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_reference_value_count(s_, index, &n, &e), e);
+    std::map<std::string, std::string> out;
+    for (int64_t k = 0; k < n; ++k) {
+      char word[GAMUT_EXCHANGE_NAME_SIZE] = "", value[GAMUT_EXCHANGE_NAME_SIZE] = "";
+      detail::check(gamut_exchange_reference_value(s_, index, k, word, sizeof word, value, sizeof value, &e), e);
+      out.emplace(word, value);
+    }
+    return out;
+  }
+  // A frame, by its name; names(GAMUT_EXCHANGE_FRAMES) lists them.
+  Frame frame(const std::string& name) const {
+    char text[7][GAMUT_EXCHANGE_NAME_SIZE] = {};
+    const std::size_t size = GAMUT_EXCHANGE_NAME_SIZE;
+    gamut_error e{};
+    detail::check(gamut_exchange_frame(s_, find(GAMUT_EXCHANGE_FRAMES, name), text[0], size, text[1], size,
+                                       text[2], size, text[3], size, text[4], size, text[5], size, text[6], size,
+                                       &e), e);
+    const auto part = [&](int k) { return *text[k] ? std::optional<std::string>(text[k]) : std::nullopt; };
+    return Frame{text[0], part(1), part(2), part(3), part(4), part(5), part(6)};
+  }
+  // The frame of a support and its coordinates, where it states them.
+  std::optional<SupportFrame> support_frame(const std::string& name) const {
+    char frame[GAMUT_EXCHANGE_NAME_SIZE] = "", coordinates[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int present = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_support_frame(s_, find(GAMUT_EXCHANGE_SUPPORTS, name), &present, frame,
+                                               sizeof frame, coordinates, sizeof coordinates, &e), e);
+    if (!present) return std::nullopt;
+    SupportFrame out{frame, {}};
+    std::string all = coordinates;
+    for (std::size_t from = 0, to = 0; to != std::string::npos; from = to + 1) {
+      to = all.find('/', from);
+      out.coordinates.push_back(all.substr(from, to == std::string::npos ? to : to - from));
+    }
+    return out;
   }
   // The group label a time input names as its run group, when it names one.
   std::optional<std::string> run_group(const std::string& name) const {
@@ -1536,6 +1621,53 @@ class Study : public StudyView {
                                                component ? detail::text(component->vector, "the vector") : nullptr,
                                                component ? detail::text(component->axis, "the axis") : nullptr, &e),
                   e);
+  }
+  // Adds a frame.  Its parent and its vectors can come after it; what names the
+  // frame cannot.
+  void add_frame(const Frame& f) {
+    gamut_error e{};
+    detail::check(gamut_exchange_add_frame(handle(), detail::text(f.name, "the name"),
+                                           detail::text_or_null(f.parent, "the parent"),
+                                           detail::text_or_null(f.origin, "the origin"),
+                                           detail::text_or_null(f.x_axis, "the x axis"),
+                                           detail::text_or_null(f.y_axis, "the y axis"),
+                                           detail::text_or_null(f.z_axis, "the z axis"),
+                                           detail::text_or_null(f.cylindrical_axis, "the cylindrical axis"), &e),
+                  e);
+  }
+  // Says which frame the points of a support are in; nullopt takes it back.
+  void set_support_frame(const std::string& name, const std::optional<SupportFrame>& placed) {
+    std::string coordinates;
+    if (placed) {
+      for (const std::string& c : placed->coordinates) coordinates += (coordinates.empty() ? "" : "/") + c;
+    }
+    gamut_error e{};
+    detail::check(gamut_exchange_set_support_frame(handle(), detail::text(name, "the name"),
+                                                   placed ? detail::text(placed->frame, "the frame") : nullptr,
+                                                   placed ? detail::text(coordinates, "the coordinates") : nullptr,
+                                                   &e), e);
+  }
+  // Says along which direction a quantity is given; nullopt clears it.
+  void set_frame_component(const std::string& name, const std::optional<FrameComponent>& component) {
+    const FrameComponent c = component.value_or(FrameComponent{});
+    gamut_error e{};
+    detail::check(gamut_exchange_set_frame_component(handle(), detail::text(name, "the name"),
+                                                     detail::text_or_null(c.vector, "the vector"),
+                                                     detail::text_or_null(c.frame, "the frame"),
+                                                     component ? detail::text(c.direction, "the direction") : nullptr,
+                                                     &e), e);
+  }
+  // Replaces what a quantity, or every component of a vector, was made with; an
+  // empty map clears it.
+  void set_reference_values(const std::string& name, const std::map<std::string, std::string>& values) {
+    std::vector<const char*> words, names;
+    for (const auto& [word, value] : values) {
+      words.push_back(detail::text(word, "a word"));
+      names.push_back(detail::text(value, "a name"));
+    }
+    gamut_error e{};
+    detail::check(gamut_exchange_set_reference_values(handle(), detail::text(name, "the name"), words.data(),
+                                                      names.data(), detail::count(words.size()), &e), e);
   }
   // Names a group label as a time input's run group; nullopt clears it.
   void set_run_group(const std::string& name, const std::optional<std::string>& label) {

@@ -127,7 +127,7 @@ jobs:
           julia --project=julia -e 'include("julia/test/runtests.jl")'
           mkdir -p "$RUNNER_TEMP/jexample/models" "$RUNNER_TEMP/jprinted"
           # What each example prints is kept, and held to the pages that show it.
-          for example in run_table one_mesh family refinement transient uncertain parts combining sweep missing forces; do
+          for example in run_table one_mesh family refinement transient uncertain parts combining sweep missing forces frames; do
             mkdir -p "$RUNNER_TEMP/jexample/$example"
             (cd "$RUNNER_TEMP/jexample/$example" && julia --project="$GITHUB_WORKSPACE/julia" "$GITHUB_WORKSPACE/examples/julia/$example.jl") | tee "$RUNNER_TEMP/jprinted/$example.txt"
           done
@@ -153,7 +153,7 @@ jobs:
           (cd rust && cargo clippy --all-targets -- -D warnings && cargo test)
           # What each example prints is kept, and held to the pages that show it.
           mkdir -p "$RUNNER_TEMP/rprinted"
-          for example in run_table one_mesh family refinement transient uncertain parts combining sweep missing forces; do
+          for example in run_table one_mesh family refinement transient uncertain parts combining sweep missing forces frames; do
             mkdir -p "$RUNNER_TEMP/rexample/$example"
             (cd "$RUNNER_TEMP/rexample/$example" && "$GITHUB_WORKSPACE/rust/target/debug/examples/$example") | tee "$RUNNER_TEMP/rprinted/$example.txt"
           done

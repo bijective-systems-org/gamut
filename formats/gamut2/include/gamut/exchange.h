@@ -96,7 +96,8 @@ enum {
   GAMUT_EXCHANGE_CORRESPONDENCES = 3,
   GAMUT_EXCHANGE_AXES = 4,
   GAMUT_EXCHANGE_ROW_LABELS = 5,
-  GAMUT_EXCHANGE_MESH_LABELS = 6
+  GAMUT_EXCHANGE_MESH_LABELS = 6,
+  GAMUT_EXCHANGE_FRAMES = 7
 };
 
 /* The kinds of a fixed axis, for gamut_exchange_axis. */
@@ -234,7 +235,7 @@ GAMUT_API void gamut_exchange_release(gamut_exchange* s);
 GAMUT_API int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* value,
                                       gamut_error* err);
 /* A name for people, 1 to 1024 bytes of UTF-8 without control characters,
- * for the support, axis, quantity, label or correspondence `name`: "L/D"
+ * for the support, axis, quantity, label, correspondence or frame `name`: "L/D"
  * for a quantity named lift_to_drag.  It need not be unique, and nothing
  * refers to it.  NULL removes it.  *length is its length in bytes without
  * the NUL, 0 when there is none. */
@@ -596,12 +597,115 @@ GAMUT_API int gamut_exchange_quantity_round_bits(const gamut_exchange* s, int64_
  * the pair. An empty string is invalid. On failure nothing changes.
  * The reader reports *present = 0 and leaves both strings untouched
  * for a quantity without a component. Otherwise it sets *present = 1
- * and copies the requested strings if both fit. */
+ * and copies the requested strings if both fit.  It fails for a component along
+ * another direction than x, y and z of the first three coordinates of its
+ * support, such as one of a frame: gamut_exchange_quantity_frame_component
+ * describes every component. */
 GAMUT_API int gamut_exchange_set_component(gamut_exchange* s, const char* quantity,
                                            const char* vector, const char* axis, gamut_error* err);
 GAMUT_API int gamut_exchange_quantity_component(const gamut_exchange* s, int64_t index,
                                                 int* present, char* vector, size_t vector_size,
                                                 char* axis, size_t axis_size, gamut_error* err);
+
+/* --- Frames (SPEC.md sections 2.11 and 2.5.5) ----------------------------------
+ * A frame is a named coordinate frame: an origin and three perpendicular axes,
+ * right-handed.  It has no values.  Quantities and supports name it to say along
+ * which axes a number is given and where points are.  The library checks what is
+ * stated and converts nothing.  Frames need version 3.1 of the format.  A file for
+ * 3.0 leaves them out, which the call that writes it reports.
+ *
+ * gamut_exchange_add_frame adds one.  Every part but the name is NULL where it is
+ * not stated, and "" is refused (X2).  parent is the frame that the origin and the
+ * axes are given in, and is needed with either (X2).  origin and the axes are each the
+ * name of a vector, or "gamut_same" where it is that of the parent.  An origin is
+ * the position of this frame's origin, along x, y and z of the parent as far as it is
+ * known.  An axis is the direction of that axis, with all of x, y and z in the units
+ * "1".  Their components are constants or have one value per row, and name the parent as
+ * their frame (X3).  cylindrical_axis, "x", "y" or "z", is the axis that r and theta
+ * are about.
+ *
+ * The parent and the vectors can be added after the frame, and are needed when the study
+ * is written.  Quantities and supports name a frame that is there.  In each row an axis has the
+ * length 1 and two axes are perpendicular, both within 0.002, and three are
+ * right-handed (X7).  A row that misses a value of an axis is passed over for that axis.
+ * This is checked as soon as an axis has its values, and again when the study is written.
+ *
+ * gamut_exchange_frame describes frame `index` (GAMUT_EXCHANGE_FRAMES for count and
+ * find).  GAMUT_EXCHANGE_NAME_SIZE bytes hold any part, "" is one that is not stated,
+ * and nothing is written unless every requested string fits. */
+GAMUT_API int gamut_exchange_add_frame(gamut_exchange* s, const char* name, const char* parent,
+                                       const char* origin, const char* x_axis,
+                                       const char* y_axis, const char* z_axis,
+                                       const char* cylindrical_axis, gamut_error* err);
+GAMUT_API int gamut_exchange_frame(const gamut_exchange* s, int64_t index, char* name,
+                                   size_t name_size, char* parent, size_t parent_size,
+                                   char* origin, size_t origin_size, char* x_axis,
+                                   size_t x_axis_size, char* y_axis, size_t y_axis_size,
+                                   char* z_axis, size_t z_axis_size, char* cylindrical_axis,
+                                   size_t cylindrical_axis_size, gamut_error* err);
+/* The frame that the points of a support, of any kind, are in, and the names of their
+ * coordinates in that frame, one for each in stored order, joined by "/": of x, y and z in
+ * this order, such as "x/z", or r, alone or followed by the cylindrical axis of the frame,
+ * such as "r/x".  Both NULL take the statement back.  No r is
+ * negative (X7).  Fields on the support that are components and name no frame are
+ * along these coordinates, by these names.
+ *
+ * The reader sets *present to 0 or 1 and fills both strings, which
+ * GAMUT_EXCHANGE_NAME_SIZE bytes hold, only when it is 1. */
+GAMUT_API int gamut_exchange_set_support_frame(gamut_exchange* s, const char* support,
+                                               const char* frame, const char* coordinates,
+                                               gamut_error* err);
+GAMUT_API int gamut_exchange_support_frame(const gamut_exchange* s, int64_t index, int* present,
+                                           char* frame, size_t frame_size, char* coordinates,
+                                           size_t coordinates_size, gamut_error* err);
+/* Along which direction of a frame a quantity of any kind is given: "x", "y", "z",
+ * "r" or "theta", or one of them after a minus sign, as "-z" for a force that is
+ * positive upward in a frame with z down.  Only fields are along r or theta (X3).
+ * vector names the vector that it is a component of, or is NULL for one component by
+ * itself.  The components of one vector have the same units, frame and reference values
+ * and different directions.  The name of a vector with a frame is that of nothing else
+ * in the study (X3).  With frame NULL this is gamut_exchange_set_component, and with all
+ * three NULL it clears the component.  A quantity that describes another states
+ * the direction and the frame of that one, or none (X2).
+ *
+ * gamut_exchange_quantity_frame_component describes the component of any quantity:
+ * *present is 0 without one, when the strings are left as they are.  vector and frame
+ * are "" where there is none.  A component without a frame is along a coordinate of
+ * its support, and so in the support's frame where gamut_exchange_support_frame gives
+ * one. */
+GAMUT_API int gamut_exchange_set_frame_component(gamut_exchange* s, const char* quantity,
+                                                 const char* vector, const char* frame,
+                                                 const char* direction, gamut_error* err);
+GAMUT_API int gamut_exchange_quantity_frame_component(const gamut_exchange* s, int64_t index,
+                                                      int* present, char* vector,
+                                                      size_t vector_size, char* frame,
+                                                      size_t frame_size, char* direction,
+                                                      size_t direction_size, gamut_error* err);
+
+/* --- Reference values (SPEC.md section 2.5.8) ----------------------------------
+ * What a quantity was made with: words of the producer's, such as "area", "length" or
+ * "moment_center", each beside the name of a constant, of a quantity with one value per
+ * row, or of a vector of such.  Those of a constant are constants (X3).  A file for 3.0
+ * leaves them out.
+ *
+ * gamut_exchange_set_reference_values replaces the whole set of the quantity, or of every
+ * component of the vector, that `quantity` names, or clears it with n zero.  Where a
+ * vector without a frame has the name of a quantity, the quantity is meant.  What
+ * names names can be added later and is needed when the study is written.
+ * The components of a vector have the same set (X3).  Coefficients that were divided by different
+ * lengths are therefore quantities of their own, not one vector.
+ *
+ * gamut_exchange_reference_value gives entry `position` of quantity `index`, from 0, in
+ * byte order of the words.  GAMUT_EXCHANGE_NAME_SIZE bytes hold either string. */
+GAMUT_API int gamut_exchange_set_reference_values(gamut_exchange* s, const char* quantity,
+                                                  const char* const* words,
+                                                  const char* const* names, int64_t n,
+                                                  gamut_error* err);
+GAMUT_API int gamut_exchange_reference_value_count(const gamut_exchange* s, int64_t index,
+                                                   int64_t* n, gamut_error* err);
+GAMUT_API int gamut_exchange_reference_value(const gamut_exchange* s, int64_t index,
+                                             int64_t position, char* word, size_t word_size,
+                                             char* name, size_t name_size, gamut_error* err);
 
 /* --- Input declarations --------------------------------------------------------
  * A quantity may declare that it is an explanatory input of the study: its
@@ -830,8 +934,9 @@ GAMUT_API int gamut_exchange_checked(const gamut_exchange* s, int* all, gamut_er
  * no note or keyed notes and the same marking as base (R2).  A title, license,
  * references or source that differs from base's is settled by the option of that name (R2). Supply new row IDs and the same supports,
  * axes, quantities (including input declarations, run groups, relationships,
- * vector components and declared precision), correspondences, row
- * labels (role) and generalisation group (rules R1 to R4).  Categories are matched
+ * vector components, reference values and declared precision), correspondences, row
+ * labels (role), frames and generalisation group (rules R1 to R4).  A frame or a
+ * reference value that only one of the two states is a difference (R3).  Categories are matched
  * by name: the revision has base's and then those that only batch has, and the codes
  * of batch are written as theirs.  Match stable sites and cells by local ID in
  * any order, keeping the base order.  Each cell must have the same type
@@ -882,6 +987,8 @@ GAMUT_API int gamut_exchange_create_revision_with(const gamut_exchange* base,
  * another category of base's status label; NULL and 0 for none.  Look at the
  * status of the rows filled in: a row can still say it failed.
  *
+ * A new quantity brings its frame and its reference values, with constants that base
+ * lacks.  Nothing is added to what base says of a frame, a support or a quantity (R3).
  * A new row label has the role "result" and every row of base (R5).  A row
  * whose shape base has in part, on a support whose positions are fields, is
  * completed by a results file that gives all of its positions (R5).
@@ -1317,7 +1424,9 @@ GAMUT_API void gamut_exchange_contract_release(gamut_exchange_contract* c);
  * must agree. Each quantity has the same element type and units, on the
  * same support when present, with the same site IDs in order and the same
  * cells, and the same points on a fixed one; on the same axes, with the same positions in
- * order.  A row label has the same categories in order.  Nothing is
+ * order.  A component is along the same direction of the same frame.  What both say of
+ * a frame, or of what an input was made with, is the same (P2), and what only one of them
+ * says is a remark.  A row label has the same categories in order.  Nothing is
  * realigned or converted, and nothing else of query is used, results and
  * their namesakes included.  The whole of query is checked first.  It has a file_id and revision, and the
  * pair is not the contract's (P1); its marking is the contract's (P4).

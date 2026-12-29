@@ -291,8 +291,9 @@ Gauge pressure, mean over the cell
 L/D for angles (-5.0, 15.0)
 ```
 
-- **`description`** is for a sign convention, gauge or absolute pressure, a
-  coordinate frame, or what a mean was taken over. An input, result, label,
+- **`description`** is for a sign convention, gauge or absolute pressure, or
+  what a mean was taken over. The axes of a force or a mesh have
+  [a place of their own](13-frames.md). An input, result, label,
   mesh, axis or constant can have one.
 - **`long_name`** is a name for people, for a plot or a table. xarray uses it
   as the label of an axis.

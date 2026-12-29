@@ -81,6 +81,8 @@ class _Data(MutableMapping):
             raise GamutError("", f"{name} needs one value per {self._what}, {n}, not an array of shape {a.shape}")
         self._held[name] = a
         self._mesh._units.pop(name, None)         # those that it had in the study it came from
+        self._mesh._along.pop(name, None)
+        self._mesh._from.pop(name, None)
 
     def __getstate__(self) -> dict[str, Any]:     # a copy, or a pickle, has the arrays and no study
         return {**self.__dict__, "_held": dict(self), "_read": None}
@@ -160,7 +162,8 @@ class Mesh:
     cell first. `point_ids` and `cell_ids` are your own numbers for them, and
     count them unless given. A mesh from a study also has the `units` of its
     points, its `name` there, and the `shape_id` of the stored shape it is, where
-    the study gives one."""
+    the study gives one; and the `frame` that its points are in, with `coordinates`, the names of
+    theirs in that frame, where the study says so."""
 
     def __init__(self, points: Any, cells: Any = None, *, point_data: Mapping[str, Any] | None = None,
                  cell_data: Mapping[str, Any] | None = None, point_ids: Any = None, cell_ids: Any = None) -> None:
@@ -179,12 +182,17 @@ class Mesh:
                                  "cell; where each cell starts, with the total last; and the points of the cells")
         self.celltypes, self.cell_offsets, self.cell_connectivity = cells
         self._units: dict[str, str] = {}          # of its values, where they came from a study
+        # And of a vector there in a frame: the frame, the directions of its columns and their names.
+        self._along: dict[str, tuple[str, list[str], list[str]]] = {}
+        self._from: dict[str, tuple[str | None, list[str]]] = {}     # the frame and directions of any of its values
         self._point_data = _Data(point_data, mesh=self, what="point")
         self._cell_data = _Data(cell_data, mesh=self, what="cell")
         self.point_ids, self.cell_ids = point_ids, cell_ids
         self.units: str | None = None
         self.name: str | None = None
         self.shape_id: int | None = None
+        self.frame: str | None = None
+        self.coordinates: list[str] | None = None
 
     celltypes = _whole("celltypes")
     cell_offsets = _whole("cell_offsets")
@@ -231,7 +239,7 @@ class Mesh:
         out = Mesh(self.points.copy(), [a.copy() for a in (self.celltypes, self.cell_offsets, self.cell_connectivity)],
                    point_ids=None if self._point_ids is None else self._point_ids.copy(),
                    cell_ids=None if self._cell_ids is None else self._cell_ids.copy())
-        out.units = self.units
+        out.units, out.frame, out.coordinates = self.units, self.frame, self.coordinates
         return out
 
     def copy(self) -> Mesh:
@@ -249,6 +257,8 @@ class Mesh:
     def __repr__(self) -> str:
         name = f" {self.name!r}" if self.name else ""
         units = f" in {self.units}" if self.units else ""
+        if self.frame:
+            units += f", {', '.join(self.coordinates or [])} of {self.frame}"
         return "\n".join([f"Mesh{name}", f"  points      {self.n_points}, {self.points.shape[1]} coordinates each{units}",
                           f"  cells       {self.n_cells}",
                           f"  point data  {', '.join(self.point_data) or 'none'}",
@@ -264,13 +274,19 @@ class Mesh:
         back as the IDs. A filter that makes new points, such as a slice, gives them IDs that
         mean nothing. The units are
         text in `field_data["units"]`. A missing value is NaN there, and `study.reasons` says why. A field with two or more axes of its own is
-        left out with a warning, since VTK has no place for it."""
+        left out with a warning, since VTK has no place for it.
+
+        A mesh in a frame has each of its coordinates x, y and z in that column, so an outline in x and z stands
+        upright. Where r is one, the points lie in the half-plane where theta is 0: about x, r is y. A
+        vector is one array, an arrow, where all its directions are coordinates of the mesh as stored. Otherwise
+        each component is an array of its own, such as `w_theta`."""
         try:
             import pyvista as pv
         except ImportError:
             raise ImportError("to_pyvista needs PyVista: pip install \"bijective-gamut[vtk]\"") from None
+        at = _columns(self.coordinates, self.points.shape[1])
         points = np.zeros((self.n_points, 3))
-        points[:, :self.points.shape[1]] = self.points
+        points[:, at] = self.points
         if self.n_cells:
             legacy = np.insert(self.cell_connectivity, self.cell_offsets[:-1], np.diff(self.cell_offsets))
             out = pv.UnstructuredGrid(legacy, self.celltypes, points)
@@ -278,11 +294,7 @@ class Mesh:
             out = pv.PolyData(points)
         left = []
         for ours, theirs in ((self.point_data, out.point_data), (self.cell_data, out.cell_data)):
-            for name in ours:
-                values = ours[name]
-                if np.ndim(values) > 2:
-                    left.append(name)
-                    continue
+            for name, values in self._arrows(ours, at, left):
                 try:
                     theirs[name] = values
                 except ValueError as e:           # VTK has ASCII text alone
@@ -298,11 +310,45 @@ class Mesh:
                               "mesh", stacklevel=2)
             elif len(ids) == len(self.point_ids if name == "point_ids" else self.celltypes) and len(ids):
                 data[name] = ids
-        units = {**({"points": self.units} if self.units else {}), **self._units}
+        units = {"points": self.units} if self.units else {}
+        for name, u in self._units.items():
+            whole = name not in self._along or self._is_arrow(name)
+            units.update(dict.fromkeys([name] if whole else self._along[name][2], u))
         if units:
             out.field_data["units"] = [f"{name} {u}" for name, u in units.items()]
         out.set_active_scalars(None)
         return out
+
+    def _is_arrow(self, name: str) -> bool:
+        """Whether every direction of this vector in a frame is a coordinate of the mesh, or the opposite of one."""
+        frame, directions, _ = self._along[name]
+        return frame == self.frame and {d.lstrip("-") for d in directions} <= set(self.coordinates or ())
+
+    def _arrows(self, data: MutableMapping[str, np.ndarray], at: list[int], left: list[str]) -> Iterator[tuple[str, np.ndarray]]:
+        """The arrays that VTK has a place for, a vector in a frame along the columns `at` of the points or as its
+        components; the names of the others go to `left`."""
+        for name in data:
+            values = data[name]
+            if np.ndim(values) > 2:
+                left.append(name)
+            elif name not in self._along:
+                yield name, values
+            elif self._is_arrow(name):
+                arrow, directions = np.zeros((len(values), 3), values.dtype), self._along[name][1]
+                arrow[:, [at[self.coordinates.index(d.lstrip("-"))] for d in directions]] = \
+                    np.where([d.startswith("-") for d in directions], -values, values)
+                yield name, arrow
+            else:
+                yield from zip(self._along[name][2], np.moveaxis(values, -1, 0))
+
+
+def _columns(coordinates: list[str] | None, n: int) -> list[int]:
+    """The column of x, y and z that each coordinate of a point has: its own, and for r that of the axis on which
+    theta is 0, the next one after the cylindrical axis."""
+    if not coordinates:
+        return list(range(n))
+    axis = next(("xyz".index(c) for c in coordinates if c in "xyz"), -1)
+    return ["xyz".index(c) if c in "xyz" else (axis + 1) % 3 for c in coordinates]
 
 
 def _taken(what: str, data: dict[str, Any]) -> Any:

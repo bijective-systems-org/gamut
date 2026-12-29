@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import _lib
-from ._exchange import (AXES, CONTRACT, CORRESPONDENCES, FAILED, MESH_LABELS, NOT_APPLICABLE,
+from ._exchange import (AXES, CONTRACT, CORRESPONDENCES, FAILED, FRAMES, MESH_LABELS, NOT_APPLICABLE,
                         NOT_OBSERVED, PRESENT, QUANTITIES, REASON_NAMES, ROW_LABELS, STUDY, SUPPORTS,
                         UNSPECIFIED, V1_DATA, V1_MODEL, WITHHELD, Added, Answer, Attribution, Cells,
                         ChangingBlock, ChangingCells, Contract, Correspondence, ExchangeError,
@@ -98,7 +98,7 @@ def identify(path: str | os.PathLike[str]) -> int:
     return _library.identify(path)
 
 
-__all__ = ["AXES", "CONTRACT", "CORRESPONDENCES", "FAILED", "FORMAT", "MESH_LABELS",
+__all__ = ["AXES", "CONTRACT", "CORRESPONDENCES", "FAILED", "FORMAT", "FRAMES", "MESH_LABELS",
            "NOT_APPLICABLE", "NOT_OBSERVED", "PRESENT", "QUANTITIES", "REASON_NAMES", "ROW_LABELS", "STUDY",
            "SUPPORTS", "UNSPECIFIED", "V1_DATA", "V1_MODEL", "WITHHELD", "Added", "Answer", "Attribution",
            "Cells", "ChangingBlock", "ChangingCells", "Contract", "Correspondence",

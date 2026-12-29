@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "contract.hpp"
+#include "frames.hpp"
 #include "gamut/gamut.h"
 #include "h5.hpp"
 #include "held.hpp"
@@ -104,7 +105,8 @@ bool same_support(const Support& a, const Support& b) {
          a.selectors == b.selectors && a.row_offsets == b.row_offsets &&
          same_cells(a.cells, b.cells) && a.group == b.group && a.shown == b.shown &&
          a.position_vector == b.position_vector && a.reference == b.reference &&
-         a.reasons == b.reasons;
+         a.reasons == b.reasons &&
+         a.frame == b.frame && a.directions == b.directions;
 }
 
 bool same_axis(const Axis& a, const Axis& b) {
@@ -116,7 +118,7 @@ bool same_values(const Quantity& a, const Quantity& b) {
   return a.units == b.units && a.association == b.association && a.support == b.support &&
          a.axes == b.axes && same_declaration(a, b) && a.relation == b.relation &&
          a.component == b.component && a.round_bits == b.round_bits && a.shown == b.shown &&
-         a.reasons == b.reasons &&
+         a.reference_values == b.reference_values && a.reasons == b.reasons &&
          same_bits(a.values, b.values);
 }
 
@@ -136,6 +138,11 @@ bool same_label(const RowLabel& a, const RowLabel& b) {
 bool same_mesh_label(const MeshLabel& a, const MeshLabel& b) {
   return a.association == b.association && a.support == b.support && a.dtype == b.dtype &&
          a.categories == b.categories && a.codes == b.codes && a.shown == b.shown;
+}
+
+bool same_frame(const Frame& a, const Frame& b) {
+  return a.parent == b.parent && a.origin == b.origin && a.axes == b.axes &&
+         a.cylindrical_axis == b.cylindrical_axis && a.shown == b.shown;
 }
 
 // The typed parts of publication, one overload per content.
@@ -158,6 +165,7 @@ bool same(const Study& a, const Study& b) {
          same_members(a.correspondences, b.correspondences, same_pairs) &&
          same_members(a.labels, b.labels, same_label) &&
          same_members(a.mesh_labels, b.mesh_labels, same_mesh_label) &&
+         same_members(a.frames, b.frames, same_frame) &&
          a.generalisation_group == b.generalisation_group;
 }
 
@@ -444,6 +452,7 @@ namespace {
 // has an order that nobody stated yet.
 // A file for 3.0 has no places, long names and descriptions, and says of no
 // quantity that it is a result and of no category whether it was set or found.
+// It has no frames either, nor reference values.
 void state_places(Study& study, Version version) {
   const bool none = version == Version::V3_0;
   if (!study.ordered && !none) return;
@@ -455,6 +464,7 @@ void state_places(Study& study, Version version) {
     }
   };
   if (none) {
+    leave_out_frames(study);
     for (Quantity& q : study.quantities) q.result = false;
     for (RowLabel& l : study.labels) {
       if (names_category(l.role)) l.role = kCategoricalRole;
@@ -466,6 +476,7 @@ void state_places(Study& study, Version version) {
   number(study.correspondences);
   number(study.labels);
   number(study.mesh_labels);
+  number(study.frames);
 }
 
 }  // namespace
@@ -525,6 +536,7 @@ std::string left_out(const Study& study, Version version, bool model) {
   shown(study.labels);
   shown(study.mesh_labels);
   if (!described.empty()) what.push_back("the long names and descriptions of " + described);
+  for (std::string& phrase : frames_left_out(study)) what.push_back(std::move(phrase));
   std::string out;
   for (const std::string& w : what) out += (out.empty() ? "" : "; ") + w;
   return out.empty() ? out : "a file for Gamut 3.0 cannot say these, so they are left out: " + out;
