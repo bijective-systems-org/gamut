@@ -4,6 +4,7 @@
 #include "revision.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <numeric>
 #include <optional>
@@ -265,6 +266,12 @@ void tell_taken_as_one(const Study& base, const Study& batch, const std::map<std
 }
 
 }  // namespace
+
+std::int64_t next_revision(const Metadata& base) {
+  const auto parent = base.revision.value_or(1);
+  need(parent < std::numeric_limits<std::int64_t>::max(), "R1", "the study already has the largest revision", "revision");
+  return parent + 1;
+}
 
 Study compose_revision(const Study& of, const Study& added, std::optional<std::int64_t> revision,
                        Version version, std::vector<std::string>* told, const Stated& stated) {

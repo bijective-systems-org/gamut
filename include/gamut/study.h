@@ -198,7 +198,9 @@ GAMUT_API int gamut_writer_of(gamut_exchange* s, gamut_writer** out, gamut_error
  * A gamut/2 study gets the next revision number and a version_id of its own, and
  * names the version before among its ancestors.  Of a study that a program left
  * unfinished, new or added to, this takes up the runs that are kept beside path
- * (gamut_writer_add), and a notice says how many. */
+ * (gamut_writer_add), and a notice says how many. Recovery checks the base
+ * version or, for a 3.0 study, its checksum. If the output version was
+ * already saved, its runs are not added twice. A mismatch keeps both files. */
 GAMUT_API int gamut_writer_add_to(gamut_file* f, const char* path, gamut_writer** out,
                                   gamut_error* err);
 /* What is declared as one kind, in the words of gamut_writer_declare; the vectors of a
@@ -402,7 +404,8 @@ GAMUT_API int gamut_writer_drop(gamut_writer* w, gamut_error* err);
  * meanwhile. */
 GAMUT_API int gamut_writer_move(gamut_writer* w, const char* path, gamut_error* err);
 /* Writes what is not on the disk yet and finishes the file.  A refusal keeps
- * the runs, so it can be called again. */
+ * the runs, so it can be called again. Once a replacement is ready, retry
+ * finish before reopening the study for further changes. */
 GAMUT_API int gamut_writer_finish(gamut_writer* w, gamut_error* err);
 /* Ends a study that its caller gives up.  keep_runs nonzero finishes it with the runs that
  * it has, if any, and a notice says so; a study written by column is then dropped, as its columns

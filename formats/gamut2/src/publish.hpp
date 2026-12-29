@@ -30,6 +30,10 @@ void publish_study(const Study& study, const std::string& path, char* note, std:
 // Refuses what the version cannot hold, naming it.
 Study prepared(Study study, Version version);
 
+// Allocate the identity of a new version before publication, so a writer
+// can record exactly which version it is about to make visible.
+void assign_new_version(Metadata& m);
+
 // The same publication sequence for a different file encoding. The
 // writer must create exclusively and remove its own incomplete file on
 // failure. The reader compares the closed file with the requested data.

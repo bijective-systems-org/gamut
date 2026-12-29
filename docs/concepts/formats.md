@@ -78,12 +78,21 @@ with gamut.open("sweep.gamut", "a") as study:
     print(study.row_ids)
 ```
 
+Two engineers can add the same run number to different copies of a study.
+Gamut checks the original version before resuming. For a 3.0 file without
+a version ID, it checks the original file's checksum. If the check fails,
+keep both files and put the original study back beside its unfinished runs.
+If the new version was already saved, Gamut recognizes its version ID and
+leaves the runs in the study exactly once.
+
 When [adding runs](../guide/02-one-mesh.md#adding-runs) to an existing
 study, Gamut replaces the file only when the new one is ready. A killed
 `gamut/1` writer leaves the original **without the runs of that session**.
 For `gamut/2`, a session that adds runs makes one new revision. Leave room
 for the old study, the unfinished runs and the new file. If the disk fills
-at close, free space and try closing again.
+at close, free space and try closing again. If an open reader prevents
+replacement, close the reader and retry the writer's close. Reopen the
+study before adding further runs or notes.
 
 A `gamut/2` study whose rows are known in advance can be written a column at a
 time. The values then go to the disk as they are given, and only the part in

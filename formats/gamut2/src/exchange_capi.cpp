@@ -2014,8 +2014,8 @@ int gamut_exchange_open_with(const char* path, const gamut_exchange_options* opt
     if (auto issue = ex::repeated_statistic(handle->study)) gamut_core::internal::tell(from, issue->what());
     const std::string runs = gamut_core::internal::RunLog::beside(from);
     if (gamut_core::internal::RunLog::left_at(runs)) {
-      gamut_core::internal::tell(from, "\"" + runs + "\" has runs that a program was adding to \"" + from + "\" when it stopped. They are not in the "
-                                       "study; open it to add runs, which takes them in");
+      gamut_core::internal::tell(from, "\"" + runs + "\" remains beside \"" + from +
+                                      "\". Open the study to add runs to check whether it already contains them and resume if needed");
     }
     *out = handle.release();
     return 0;

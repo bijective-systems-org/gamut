@@ -712,6 +712,12 @@ void need_open(const gamut_writer& w) {
   require(w.state != State::Stopped, w.path + " was given up");
 }
 
+void need_editable(const gamut_writer& w) {
+  need_open(w);
+  require(!w.base || !w.base->written, "the new version of \"" + w.path +
+          "\" is ready for replacement. Try close again, then reopen the study to make further changes");
+}
+
 void need_declaring(const gamut_writer& w, const std::string& what) {
   need_open(w);
   require(w.state == State::Declaring, what + " is declared before the first run or column");
@@ -1638,7 +1644,7 @@ const std::uint64_t kWorthKeeping = 4096;
 using Places = std::map<const void*, Kept>;
 
 // The records of a RunLog.
-enum Record : std::uint64_t { kDeclared = 1, kRun = 2, kNotes = 3 };
+enum Record : std::uint64_t { kDeclared = 1, kRun = 2, kNotes = 3, kPublishing = 4 };
 // How a run has a mesh: with its arrays, or as a shape that is known by its key.
 enum : std::uint64_t { kWithArrays = 1, kKnownShape = 2 };
 
@@ -2011,7 +2017,7 @@ ex::Study join(const gamut_writer& w, const ex::Study& more) {
   const ex::Study base = ex::capi::own_study(w.base->x);
   ex::Stated stated;
   stated.notes = notes_of(w.notes);
-  const std::int64_t revision = base.metadata.revision.value_or(1) + 1;
+  const std::int64_t revision = ex::next_revision(base.metadata);
   try {
     if (!more.rows.empty()) return ex::compose_revision(base, more, revision, ex::kLatest, nullptr, stated);
     ex::Study next = base;               // with other notes alone
@@ -2031,8 +2037,7 @@ void log_declared(gamut_writer& w) {
     if (w.base != nullptr) {
       const ex::Metadata& m = w.base->study().metadata;
       to.text(m.version_id.value_or(""));
-      to.text(m.file_id.value_or(""));
-      to.number(static_cast<std::uint64_t>(m.revision.value_or(1)));
+      if (!m.version_id) to.number(w.base->session->original_sum());
       to.number(static_cast<std::uint64_t>(w.base->rows));
     } else {
       to.number(w.texts.size());
@@ -2051,6 +2056,20 @@ void log_declared(gamut_writer& w) {
     w.log->close();
   } catch (...) {
     w.log->drop();
+    throw;
+  }
+}
+
+// Two writers can extend copies of one study with the same row IDs.
+// Record the version of this attempt before it can take the destination.
+void log_publication(RunLog& log, ex::Metadata& metadata) {
+  ex::assign_new_version(metadata);
+  log.open(kPublishing);
+  try {
+    Put{log}.text(*metadata.version_id);
+    log.close();
+  } catch (...) {
+    log.drop();
     throw;
   }
 }
@@ -2378,6 +2397,14 @@ void check_ready(const gamut_exchange* x) {
 
 std::string publish(const gamut_writer& w, gamut_exchange* x) {
   gamut_error e;
+  if (w.log) {
+    // A run writer builds a fresh spool for each attempt. Its version
+    // must be the one recorded beside the runs, also for a new study.
+    ex::Study& study = ex::capi::study_of(x);
+    log_publication(*w.log, study.metadata);
+    ex::publish_spooled(study, *study.spool, e.message, sizeof e.message);
+    return e.message;
+  }
   if (gamut_exchange_create(x, w.target.c_str(), &e) != 0) {
     throw Error(e.rule, plain(e.message), e.path);
   }
@@ -2807,20 +2834,22 @@ void settle_frames(gamut_writer& w) {
 }
 
 // Refuses to begin a study where the runs of another wait to be finished.
-void need_no_runs(const gamut_writer& w) {
-  const std::string beside = RunLog::beside(w.target), shown = RunLog::beside(w.path);
+void need_no_runs(const std::string& target, const std::string& path) {
+  const std::string beside = RunLog::beside(target), shown = RunLog::beside(path);
   FileState there;
-  if (!state_of(beside, there).empty() || !there.exists) return;
-  require(RunLog::left_at(beside), "\"" + w.path + "\" is being written by another program, which keeps its runs in \"" + shown + "\"");
-  throw Error("", "\"" + shown + "\" has the finished runs of a study that was to be saved as \"" + w.path +
-                      "\" and whose program stopped before it was closed. To keep them, open \"" + w.path +
+  const auto problem = state_of(beside, there);
+  require(problem.empty(), problem);
+  if (!there.exists) return;
+  require(RunLog::left_at(beside), "\"" + path + "\" is being written by another program, which keeps its runs in \"" + shown + "\"");
+  throw Error("", "\"" + shown + "\" has the finished runs of a study that was to be saved as \"" + path +
+                      "\" and whose program stopped before it was closed. To keep them, open \"" + path +
                       "\" to add runs, also if there are none to add; to begin anew, remove that file");
 }
 
 void begin_study(gamut_writer& w) {
   if (!w.gamut1) {
     need_new_path(w);
-    if (w.log == nullptr) need_no_runs(w);
+    if (w.log == nullptr) need_no_runs(w.target, w.path);
     std::error_code failed;
     const auto folder = std::filesystem::u8path(w.target).parent_path();
     require(std::filesystem::is_directory(folder, failed), "there is no folder \"" + folder.u8string() + "\" for the file");
@@ -4079,8 +4108,10 @@ void take_declared(gamut_writer& w) {
 // What the file of runs says it is for, and its runs.
 struct Left {
   bool adding = false;
-  std::string version, file_id;       // of the study that they were added to
-  std::int64_t revision = 0, rows = 0;
+  std::string version;               // of the study that they were added to
+  std::uint64_t original_sum = 0;    // in place of a version ID in a 3.0 study
+  std::int64_t rows = 0;
+  std::string publishing;            // valid only until another run or note
   std::map<std::string, std::string> texts;
   std::vector<gamut_writer::Said> said;
   Dict notes;
@@ -4092,7 +4123,8 @@ struct Left {
 Left read_left(RunLog& log) {
   Left out;
   log.each([&](std::uint64_t kind, const Kept& what) {
-    require(kind == kNotes || (kind == kRun) == out.declared, "\"" + log.shown() + "\" is not what Gamut writes there");
+    require((kind != kDeclared) == out.declared, "\"" + log.shown() + "\" is not what Gamut writes there");
+    out.publishing.clear();
     if (kind == kRun) {
       out.runs.push_back(what);
       const auto head = log.read({what.at, 16, 0}, false);
@@ -4104,6 +4136,10 @@ Left read_left(RunLog& log) {
     }
     const auto bytes = log.read(what);
     Take from{bytes};
+    if (kind == kPublishing) {
+      out.publishing = from.text();
+      return;
+    }
     if (kind == kNotes) {
       for (auto& [key, v] : from.dict()) out.notes[key] = v;
       return;
@@ -4113,8 +4149,7 @@ Left read_left(RunLog& log) {
     out.adding = from.number() != 0;
     if (out.adding) {
       out.version = from.text();
-      out.file_id = from.text();
-      out.revision = from.whole();
+      if (out.version.empty()) out.original_sum = from.number();
       out.rows = from.whole();
     } else {
       for (std::size_t n = from.count(); n > 0; --n) {
@@ -4140,15 +4175,8 @@ bool has_them(const ex::Study& study, const Left& left) {
   const ex::Metadata& m = study.metadata;
   const auto first = left.adding ? static_cast<std::size_t>(left.rows) : 0;
   if (study.rows.size() < first + left.runs.size()) return false;
-  if (left.adding) {
-    const auto &all = m.ancestors;
-    const bool grew = left.version.empty() ? m.file_id.value_or("") == left.file_id && m.revision.value_or(1) > left.revision
-                                           : std::find(all.begin(), all.end(), left.version) != all.end();
-    if (!grew) return false;
-  } else {
-    const auto id = left.texts.find("file_id"), of = left.texts.find("computed_from_version_id");
-    if (id != left.texts.end() ? m.file_id != id->second : of == left.texts.end() || m.computed_from != of->second) return false;
-  }
+  if (left.publishing.empty() || (m.version_id != left.publishing &&
+      std::find(m.ancestors.begin(), m.ancestors.end(), left.publishing) == m.ancestors.end())) return false;
   for (std::size_t k = 0; k < left.runs.size(); ++k) {
     if (study.rows[first + k] != left.ids[k].value_or(n64(first + k))) return false;
   }
@@ -4222,8 +4250,8 @@ void add_to_two(gamut_writer& w) {
   if (runs.exists) {
     left = read_left(*w.log);
     const ex::Metadata& m = study.metadata;
-    const bool same = left->adding && (left->version.empty() ? m.file_id.value_or("") == left->file_id && m.revision.value_or(1) == left->revision
-                                                             : m.version_id == left->version);
+    const bool same = left->adding && (m.version_id ? *m.version_id == left->version
+        : left->version.empty() && w.base->session->original_sum() == left->original_sum);
     if (!same) {
       const bool done = !left->declared || left->runs.empty() || has_them(study, *left);
       const std::string n = std::to_string(left->runs.size());
@@ -4243,14 +4271,14 @@ void add_to_two(gamut_writer& w) {
 }
 
 // Removes the file of the runs once the study has them.  It is saved, so this refuses nothing.
-void drop_log(gamut_writer& w, std::string& remark) {
-  if (w.log == nullptr) return;
+void remove_log(std::unique_ptr<RunLog>& log, std::string& remark) {
+  if (!log) return;
   try {
-    w.log->remove();
+    log->remove();
   } catch (const Error& e) {
     remark += (remark.empty() ? "" : "; ") + std::string("the study is saved, and ") + e.what() + "; remove it yourself";
   }
-  w.log.reset();
+  log.reset();
 }
 
 // A lazy reader refuses a file whose time moved. Only the append session
@@ -4268,7 +4296,7 @@ void refresh_base(gamut_writer& w) {
 void finish_added(gamut_writer& w, std::string& remark) {
   Extended& base = *w.base;
   if (w.runs.empty() && w.notes.empty()) {     // it stays the version that it is
-    drop_log(w, remark);
+    remove_log(w.log, remark);
     w.base.reset();
     return;
   }
@@ -4281,9 +4309,10 @@ void finish_added(gamut_writer& w, std::string& remark) {
       call([&](gamut_error* e) { return gamut_exchange_new_at((beside + ".runs").c_str(), nullptr, &b.x, e); });
       if (!w.runs.empty()) assemble(w, b.x, w.runs, w.known, false);
       else take_over(b.x->study, base.study());
-      const ex::Study next = join(w, b.x->study);
+      ex::Study next = join(w, b.x->study);
       std::vector<char> note(1024);
       try {
+        if (w.log) log_publication(*w.log, next.metadata);
         ex::publish_study(next, beside, note.data(), note.size(), {ex::kLatest, 4});
       } catch (const Error& e) {
         throw Error(e.rule(), plain(e.what()) + ". \"" + w.path + "\" is as it was" +
@@ -4308,23 +4337,43 @@ void finish_added(gamut_writer& w, std::string& remark) {
   } catch (...) {
     if (base.session->ended()) {     // the study with the runs has a name of its own, which the message says
       std::string unused;
-      drop_log(w, unused);
+      remove_log(w.log, unused);
       w.runs.clear();
       w.base.reset();
       w.state = State::Stopped;
     }
     throw;
   }
-  drop_log(w, remark);
+  remove_log(w.log, remark);
   w.base.reset();
 }
+
+// A writer redirected at close keeps its runs at the original path until
+// publication succeeds. Reserve the new path independently, just as for a
+// study written by column, so no other writer can start runs there.
+struct Reservation {
+  std::unique_ptr<RunLog> log;
+  ~Reservation() {
+    if (log) {
+      try {
+        log->remove();
+      } catch (const Error&) {
+        // Preserve the original publication error.
+      }
+    }
+  }
+};
 
 void finish(gamut_writer& w, std::string& remark) {
   if (w.state == State::Finished) return;      // as where an interrupt came once it was
   start(w);
   require(!w.borrowed && !w.lent, "the study is the caller's, who finishes it");
   require(!w.run, "a run was begun and not added; add it, or drop it with gamut_writer_drop");
-  if (!w.gamut1 && !w.base && !w.log) need_no_runs(w);
+  Reservation reserved;
+  if (!w.gamut1 && !w.base && (!w.log || !ex::same_path(w.log->path(), RunLog::beside(w.target)))) {
+    need_no_runs(w.target, w.path);
+    reserved.log = RunLog::begin(RunLog::beside(w.target), RunLog::beside(w.path));
+  }
   if (w.gamut1) {
     require(w.meshes.empty() || w.mesh_stored,
             w.path + " has the mesh declared and no runs, which bring it", kOneMesh);
@@ -4360,7 +4409,7 @@ void finish(gamut_writer& w, std::string& remark) {
         throw Error(e.rule(), std::string(e.what()) + (w.runs.empty() ? "" : ". The runs are kept in \"" + w.log->shown() + "\": close the study again "
                                                                             "once this is mended, or open it to add runs later"), e.path());
       }
-      drop_log(w, remark);
+      remove_log(w.log, remark);
     }
     w.runs.clear();
     for (const Quantity& q : w.quantities) {
@@ -4368,6 +4417,7 @@ void finish(gamut_writer& w, std::string& remark) {
       if (one != w.stated.end() && !one->second.second) tell(w.path, without_missing(one->second.first, q.name));
     }
   }
+  remove_log(reserved.log, remark);
   if (!w.unstated.empty()) tell(w.path, without_reason(w));
   w.run.reset();
   w.state = State::Finished;
@@ -4575,7 +4625,7 @@ int gamut_writer_set(gamut_writer* w, const char* key, const char* value, gamut_
 
 int gamut_writer_note(gamut_writer* w, const gamut_tree* notes, gamut_error* err) {
   return guarded(err, [&] {
-    need_open(of(w));
+    need_editable(of(w));
     const Dict& d = entries_in(notes);
     for (const auto& [key, v] : d) {
       require(v.kind() == Value::Kind::Str || v.kind() == Value::Kind::Int || v.kind() == Value::Kind::Float ||
@@ -4645,6 +4695,7 @@ int gamut_writer_start(gamut_writer* w, gamut_error* err) {
 
 int gamut_writer_run(gamut_writer* w, gamut_error* err) {
   return guarded(err, [&] {
+    need_editable(of(w));
     start(of(w));
     require(w->state == State::Runs, "this study is written by column: its rows were given first");
     refresh_base(*w);
@@ -5163,8 +5214,10 @@ int gamut_writer_move(gamut_writer* w, const char* path, gamut_error* err) {
     require(w->base == nullptr, "the runs are added to " + w->path + "; copy it first to have them in another file");
     const std::string next = given(path);
     require(!next.empty(), "the path is empty");
+    const std::string target = absolute(next);
+    if (!w->log || !ex::same_path(w->log->path(), RunLog::beside(target))) need_no_runs(target, next);
     w->path = next;
-    w->target = absolute(next);
+    w->target = target;
     w->reported = false;
   });
 }

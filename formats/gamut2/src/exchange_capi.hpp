@@ -539,11 +539,7 @@ class Saving {
     }
     if (as_saved(s)) return;
     kept_ = std::make_unique<const Study>(s->study);
-    Metadata& m = study_.metadata;
-    if (!m.file_id && !m.computed_from) m.file_id = new_version_id();
-    if (m.file_id && !m.revision) m.revision = 1;
-    m.version_id = new_version_id();
-    m.created = utc_now();
+    assign_new_version(study_.metadata);
   }
   const Study& study() const { return study_; }
   void done() noexcept {

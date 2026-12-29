@@ -42,6 +42,7 @@ class RunLog {
   RunLog& operator=(const RunLog&) = delete;
 
   const std::string& shown() const { return shown_; }
+  const std::string& path() const { return path_; }
   // One record: open(), put() any number of times, close().  What fails, as on a
   // full disk, throws, and the file is as it was before open().
   void open(std::uint64_t kind);

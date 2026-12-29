@@ -542,6 +542,12 @@ std::string left_out(const Study& study, Version version, bool model) {
   return out.empty() ? out : "a file for Gamut 3.0 cannot say these, so they are left out: " + out;
 }
 
+void assign_new_version(Metadata& m) {
+  identify_study(m, kLatest);
+  m.version_id = new_version_id();
+  m.created = utc_now();
+}
+
 Study prepared(Study study, Version version) {
   need(study.metadata.trained_on.empty(), "X2",
        "trained_on_version_ids belongs to a model, and this is a study", "trained_on_version_ids");

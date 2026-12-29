@@ -29,7 +29,7 @@ namespace {
 
 // The last digit is the version of what follows.  The numbers are those of the computer, which the
 // first record's kind shows.
-const char kStart[] = "Gamut: runs of a study that is not closed, 1\n";
+const char kStart[] = "Gamut: runs of a study that is not closed, 2\n";
 const std::size_t kStartBytes = sizeof kStart - 1;
 const std::size_t kHeadBytes = 16, kTailBytes = 8;
 const std::size_t kBlock = std::size_t(1) << 20;

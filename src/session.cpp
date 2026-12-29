@@ -436,6 +436,14 @@ void AppendSession::remember() {
   }
 }
 
+std::uint64_t AppendSession::original_sum() {
+#if !defined(_WIN32)
+  if (!sum_ && clone_ >= 0) sum_ = checksum(clone_);
+#endif
+  if (!sum_) throw Error("", "cannot check the original contents of \"" + target_ + "\" to resume its runs");
+  return *sum_;
+}
+
 bool AppendSession::time_moved() {
   const auto before = original_.modified;
   std::string unknown;

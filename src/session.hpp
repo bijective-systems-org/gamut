@@ -38,6 +38,9 @@ class AppendSession {
   // A writer that reads the original throughout the session needs the same
   // evidence as copy() to distinguish a changed timestamp from changed data.
   void remember();
+  // A 3.0 study has no version ID. Keep the checksum of the original
+  // with its unfinished runs so a later session can check the base.
+  std::uint64_t original_sum();
   bool time_moved();
   // Makes the copy durable and renames it over the file; until it does the
   // file is unchanged, and it can be called again.  Returns a note when the

@@ -213,6 +213,35 @@ def test_a_refused_first_run_does_not_reserve_a_name(tmp_path):
         assert saved.values("cl").tolist() == [2.0]
 
 
+def test_moving_a_study_respects_another_writers_runs(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    with gamut.create(a, results={"cl": "1"}) as first, gamut.create(b, results={"cl": "1"}) as second:
+        first.add_run({"cl": 1.0})
+        second.add_run({"cl": 2.0})
+        with pytest.raises(gamut.GamutError, match="unfinished"):
+            second.close(a)
+        assert files(tmp_path) == ["a.unfinished", "b.unfinished"]
+    assert files(tmp_path) == ["a", "b"]
+    with gamut.open(a) as first, gamut.open(b) as second:
+        assert first.values("cl").tolist() == [1.] and second.values("cl").tolist() == [2.]
+
+
+def test_largest_revision_has_no_successor(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    with gamut.create(a, file_id="mine", revision=2**63 - 1, results={"cl": "1"}) as s:
+        s.add_run({"cl": 1.0}, row_id=7)
+    with gamut.create(b, results={"cl": "1"}) as s:
+        s.add_run({"cl": 2.0}, row_id=8)
+    before = a.read_bytes(), b.read_bytes()
+    with gamut.open(a, "a") as s:
+        with pytest.raises(gamut.GamutError, match="largest revision"):
+            s.add_run({"cl": 2.0}, row_id=8)
+    with pytest.raises(gamut.GamutError, match="largest revision"):
+        gamut.append(a, b)
+    assert files(tmp_path) == ["a", "b"]
+    assert before == (a.read_bytes(), b.read_bytes())
+
+
 def test_two_programs_at_once(tmp_path):
     path = tmp_path / "s"
     with gamut.create(path, **NEW) as s:
@@ -277,6 +306,10 @@ def test_a_reader_on_windows_delays_replacement_without_losing_ids(tmp_path):
     with gamut.open(path) as reader:
         with pytest.raises(gamut.GamutError, match="replace"):
             s.close()
+        with pytest.raises(gamut.GamutError, match="close again"):
+            s.add_run({"cl": 3.0}, row_id=9)
+        with pytest.raises(gamut.GamutError, match="close again"):
+            s.notes["review"] = "changed"
         assert reader.row_ids.tolist() == [7]
         assert s.row_ids.tolist() == [7, 3]
     s.close()
@@ -304,10 +337,12 @@ def test_a_program_that_is_killed_leaves_its_runs(tmp_path, capfd):
     assert files(tmp_path) == ["s"]
 
     left_by_a_stopped_program(path, [4, 5], "a")
-    assert files(tmp_path) == ["s", "s.appending", "s.unfinished"]
+    # Windows deletes the append lock as the process exits.
+    expected = ["s", "s.unfinished"] if os.name == "nt" else ["s", "s.appending", "s.unfinished"]
+    assert files(tmp_path) == expected
     capfd.readouterr()
     with gamut.open(path) as s:                         # the study as it was, and a word on the rest
-        assert s.n_rows == 4 and "They are not in the study" in capfd.readouterr().err
+        assert s.n_rows == 4 and "check whether it already contains them" in capfd.readouterr().err
     left_by_a_stopped_program(path, [6], "a")           # it took them up, and stopped again
     with gamut.open(path, "a"):
         pass
@@ -365,21 +400,44 @@ def test_a_run_that_was_cut_short_is_not_one(tmp_path):
     assert files(tmp_path) == ["copy"]
 
 
-def test_a_program_that_is_killed_once_the_study_is_there(tmp_path):
+def runs_during_close(path, writer):
+    # Keep a read handle through removal so we see exactly what close wrote.
+    if os.name == "nt":
+        import _winapi
+        import msvcrt
+        handle = _winapi.CreateFile(str(path), 0x80000000, 7, 0, 3, 0, 0)  # share read, write and delete
+        stream = os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY), "rb")
+    else:
+        stream = path.open("rb")
+    with stream:
+        writer.close()
+        return stream.read()
+
+
+@pytest.mark.parametrize("identity", [{}, {"file_id": "mine"}])
+def test_a_program_that_is_killed_once_the_study_is_there(tmp_path, identity, capfd):
     """Between the study and the removal of its runs, nothing is added twice."""
     path, beside = tmp_path / "s", tmp_path / "s.unfinished"
-    s = gamut.create(path, format="gamut/2", file_id="mine", results={"cl": "1"})
+    s = gamut.create(path, results={"cl": "1"}, **identity)
     s.add_run({"cl": 1.0})
-    runs = beside.read_bytes()
-    s.close()
+    runs = runs_during_close(beside, s)
     beside.write_bytes(runs)
-    with gamut.open(path, "a") as s:
-        assert s.row_ids.tolist() == [0]
-        s.add_run({"cl": 2.0})
-        runs = beside.read_bytes()
+    with gamut.open(path) as read:
+        assert read.n_rows == 1 and "check whether it already contains them" in capfd.readouterr().err
+    s = gamut.open(path, "a")
+    assert s.row_ids.tolist() == [0]
+    s.add_run({"cl": 2.0})
+    runs = runs_during_close(beside, s)
     beside.write_bytes(runs)
     with gamut.open(path, "a") as s:
         assert s.row_ids.tolist() == [0, 1]
+    assert files(tmp_path) == ["s"]
+    # The published version itself can now be an ancestor.
+    with gamut.open(path, "a") as s:
+        s.add_run({"cl": 3.0})
+    beside.write_bytes(runs)
+    with gamut.open(path, "a") as s:
+        assert s.row_ids.tolist() == [0, 1, 2]
     assert files(tmp_path) == ["s"]
     path.unlink()
     with gamut.create(path, format="gamut/2", results={"cl": "1"}) as s:
@@ -388,6 +446,48 @@ def test_a_program_that_is_killed_once_the_study_is_there(tmp_path):
     with pytest.raises(gamut.GamutError, match="1 finished run that a stopped program left, to be added to another version"):
         gamut.open(path, "a")
     assert files(tmp_path) == ["s", "s.unfinished"]
+
+
+@pytest.mark.parametrize("case", ["new", "sibling", "unversioned"])
+def test_a_matching_row_id_is_not_proof_the_run_was_saved(tmp_path, case):
+    path, beside, other = (tmp_path / name for name in ("s", "s.unfinished", "other"))
+
+    def create(there, value):
+        with gamut.create(there, file_id="mine", results={"cl": "1"}) as s:
+            s.add_run({"cl": value})
+
+    if case == "new":
+        create(other, 9.)
+        writer = gamut.create(path, file_id="mine", results={"cl": "1"})
+    else:
+        create(path, 1.)
+        if case == "sibling":
+            shutil.copyfile(path, other)
+            with gamut.open(other, "a") as s:
+                s.add_run({"cl": 9.})
+        else:
+            create(other, 9.)
+            for study in (path, other):
+                exchange.repack(study, tmp_path / "old", for_reader="3.0")
+                (tmp_path / "old").replace(study)
+        original = path.read_bytes()
+        writer = gamut.open(path, "a")
+    writer.add_run({"cl": 2.})
+    writer._free()    # stopped without closing
+    other.replace(path)
+    before = path.read_bytes(), beside.read_bytes()
+    with pytest.raises(gamut.GamutError, match="finished run"):
+        gamut.open(path, "a")
+    assert before == (path.read_bytes(), beside.read_bytes())
+    if case == "new":
+        path.unlink()
+    else:
+        path.write_bytes(original)
+    with gamut.open(path, "a"):
+        pass
+    with gamut.open(path) as saved:
+        assert saved.values("cl").tolist() == ([2.] if case == "new" else [1., 2.])
+    assert files(tmp_path) == ["s"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="limits a process's file size")

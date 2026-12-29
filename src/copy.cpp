@@ -5,7 +5,6 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
-#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -879,9 +878,7 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
     std::int64_t total = 0;
     {
       ex::Study study = for_revision(dst);
-      const auto parent = study.metadata.revision.value_or(1);
-      need(parent < std::numeric_limits<std::int64_t>::max(), "R1", "the study already has the largest revision", "revision");
-      std::optional<std::int64_t> revision = parent + 1;
+      std::optional<std::int64_t> revision = ex::next_revision(study.metadata);
       const auto before = study.rows.size();
       if (study.version == ex::Version::V3_0) {
         notes.push_back("the new revision needs Gamut 3.1 or later. Gamut 3.0 cannot open it");

@@ -13,6 +13,9 @@
 namespace gamut_core {
 namespace exchange {
 
+// Both ways of appending rows advance the base by one revision.
+std::int64_t next_revision(const Metadata& base);
+
 // The study revision `revision` holds: base's rows, then batch's, under
 // base's identity, note and marking, with base.revision as its parent. A
 // moving or changing support keeps the base catalog and adds new instances
