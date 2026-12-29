@@ -31,7 +31,7 @@ namespace exchange {
 // the file that the caller gives, needed where the two say different things.
 Study compose_revision(const Study& base, const Study& batch, std::int64_t revision,
                        Version version = Version::V3_0,
-                       std::vector<std::string>* told = nullptr, const Texts& stated = {});
+                       std::vector<std::string>* told = nullptr, const Stated& stated = {});
 
 }  // namespace exchange
 }  // namespace gamut_core

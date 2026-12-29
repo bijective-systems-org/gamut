@@ -190,6 +190,7 @@ read a study, use `gamut::study`.
 | `model.prepare_request(query, rows, result_id, result_revision)` | `model.prepare_request(&query, &rows, result_id, result_revision)?` |
 | `request.publish(rows, answers, path)` | `request.publish(&rows, &answers, path)?` |
 | `study.create_revision(batch, revision, path)` | `study.create_revision(&batch, revision, path)?`: the rows added and the notice |
+| `create_revision(..., notes={"solver": "v2"})`, also in `add_results` | `study.create_revision_with(&batch, revision, path, &Options::new().notes(&notes))?`, with `notes` a `BTreeMap<String, Note>` |
 | `study.block(name, rows)`, `study.attribution()` | `study.block::<f64>(name, &rows, &[])?`, `study.attribution()?` |
 | `study.add_results(results, revision, path)` | `study.add_results(&results, revision, path, &Adding::default(), &Options::new())?` |
 | `exchange.open_study(path, check="all")` | `open_with(path, &Options::new().check_all())?` |

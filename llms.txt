@@ -86,7 +86,7 @@ Reading, `gamut.open(path)`:
 `from gamut import exchange`. **In its calls of 3.0, `rows` are row IDs, as `int64` arrays, not positions.** `exchange.open_study(path)` returns a study with the calls of 3.0. It also has `values`, `reasons` and `mesh`, whose `rows` are positions.
 
 - `study.add_results(results, revision, path, status=, missing=, assume_same_study=)` writes a new file with results that arrived later. `results` is a `gamut/2` study with the same row IDs, created with `computed_from_version_id=study.describe().version_id`. A study from `gamut.open` has this call and the next, and takes such studies.
-- `study.create_revision(batch, revision, path)` adds the rows of `batch`, a study with the same declarations, in a new file.
+- `study.create_revision(batch, revision, path)` adds the rows of `batch`, a study with the same declarations, in a new file. This call and `add_results` take `title`, `license`, `references`, `source` and `notes`, needed where the two files say different things, and `source` also where the added file has none. `notes={"setup": "..."}` adds a note or replaces the one with that key. In a `gamut/1` study open to append, set `study.notes["setup"] = "..."`.
 - `exchange.new_study()`, then `set_rows`, `add_mesh` and `add_quantity` with the words above, and `create(path)` or `create_contract(model_id, revision, operations, path)`.
 - `exchange.open_contract(path).prepare_request(query, rows, result_id, result_revision)`, then `request.inputs()`, `request.expected()` and `request.publish(rows, answers, path)`. Gamut checks the request and the answers. The application computes them.
 - `study.add_correspondence(name, from_mesh, to_mesh, from_ids, to_ids)` pairs points of two meshes. Equal IDs on two meshes imply no link.

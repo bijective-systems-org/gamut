@@ -293,7 +293,7 @@ void Adding::check_inputs() const {
        "the results' marking is not the base's; the new revision keeps the base's, so both carry "
        "the same or none",
        "marking");
-  need(!r.note && r.keyed_notes.empty(), "R2", "the results have notes, which the new revision would drop", "the results");
+  need(!r.note || r.note == m.note, "R2", "the results have a note of their own, which the new revision would drop", "note");
 }
 
 void Adding::check_belong() {
@@ -856,7 +856,7 @@ void Adding::tell_unchecked_rows() {
 }
 
 AddedResults Adding::add(std::int64_t revision) {
-  const Metadata metadata = continued(base_, results_, revision, options_.texts, &out_.told);
+  const Metadata metadata = continued(base_, results_, revision, options_.stated, &out_.told);
   check_inputs();
   join_rows();
   check_belong();
@@ -896,19 +896,53 @@ AddedResults Adding::add(std::int64_t revision) {
 
 namespace {
 
+std::string shown(const std::optional<std::string>& text) {
+  if (!text) return "none";
+  if (text->size() <= 80) return "\"" + *text + "\"";
+  std::size_t end = 77;
+  while (end > 0 && (static_cast<unsigned char>((*text)[end]) & 0xc0) == 0x80) --end;   // no character is cut
+  return "\"" + text->substr(0, end) + "...\"";
+}
+
+std::string shown(const NoteValue& value) {
+  if (const auto* text = std::get_if<std::string>(&value)) return shown(std::optional<std::string>(*text));
+  if (const auto* whole = std::get_if<std::int64_t>(&value)) return format_i64(*whole);
+  return internal::format_f64(std::get<double>(value));
+}
+
+bool same_note(const NoteValue& a, const NoteValue& b) {
+  const double *x = std::get_if<double>(&a), *y = std::get_if<double>(&b);
+  return x != nullptr && y != nullptr ? equal_bits(*x, *y) : a == b;
+}
+
+// The notes of the joined file: the study's, and those that the caller gives.  One of the added file
+// that is neither would be lost.
+void settle_notes(Metadata& next, const Metadata& added, const KeyedNotes& stated, std::vector<std::string>* told) {
+  for (const auto& [key, value] : added.keyed_notes) {
+    const auto mine = next.keyed_notes.find(key);
+    const bool has = mine != next.keyed_notes.end();
+    need(stated.count(key) != 0 || (has && same_note(mine->second, value)), "R2",
+         "the note \"" + key + "\" of the file that is added says " + shown(value) + ", and " +
+             (has ? "that of the study " + shown(mine->second) : std::string("the study has none")) +
+             ". Say what the joined file has, as notes={\"" + key + "\": \"...\"}",
+         keyed_note_path(key));
+  }
+  for (const auto& [key, value] : stated) {
+    const auto mine = next.keyed_notes.find(key);
+    if (told != nullptr && mine != next.keyed_notes.end() && !same_note(mine->second, value)) {
+      told->push_back("the note \"" + key + "\" was " + shown(mine->second) + " and is now " + shown(value));
+    }
+    next.keyed_notes.insert_or_assign(key, value);
+  }
+  if (!stated.empty()) check_keyed_notes(next.keyed_notes, kLatest);
+}
+
 // The file that joins two studies has one title, license, references and source.  Where the added
 // study says another than the base, neither is true of all rows, so the caller says what is.
 void settle_texts(Metadata& next, const Metadata& added, const Texts& stated, std::vector<std::string>* told) {
   const std::pair<const char*, std::optional<std::string> Metadata::*> all[] = {
       {"title", &Metadata::title}, {"license", &Metadata::license},
       {"references", &Metadata::references}, {"source", &Metadata::source}};
-  const auto shown = [](const std::optional<std::string>& text) {
-    if (!text) return std::string("none");
-    if (text->size() <= 80) return "\"" + *text + "\"";
-    std::size_t end = 77;
-    while (end > 0 && (static_cast<unsigned char>((*text)[end]) & 0xc0) == 0x80) --end;   // no character is cut
-    return "\"" + text->substr(0, end) + "...\"";
-  };
   for (const auto& [key, slot] : all) {
     const auto said = stated.find(key);
     if (said != stated.end()) {
@@ -935,7 +969,7 @@ void settle_texts(Metadata& next, const Metadata& added, const Texts& stated, st
 }  // namespace
 
 Metadata continued(const Study& from, const Study& added, std::int64_t revision,
-                   const Texts& stated, std::vector<std::string>* told) {
+                   const Stated& stated, std::vector<std::string>* told) {
   const Metadata& base = from.metadata;
   need(!base.computed_from, "R1",
        "the base holds results for rows of another study (computed_from_version_id); add them to "
@@ -950,7 +984,8 @@ Metadata continued(const Study& from, const Study& added, std::int64_t revision,
        "revision");
   next.revision = revision;
   next.parent_revision = parent;
-  settle_texts(next, added.metadata, stated, told);
+  settle_texts(next, added.metadata, stated.texts, told);
+  settle_notes(next, added.metadata, stated.notes, told);
   next.ancestors.clear();
   next.ancestor_rows.clear();
   if (base.version_id) {

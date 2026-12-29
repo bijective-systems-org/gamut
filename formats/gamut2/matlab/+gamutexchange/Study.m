@@ -102,8 +102,9 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
         function setNotes(s, notes)
             %SETNOTES Replaces every keyed note: notes is an n x 2 cell
             %   array of key and value, the value text (possibly ''), one
-            %   int64 or one double, kept in its class; {} clears them. A
-            %   key never sets the marking or other text.
+            %   int64 or one double, kept in its class; {} clears them. Or it
+            %   is one struct with a field for each key. A key never sets the
+            %   marking or other text.
             gamutexchange_mex('set_notes', s.Handle, notes);
         end
 
@@ -308,7 +309,8 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
             %   reason code, 1 to 5, why a new quantity misses the rows that
             %   results lacks. 'status' gives rows of results another
             %   category of the status label, an n x 2 cell array of int64
-            %   row ID and category.
+            %   row ID and category. The other options are those of
+            %   createRevision, for the texts and notes of the new file.
             %
             %   added holds values, the number this study did not have,
             %   repeated, the number it had and was given again, compared,
@@ -357,9 +359,14 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
             %   The new file has one title, license, references and source. Where
             %   batch says another than this study, give the text that holds for all
             %   rows, such as 'source', 'solver A for runs 1 to 40, solver B for 41 to 60'.
+            %   'notes', a struct or as setNotes takes them, are added to those of
+            %   this study, and one with the key of an old one takes its place; a
+            %   note of batch that this study lacks, or has with another value, must
+            %   be among them.
             batch = gamutexchange.internal.coupled(batch);
+            [~, options] = gamutexchange.internal.split(varargin, {});      % struct() would take a cell of notes apart
             [appended, notice] = gamutexchange.internal.publish('create_revision', s.Handle, batch.Handle, ...
-                revision, path, struct(varargin{:}));
+                revision, path, options);
         end
 
         function notice = createContract(s, modelId, revision, operations, path, parent, varargin)

@@ -2114,3 +2114,66 @@ def test_printing_shows_the_source(tmp_path, capsys):
         with gamut.open(p) as s:
             assert "  source    made-up data" in str(s).splitlines()
         assert cli.main(["info", str(p)]) == 0 and capsys.readouterr().out.count("made-up data") == 1
+
+
+# --- notes of a study that grows --------------------------------------------------------
+
+
+def test_a_note_with_the_runs_that_are_added(tmp_path, capfd):
+    def night(name, first, notes=None, **more):
+        with gamut.create(tmp_path / name, format="gamut/2", inputs={"a": {"units": "1", "role": "design"}}, results={"y": "1"},
+                          notes=notes, **more) as s:
+            for k in (first, first + 1):
+                s.add_run({"a": float(k), "y": 2.0 * k}, row_id=k)
+        return gamut.open(tmp_path / name)
+
+    base = night("a", 0, {"solver": "v1", "setup": "runs 0 and 1 with a coarse mesh", "tolerance": 0.5})
+    more = night("b", 2)
+    # Without notes the study's stay; with them one is added and one is brought up to date.
+    capfd.readouterr()
+    base.create_revision(more, 2, tmp_path / "two", notes={"setup": "runs 2 and 3 with a fine mesh, the others coarse", "checked_by": "L"})
+    said = capfd.readouterr().err
+    assert 'the note "setup" was "runs 0 and 1 with a coarse mesh" and is now "runs 2 and 3 with a fine mesh, the others coarse"' in said
+    assert "checked_by" not in said
+    two = gamut.open(tmp_path / "two")
+    assert two.notes == {"solver": "v1", "setup": "runs 2 and 3 with a fine mesh, the others coarse", "tolerance": 0.5, "checked_by": "L"}
+    # The same script writes the same notes every night, which is no contradiction.
+    same = night("c", 4, {"solver": "v1", "tolerance": 0.5})
+    base.create_revision(same, 2, tmp_path / "three")
+    assert gamut.open(tmp_path / "three").notes == base.notes
+    # What the added file alone says would be lost, so it is asked for.
+    for k, (notes, words) in enumerate((({"solver": "v2"}, 'of the file that is added says "v2", and that of the study "v1"'),
+                                        ({"mesher": "m"}, 'says "m", and the study has none'), ({"tolerance": 0.25}, "says 0.25, and that of the study 0.5"),
+                                        ({"tolerance": "0.5"}, 'says "0.5", and that of the study 0.5'))):
+        other = night(f"d{k}", 6, notes)
+        assert refused(words, base.create_revision, other, 2, tmp_path / "no")
+        base.create_revision(other, 2, tmp_path / f"e{k}", notes={next(iter(notes)): "both, see the log"})
+        assert gamut.open(tmp_path / f"e{k}").notes[next(iter(notes))] == "both, see the log"
+    assert not (tmp_path / "no").exists()
+    with pytest.raises(TypeError, match="notes gives each by its key"):
+        base.create_revision(more, 2, tmp_path / "no", notes="later runs")
+
+
+def test_a_note_with_late_results(tmp_path):
+    with gamut.create(tmp_path / "a", format="gamut/2", n_rows=2, notes={"loads": "to come"}) as s:
+        s.add_quantity("a", "1", [1.0, 2.0], role="design")
+    a = gamut.open(tmp_path / "a")
+    with gamut.create(tmp_path / "late", format="gamut/2", n_rows=2, computed_from_version_id=a.describe().version_id,
+                      notes={"loads": "solver C"}) as s:
+        s.add_quantity("a", "1", [1.0, 2.0], role="design")
+        s.add_quantity("y", "N", [3.0, 4.0], role="result")
+    late = gamut.open(tmp_path / "late")
+    refused('says "solver C", and that of the study "to come"', a.add_results, late, 2, tmp_path / "no")
+    a.add_results(late, 2, tmp_path / "two", notes={"loads": "solver C"})
+    assert gamut.open(tmp_path / "two").notes == {"loads": "solver C"}
+
+
+def test_a_note_while_runs_are_added_in_place(tmp_path):
+    with gamut.create(tmp_path / "s", inputs={"a": {"units": "1", "role": "design"}}, results={"y": "1"}, notes={"setup": "coarse"}) as s:
+        s.add_run({"a": 1.0, "y": 1.0})
+    with gamut.open(tmp_path / "s", "a") as s:
+        s.add_run({"a": 2.0, "y": 1.0})
+        s.notes["setup"] = "run 1 fine, the others coarse"
+        s.notes["by"] = "L"
+        s.add_run({"a": 3.0, "y": 1.0})
+    assert gamut.open(tmp_path / "s").notes == {"setup": "run 1 fine, the others coarse", "by": "L"}

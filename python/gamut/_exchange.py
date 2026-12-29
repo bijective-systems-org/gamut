@@ -31,6 +31,7 @@ import ctypes as C
 import dataclasses
 import os
 import re
+from collections.abc import Mapping
 from typing import NamedTuple, Self
 
 import numpy as np
@@ -371,6 +372,7 @@ _SIGNATURES = {
     "gamut_exchange_add_label_axis": (C.c_int, [_H, _S, _SP, _I64, _ERR]),
     "gamut_exchange_options_new": (C.c_int, [_HP, _ERR]),
     "gamut_exchange_options_set": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_exchange_options_set_notes": (C.c_int, [_H, C.POINTER(_Note), _I64, _ERR]),
     "gamut_exchange_options_release": (None, [_H]),
     "gamut_exchange_create_with": (C.c_int, [_H, _S, _H, _ERR]),
     "gamut_exchange_open_with": (C.c_int, [_S, _H, _HP, _ERR]),
@@ -877,6 +879,11 @@ class _Options:
         self._lib.call("gamut_exchange_options_new", C.byref(self._handle))
         try:
             for key, value in self._given.items():
+                if key == "notes":
+                    if not isinstance(value, Mapping):
+                        raise TypeError(f"notes gives each by its key, as {{\"setup\": \"...\"}}, not {type(value).__name__}")
+                    self._lib.call("gamut_exchange_options_set_notes", self._handle, _notes(value), len(value))
+                    continue
                 if type(value) is bool:
                     value = int(value)
                 elif not isinstance(value, str):
@@ -1453,7 +1460,8 @@ class Study(_Handle):
 
     def create_revision(self, batch: Study, revision: int,
                         path: str | os.PathLike[str], *, title: str | None = None, license: str | None = None,
-                        references: str | None = None, source: str | None = None, for_reader: str | None = None,
+                        references: str | None = None, source: str | None = None,
+                        notes: Mapping[str, str | int | float] | None = None, for_reader: str | None = None,
                         compression: int | None = None,
                         shuffle: bool | None = None) -> tuple[int, str]:
         """Publishes revision `revision` of this study with batch's rows at a
@@ -1463,10 +1471,12 @@ class Study(_Handle):
 
         The new file has one title, license, references and source. Where batch says
         another than this study, give the text that holds for all rows, such as
-        source="solver A for runs 1 to 40, solver B for 41 to 60". The other options
-        are those of create."""
+        source="solver A for runs 1 to 40, solver B for 41 to 60". `notes` are added to those
+        of this study, and one with the key of an old one takes its place; a note of
+        batch that this study lacks, or has with another text, must be among them.
+        The other options are those of create."""
         appended = _I64(-1)
-        with _Options(self._lib, title=title, license=license, references=references, source=source,
+        with _Options(self._lib, title=title, license=license, references=references, source=source, notes=notes,
                       for_reader=for_reader, compression=compression, shuffle=shuffle) as options:
             err = self._call("gamut_exchange_create_revision_with", _study(batch, "batch"),
                              _int64(revision, "revision"), _path(path), options,
@@ -1477,7 +1487,7 @@ class Study(_Handle):
                     assume_same_study: bool = False, missing: str | None = None,
                     status: dict[int, str] | None = None, title: str | None = None,
                     license: str | None = None, references: str | None = None, source: str | None = None,
-                    for_reader: str | None = None,
+                    notes: Mapping[str, str | int | float] | None = None, for_reader: str | None = None,
                     compression: int | None = None, shuffle: bool | None = None) -> Added:
         """Publishes revision `revision` of this study at a new path with the
         results that another study, `results`, holds for some of
@@ -1495,8 +1505,8 @@ class Study(_Handle):
         `results` another category of the status label. Look at the status
         returned: a row that was filled in can still say it failed.
 
-        `title`, `license`, `references` and `source` are those of the new file, needed
-        where `results` says another than this study, as in create_revision."""
+        `title`, `license`, `references`, `source` and `notes` are those of the new file,
+        needed where `results` says another than this study, as in create_revision."""
         reason = 0
         if missing is not None:
             codes = {name: code for code, name in REASON_NAMES.items() if code != PRESENT}
@@ -1507,7 +1517,7 @@ class Study(_Handle):
         rows = np.array([_int64(r, "status row") for r in changed], dtype=np.int64)
         categories = _names(list(changed.values()), "status categories")
         added, repeated, compared = _I64(), _I64(), _I64()
-        with _Options(self._lib, title=title, license=license, references=references, source=source,
+        with _Options(self._lib, title=title, license=license, references=references, source=source, notes=notes,
                       for_reader=for_reader, compression=compression, shuffle=shuffle) as options:
             err = self._call("gamut_exchange_add_results", _study(results, "results"),
                              _int64(revision, "revision"), _path(path), int(assume_same_study), reason,

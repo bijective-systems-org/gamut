@@ -202,7 +202,7 @@ above.
 | `exchange.identify(path)` | `identify(path)` |
 | `model.prepare_request(query, rows, result_id, result_revision)` | `prepare_request(model, query, rows, result_id, result_revision)` |
 | `request.publish(rows, answers, path)` | `publish(request, rows, answers, path)` |
-| `study.create_revision(batch, revision, path)` | `create_revision(study, batch, revision, path)` |
+| `study.create_revision(batch, revision, path, notes={"setup": "..."})` | `create_revision(study, batch, revision, path; notes=(setup="...",))` |
 | `study.block(name, rows)`, `study.attribution()` | `block(study, name, rows)`, `attribution(study)` |
 | `study.add_results(results, revision, path)` | `add_results(study, results, revision, path)` |
 | `exchange.open_study(path, check="all")` | `open_study(path; check="all")` |

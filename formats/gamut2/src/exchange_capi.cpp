@@ -721,6 +721,18 @@ int gamut_exchange_options_set(gamut_exchange_options* o, const char* key, const
   }
 }
 
+int gamut_exchange_options_set_notes(gamut_exchange_options* o, const gamut_exchange_note* notes,
+                                     int64_t count, gamut_error* err) {
+  try {
+    clear(err);
+    need(o != nullptr, "the options are NULL");
+    o->stated.notes = notes_in(notes, count, ex::kLatest);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_validate(gamut_exchange* s, gamut_error* err) {
   try {
     const Lock lock(hdf5_mutex());
@@ -2018,7 +2030,7 @@ int gamut_exchange_create_revision_with(const gamut_exchange* base, const gamut_
     const ex::WriteOptions how = write_options(options, true);
     std::vector<std::string> told;
     const ex::Study next = ex::compose_revision(own_study(base), rows, revision, how.version, &told,
-                                                options != nullptr ? options->texts : ex::Texts());
+                                                options != nullptr ? options->stated : ex::Stated());
     // Once published, nothing here throws: what was left untidied goes
     // straight into the cleared message, and the count is set last.
     ex::publish_study(next, target, message_of(err), message_size(err), how);
@@ -2054,7 +2066,7 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
     const std::vector<std::string> categories =
         names_in(status_categories, n_status, kAnyCount, "status categories");
     for (std::size_t k = 0; k < rows.size(); ++k) how.status.emplace_back(rows[k], categories[k]);
-    if (options != nullptr) how.texts = options->texts;
+    if (options != nullptr) how.stated = options->stated;
     const ex::WriteOptions how_written = write_options(options, true);
     need(how_written.version != ex::Version::V3_0,
          "a file for Gamut 3.0 cannot say what results were added to; write it for 3.1, and repack "

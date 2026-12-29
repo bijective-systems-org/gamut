@@ -53,14 +53,9 @@ void check_annotation(const Study& base, const Study& batch) {
        "the batch's marking is not the base's; a revision keeps the base's marking, and the batch "
        "must carry the same one, or none when the base has none",
        "marking");
-  need(!batch.metadata.note, "R2",
-       "the batch has a note; a revision keeps the base's note, so the batch's would be lost",
+  need(!batch.metadata.note || batch.metadata.note == base.metadata.note, "R2",
+       "the batch has a note of its own; a revision keeps the base's note, so the batch's would be lost",
        "note");
-  // The revision copies the base's metadata, keyed notes included.
-  need(batch.metadata.keyed_notes.empty(), "R2",
-       "the batch has keyed notes; a revision keeps the base's keyed notes, so the batch's would "
-       "be lost",
-       "keyed_notes");
   need(!batch.metadata.computed_from, "R2",
        "the batch holds results for rows of another study (computed_from_version_id); add them "
        "to that study instead",
@@ -244,7 +239,7 @@ void append_mesh_codes(MeshLabel& out, const Array<std::int64_t>& in, const Supp
 }  // namespace
 
 Study compose_revision(const Study& of, const Study& added, std::int64_t revision,
-                       Version version, std::vector<std::string>* told, const Texts& stated) {
+                       Version version, std::vector<std::string>* told, const Stated& stated) {
   validate(of);
   validate(added);
   Study base = of, batch = added;

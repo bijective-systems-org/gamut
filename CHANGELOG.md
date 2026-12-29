@@ -46,6 +46,8 @@ can hardly want, they now say so; the list is under "What changed for existing p
 - `create_revision` and `add_results` take `title`, `license`, `references` and `source`
   for the new file. They are needed where the two files say different things, and `source` also where
   the file that is added has none.
+- Both also take `notes`, which adds a note to those of the study or brings one up to date.
+  While runs are added to a `gamut/1` file, `study.notes["setup"] = "..."` does so.
 - Joining files says what nobody checked or wrote down: late results whose rows no input confirms,
   and results that neither file describes.
 - `study.names("inputs")` has the labels that are inputs too, such as a turbulence model.

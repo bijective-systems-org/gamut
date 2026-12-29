@@ -864,8 +864,8 @@ gives the calls and the coverage checks.
 
 **Adding rows.** A revision combines a base study with a batch, a
 study holding only the new rows. It keeps the base's `file_id`, or makes one
-if the base has none. The batch has no note, keyed notes or descriptive
-fields. Repeat the base's
+if the base has none. The batch has no note, keyed note or description that differs
+from the base's, unless the call gives the keyed notes of the revision. Repeat the base's
 marking, supports, quantities, correspondences and generalization group.
 Row labels use the same declarations and supply codes for the new rows.
 Fixed axes

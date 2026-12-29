@@ -101,15 +101,19 @@ revision 3 has the runs [101 102 103]
 A revision keeps the `file_id` of the study and gets a `version_id` of its own.
 Writing one takes as long as writing the whole study.
 
-New runs often come from a colleague or another program. Two things then need a word:
+New runs often come from a colleague or another program. Three things then need a word:
 
 - **Row IDs.** A file that was written without `row_id` counts its rows from 0, as the
   study may do too. Ask for a file whose rows have numbers of their own.
 - **Where the numbers come from.** The new file has one `source`, `title`,
   `license` and `references` for all its rows. Where the batch says another than the
   study, or has no `source` where the study has one, `create_revision` refuses until you say what
-  holds for both, for example `source="solver A for runs 101 and 102, solver B for 103"`. The same
-  goes for `add_results`.
+  holds for both, for example `source="solver A for runs 101 and 102, solver B for 103"`.
+- **Notes.** The new file has the notes of the study. `notes={"setup": "fine mesh from run 103"}`
+  adds a note, or takes the place of one with the same key. A note of the batch that the
+  study does not have, or has with another text, has to be given in this way.
+
+`add_results` takes the same words.
 
 A study that corrects a wrong value is a new study. Create it with the same
 `file_id`, a later `revision` with its `parent_revision`, and the version that it

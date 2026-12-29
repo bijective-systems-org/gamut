@@ -803,6 +803,39 @@ mktempdir() do folder
         rm(path)
     end
 
+    @testset "notes of a study that grows" begin
+        X, at = G.Exchange, name -> joinpath(folder, "note_$name.gamut")
+        function night(name, first, notes=nothing)
+            G.create(at(name); format="gamut/2", inputs=(a="1",), results=(y="1",), notes) do study
+                foreach(k -> G.add_run!(study, (a=k, y=2k); row_id=k), first:first+1)
+            end
+            return G.open(at(name))
+        end
+        base = night("a", 0, (solver="v1", setup="coarse", tolerance=0.5))
+        @test_logs((:info, r"the note \"setup\" was \"coarse\" and is now \"fine from run 2\""),
+                   X.create_revision(base, night("b", 2), 2, at("two"); notes=(setup="fine from run 2", checked_by="L", n=3)))
+        G.open(s -> (@test s.notes == Dict("solver" => "v1", "setup" => "fine from run 2", "tolerance" => 0.5, "checked_by" => "L", "n" => 3)), at("two"))
+        # The same notes contradict nothing, and what the added file alone says is asked for.
+        X.create_revision(base, night("c", 4, (solver="v1", tolerance=0.5)), 2, at("three"))
+        G.open(s -> (@test s.notes == base.notes), at("three"))
+        other = night("d", 6, (solver="v2",))
+        @test refused(() -> X.create_revision(base, other, 2, at("four")), "of the file that is added says \"v2\", and that of the study \"v1\"")
+        @test refused(() -> X.create_revision(base, other, 2, at("four"); notes="later runs"), "notes gives each by its name")
+        @test refused(() -> X.create_revision(base, other, 2, at("four"); notes=(solver=nothing,)), "note solver") && !isfile(at("four"))
+        X.create_revision(base, other, 2, at("four"); notes=Dict("solver" => "v1, and v2 from run 6"))
+        G.open(s -> (@test s.notes["solver"] == "v1, and v2 from run 6"), at("four"))
+        # Late results in the same way.
+        G.create(at("late"); format="gamut/2", row_ids=[0, 1], computed_from_version_id=G.describe(base).version_id, notes=(loads="solver C",)) do study
+            G.add_quantity!(study, "a", "1", [0.0, 1]; role="design")
+            G.add_quantity!(study, "load", "N", [3.0, 4]; role="result")
+        end
+        late = G.open(at("late"))
+        @test refused(() -> X.add_results(base, late, 2, at("five")), "says \"solver C\", and the study has none")
+        X.add_results(base, late, 2, at("five"); notes=(loads="solver C",))
+        G.open(s -> (@test s.notes == merge(base.notes, Dict("loads" => "solver C"))), at("five"))
+        foreach(close, (base, other, late))
+    end
+
     @testset "tasks share a study, and one may close it" begin
         path = joinpath(folder, "tasks.gamut")
         G.create(path; format="gamut/2", results=(y="1", p=(units="Pa", at="node")), meshes=(w="m",)) do study

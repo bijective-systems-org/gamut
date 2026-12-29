@@ -44,8 +44,11 @@ classdef OpenStudy < gamut.internal.Opened
             %   batch, another study of gamut/2 with the same declarations and no
             %   file ID, as revision revision of this study. appended is the
             %   number of rows that batch added, and notice what the call remarks
-            %   on. The options are those of create of gamutexchange.Study:
-            %   forReader, compression and shuffle.
+            %   on. The new file has one title, license, references and source;
+            %   where batch says another than this study, give the one that holds
+            %   for all rows. notes, a struct, adds notes to those of this study, or
+            %   gives one of them another text. The other options are those of
+            %   create of gamutexchange.Study: forReader, compression and shuffle.
             source = s.exchange();
             try
                 [appended, notice] = source.createRevision(batch, revision, path, varargin{:});

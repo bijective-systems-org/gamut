@@ -2252,13 +2252,15 @@ fn a_revision_appends_rows_with_the_same_declarations() {
     let base = exchange::open(&base_path).unwrap();
     let batch = declared(&[LARGE_ROW + 4]);
 
-    // A declaration of one input but not the other, or notes the revision
+    // A declaration of one input but not the other, or a note the revision
     // would drop: nothing is published.
     let mut finer = declared(&[LARGE_ROW + 4]);
     finer.set_round_bits("u", Some(31)).unwrap();
     assert_eq!(refused(base.create_revision(&finer, 2, &path)), "R3");
     let mut noted = declared(&[LARGE_ROW + 4]);
-    noted.set_notes(&notes()).unwrap();
+    let mut other = notes();
+    other.insert("seed".into(), Note::Int64(0));
+    noted.set_notes(&other).unwrap();
     assert_eq!(refused(base.create_revision(&noted, 2, &path)), "R2");
     assert_eq!(refused(base.create_revision(&batch, 1, &path)), "R1");
     assert_eq!(

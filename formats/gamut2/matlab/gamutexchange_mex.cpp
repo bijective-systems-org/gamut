@@ -478,16 +478,18 @@ mxArray* pairs_out(const std::vector<std::pair<std::string, std::string>>& v) {
 // Keyed notes: an n x 2 cell array of key and value, one note per row, the
 // value text (possibly empty), one int64 or one double, kept in its class.
 // The map cannot hold a key twice, so a repeated key is refused, not dropped.
+// Or a struct with a field for each key.
 std::map<std::string, gx::Note> notes_in(const mxArray* a) {
   std::map<std::string, gx::Note> out;
   if (a != nullptr && mxIsCell(a) && empty_matrix(a)) return out;
-  if (a == nullptr || !mxIsCell(a) || mxGetNumberOfDimensions(a) != 2 || mxGetN(a) != 2) {
-    usage("notes must be an n x 2 cell array of key and value");
+  const bool fields = a != nullptr && mxIsStruct(a) && mxGetNumberOfElements(a) == 1;
+  if (!fields && (a == nullptr || !mxIsCell(a) || mxGetNumberOfDimensions(a) != 2 || mxGetN(a) != 2)) {
+    usage("notes must be one struct, or an n x 2 cell array of key and value");
   }
-  const size_t m = mxGetM(a);
+  const size_t m = fields ? static_cast<size_t>(mxGetNumberOfFields(a)) : mxGetM(a);
   for (size_t i = 0; i < m; ++i) {
-    const std::string key = text(mxGetCell(a, i), "a note's key");
-    const mxArray* v = mxGetCell(a, i + m);
+    const std::string key = fields ? mxGetFieldNameByNumber(a, static_cast<int>(i)) : text(mxGetCell(a, i), "a note's key");
+    const mxArray* v = fields ? mxGetFieldByNumber(a, 0, static_cast<int>(i)) : mxGetCell(a, i + m);
     const int dtype = v != nullptr && mxGetNumberOfElements(v) == 1 ? dtype_of(v) : 0;
     gx::Note note;
     if (v != nullptr && (mxIsChar(v) || mxIsClass(v, "string"))) {
@@ -570,6 +572,8 @@ gx::Options options_in(const mxArray* a) {
       out.references = text(v, name);
     } else if (name == "source") {
       out.source = text(v, name);
+    } else if (name == "notes") {
+      out.notes = notes_in(v);
     } else if (name == "strict") {
       out.strict = yes();
     } else if (name == "useModelConstants") {

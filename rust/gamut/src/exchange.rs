@@ -67,6 +67,7 @@ const CATEGORY_SIZE: usize = x::GAMUT_EXCHANGE_CATEGORY_SIZE as usize;
 #[derive(Debug, Clone, Default)]
 pub struct Options {
     set: BTreeMap<&'static str, String>,
+    notes: Option<BTreeMap<String, Note>>,
 }
 
 impl Options {
@@ -135,6 +136,14 @@ impl Options {
         self.with("source", text.into())
     }
 
+    /// Notes for the file that these calls write: each is added to those of the
+    /// study, or takes the place of the one with its key. Needed where the added
+    /// study has a note that the study lacks, or has with another value.
+    pub fn notes(mut self, notes: &BTreeMap<String, Note>) -> Options {
+        self.notes = Some(notes.clone());
+        self
+    }
+
     fn with(mut self, key: &'static str, value: String) -> Options {
         self.set.insert(key, value);
         self
@@ -143,13 +152,18 @@ impl Options {
     // As C takes them: NULL when none is set.
     pub(crate) fn given(&self) -> Result<Given> {
         let mut given = Given(ptr::null_mut());
-        if !self.set.is_empty() {
+        if !self.set.is_empty() || self.notes.is_some() {
             call(|e| unsafe { x::gamut_exchange_options_new(&mut given.0, e) })?;
         }
         for (key, value) in &self.set {
             let (key, value) = (c(key)?, c(value)?);
             call(|e| unsafe {
                 x::gamut_exchange_options_set(given.0, key.as_ptr(), value.as_ptr(), e)
+            })?;
+        }
+        if let Some(notes) = &self.notes {
+            with_notes(notes, |notes, n, e| unsafe {
+                x::gamut_exchange_options_set_notes(given.0, notes, n, e)
             })?;
         }
         Ok(given)

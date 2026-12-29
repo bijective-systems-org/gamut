@@ -273,6 +273,14 @@ typedef struct gamut_exchange_note {
   double real;
 } gamut_exchange_note;
 
+/* The notes that the caller gives a file that joins two studies, as an option of the
+ * call: each is added to those of the study, or takes the place of its note with that
+ * key.  Needed where the added file has one that the study lacks or has with another
+ * value.  Replaces what was given before. */
+GAMUT_API int gamut_exchange_options_set_notes(gamut_exchange_options* o,
+                                               const gamut_exchange_note* notes, int64_t count,
+                                               gamut_error* err);
+
 /* Replace the whole set, or clear it with count zero. Duplicate keys
  * are refused. A refusal leaves all previous entries in place. */
 GAMUT_API int gamut_exchange_set_notes(gamut_exchange* s, const gamut_exchange_note* notes,

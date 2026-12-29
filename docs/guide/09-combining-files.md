@@ -1,7 +1,8 @@
 # 9. Combining files
 
 These calls are for `gamut/1` files. A `gamut/2` file is never changed in place;
-[adding runs or results](exchange.md) to one writes a new file.
+[adding runs or results](exchange.md) to one writes a new file, with its notes
+brought up to date in the same call.
 
 Studies grow: a second batch of runs on another day, a few failed runs
 repeated. Three calls move runs between files, and each checks everything
@@ -173,6 +174,13 @@ in MATLAB, `GamutFile.append!(dst, src; marking=m)` in Julia,
 in Rust, and `gamut append FILE SRC --marking TEXT` on the command line.
 The destination then carries it, whatever the two files did. An empty
 marking is refused: append cannot remove a marking.
+
+The destination also keeps its own title, source and notes. A line on standard
+error names a `source` that it does not have, and what the other file's title and
+notes say is not copied. To bring a note up to date, open the file to append and
+set it, before or after adding runs: `study.notes["setup"] = "..."` in Python,
+`study.setNote('setup', "...")` in MATLAB, `GamutFile.set_note!(study, "setup", "...")`
+in Julia, and `study.note("setup", "...")` in C++ and Rust.
 
 Jobs that run at once each write their runs to a file of their own, and
 the last step appends them all in one call: a list of files in Python

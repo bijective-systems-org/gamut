@@ -71,7 +71,8 @@ is no file.
 `gamut.open(path, mode="a")` opens a `gamut/1` file to add runs. `addRun` then takes a
 run as it does in a new study, and a mesh that is the same in every run is there
 already. A `gamut/2` file is never changed: `study.createRevision` writes a new
-file with the added rows.
+file with the added rows. Its `notes=struct(...)` are added to those of the study, or take the
+place of one.
 
 `threads=4` decompresses the fields of a `gamut/1` file in 4 threads. For a `gamut/2` file,
 `check="all"` checks every value first, where otherwise each is checked before it is

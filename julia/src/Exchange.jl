@@ -463,6 +463,28 @@ function operation(op::COperation)
                      repr=op.repr == C_NULL ? nothing : unsafe_string(op.repr))
 end
 
+# Notes as the core takes them, and the texts that they point to.
+function notes_in(entries)
+    keep, notes = String[], CNote[]
+    for (k, v) in entries
+        key = cs(k)
+        push!(keep, key)
+        if v isa AbstractString
+            t = cs(v)
+            push!(keep, t)
+            push!(notes, CNote(pointer(key), NOTE_TEXT, pointer(t), 0, 0.0))
+        elseif v isa Float64
+            push!(notes, CNote(pointer(key), NOTE_FLOAT64, C_NULL, 0, v))
+        elseif v isa Integer && !(v isa Bool)
+            push!(notes, CNote(pointer(key), NOTE_INT64, C_NULL, int64(v, "note $key"), 0.0))
+        else
+            throw(GamutError("", "note $key: text, an Int64 or a Float64 is required, not $(typeof(v)); " *
+                                 "nothing is converted"))
+        end
+    end
+    return keep, notes
+end
+
 # The options of one call as the core takes them, `nothing` leaving one at its
 # default: NULL when none is given.
 function with_options(f; options...)
@@ -472,6 +494,11 @@ function with_options(f; options...)
     @call gamut_exchange_options_new (Ref{Ptr{Cvoid}},) out
     try
         for (key, value) in given
+            if key === :notes
+                keep, notes = notes_in(GamutFile.named("notes", value))
+                GC.@preserve keep @call gamut_exchange_options_set_notes (Ptr{Cvoid}, Ptr{CNote}, Int64) out[] notes length(notes)
+                continue
+            end
             text = value isa AbstractString ? value : string(value isa Bool ? Int(value) : int64(value, String(key)))
             @call gamut_exchange_options_set (Ptr{Cvoid}, Cstring, Cstring) out[] cs(String(key)) cs(text)
         end
@@ -602,23 +629,7 @@ set_description!(s::Study, name, description) =
 
 """    set_notes!(study, entries)    Replaces all public notes of a study, or of the predictions of a request: text, Int64 or Float64 values."""
 function set_notes!(s::Union{Study,Request}, entries::AbstractDict)
-    keep, notes = String[], CNote[]
-    for (k, v) in entries
-        key = cs(k)
-        push!(keep, key)
-        if v isa AbstractString
-            t = cs(v)
-            push!(keep, t)
-            push!(notes, CNote(pointer(key), NOTE_TEXT, pointer(t), 0, 0.0))
-        elseif v isa Float64
-            push!(notes, CNote(pointer(key), NOTE_FLOAT64, C_NULL, 0, v))
-        elseif v isa Integer && !(v isa Bool)
-            push!(notes, CNote(pointer(key), NOTE_INT64, C_NULL, int64(v, "note $key"), 0.0))
-        else
-            throw(GamutError("", "note $key: text, an Int64 or a Float64 is required, not $(typeof(v)); " *
-                                 "nothing is converted"))
-        end
-    end
+    keep, notes = notes_in(entries)
     GC.@preserve keep begin
         if s isa Study
             @call gamut_exchange_set_notes (Ptr{Cvoid}, Ptr{CNote}, Int64) s notes length(notes)
@@ -939,7 +950,7 @@ end
 
 """
     Exchange.create_revision(base, batch, revision, path; title=nothing, license=nothing, references=nothing,
-                             source=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
+                             source=nothing, notes=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
 
 Publishes revision `revision` of `base` at a new path: its rows, then the
 rows of `batch`, a study of the same declarations without an identity.
@@ -949,12 +960,15 @@ changes.
 
 The new file has one title, license, references and source. Where `batch` says another
 than `base`, give the text that holds for all rows, such as
-`source="solver A for runs 1 to 40, solver B for 41 to 60"`.
+`source="solver A for runs 1 to 40, solver B for 41 to 60"`. `notes` are added to those of
+`base`, and one with the key of an old one takes its place; a note of `batch` that `base`
+lacks, or has with another text, must be among them.
 """
 function create_revision(base::Study, batch::Study, revision, path::AbstractString; title=nothing, license=nothing,
-                         references=nothing, source=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
+                         references=nothing, source=nothing, notes=nothing, for_reader=nothing, compression=nothing,
+                         shuffle=nothing)
     appended = Ref{Int64}(-1)
-    err = with_options(; title, license, references, source, for_reader, compression, shuffle) do o
+    err = with_options(; title, license, references, source, notes, for_reader, compression, shuffle) do o
         @call gamut_exchange_create_revision_with (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Ptr{Cvoid}, Ref{Int64}) base batch int64(revision, "revision") cs(path) o appended
     end
     return (appended=appended[], notice=notice(err))
@@ -962,8 +976,8 @@ end
 
 """
     Exchange.add_results(base, results, revision, path; assume_same_study=false, missing=nothing, status=Dict(),
-                         title=nothing, license=nothing, references=nothing, source=nothing, for_reader=nothing,
-                         compression=nothing, shuffle=nothing)
+                         title=nothing, license=nothing, references=nothing, source=nothing, notes=nothing,
+                         for_reader=nothing, compression=nothing, shuffle=nothing)
 
 Publishes revision `revision` of `base` at a new path with the results that
 another study, `results`, holds for some of its rows: quantities
@@ -971,7 +985,7 @@ another study, `results`, holds for some of its rows: quantities
 names the study it was computed from in the text "computed_from_version_id";
 without it, `assume_same_study=true` is your word for it. `missing`, a reason code such
 as `NOT_OBSERVED`, says why a new quantity misses the rows `results` lacks.
-`status` gives rows of `results` another category of the status label. The texts are those of
+`status` gives rows of `results` another category of the status label. The texts and `notes` are those of
 the new file, as in [`create_revision`](@ref).
 
 Returns `(values, repeated, compared, status, notice)`: how many values `base` did
@@ -982,11 +996,11 @@ that was filled in can still say that it failed.
 """
 function add_results(base::Study, results::Study, revision, path::AbstractString; assume_same_study=false, missing=nothing,
                      status=Dict{Int64,String}(), title=nothing, license=nothing, references=nothing, source=nothing,
-                     for_reader=nothing, compression=nothing, shuffle=nothing)
+                     notes=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
     changed = collect(Int64, keys(status))
     strs, ptrs = ordered([status[row] for row in changed], "status categories")
     added, repeated, compared = Ref{Int64}(0), Ref{Int64}(0), Ref{Int64}(0)
-    err = with_options(; title, license, references, source, for_reader, compression, shuffle) do o
+    err = with_options(; title, license, references, source, notes, for_reader, compression, shuffle) do o
         GC.@preserve strs begin
             @call gamut_exchange_add_results (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ref{Int64}, Ref{Int64}) base results int64(revision, "revision") cs(path) assume_same_study something(missing, 0) changed ptrs length(changed) o added repeated compared
         end

@@ -367,6 +367,7 @@ IDs there, not positions. To write and read a study, use `study.h` or
 | Add results that arrived later | `gamut_exchange_add_results` | `study.add_results` |
 | Add a mesh or quantity to a study being built, by the words of `study.h` | `gamut_writer_of` | `gamut::NewStudy(study.handle())` |
 | Read such a study, or the inputs of a request, by position | `gamut_study_of` | `gamut::OpenStudy(study.handle())` |
+| Give the notes of the file that either of the two writes | `gamut_exchange_options_set_notes` | `Options::notes` |
 | Check and load a whole study as it opens | `gamut_exchange_open_with` and the option `check` | `gamut::exchange::open(path, options)` |
 | Write a file for Gamut 3.0 | the option `for_reader` of the calls ending in `_with` | `Options::for_reader` |
 | Restore a file that another program saved | `gamut_exchange_repack` | `gamut::exchange::repack` |

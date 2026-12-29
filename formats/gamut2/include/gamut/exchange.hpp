@@ -124,6 +124,34 @@ inline const char* role_name(int role) {
 
 }  // namespace detail
 
+// The value of a keyed note: text, possibly empty, an int64 or a float64,
+// each kept exactly.
+using Note = std::variant<std::string, int64_t, double>;
+
+namespace detail {
+
+// `notes` as C takes them, valid while it lives.
+inline std::vector<gamut_exchange_note> notes_given(const std::map<std::string, Note>& notes) {
+  std::vector<gamut_exchange_note> given;
+  given.reserve(notes.size());
+  for (const auto& [key, value] : notes) {
+    gamut_exchange_note n{text(key, "a note's key"), GAMUT_EXCHANGE_NOTE_TEXT, nullptr, 0, 0.0};
+    if (const auto* s = std::get_if<std::string>(&value)) {
+      n.text = text(*s, "a note's text");
+    } else if (const auto* i = std::get_if<int64_t>(&value)) {
+      n.kind = GAMUT_EXCHANGE_NOTE_INT64;
+      n.integer = *i;
+    } else {
+      n.kind = GAMUT_EXCHANGE_NOTE_FLOAT64;
+      n.real = std::get<double>(value);
+    }
+    given.push_back(n);
+  }
+  return given;
+}
+
+}  // namespace detail
+
 // How one call writes or reads a file; what is not set stays at its default.
 // for_reader "3.1" or "3.0" is the version to write; compression 0 to 9 and
 // shuffle how; check "as_read", the default, checks each value before it is
@@ -143,6 +171,10 @@ struct Options {
   // Of the file that create_revision or add_results writes, needed where the added
   // study has another than the study it is added to.
   std::optional<std::string> title{}, license{}, references{}, source{};
+  // Notes for that file: each is added to those of the study, or takes the place of the
+  // one with its key.  Needed where the added study has a note that the study lacks, or
+  // has with another value.
+  std::map<std::string, Note> notes{};
 };
 
 namespace detail {
@@ -162,6 +194,11 @@ class Given {
       if (o.license) set("license", *o.license);
       if (o.references) set("references", *o.references);
       if (o.source) set("source", *o.source);
+      if (!o.notes.empty()) {
+        const auto notes = notes_given(o.notes);
+        gamut_error e{};
+        detail::check(gamut_exchange_options_set_notes(made(), notes.data(), detail::count(notes.size()), &e), e);
+      }
       if (o.strict) set("strict", "1");
       if (o.use_model_constants) set("use_model_constants", "1");
     } catch (...) {
@@ -175,10 +212,14 @@ class Given {
   const gamut_exchange_options* get() const { return o_; }
 
  private:
-  void set(const char* key, const std::string& value) {
+  gamut_exchange_options* made() {
     gamut_error e{};
     if (!o_) detail::check(gamut_exchange_options_new(&o_, &e), e);
-    detail::check(gamut_exchange_options_set(o_, key, text(value, key), &e), e);
+    return o_;
+  }
+  void set(const char* key, const std::string& value) {
+    gamut_error e{};
+    detail::check(gamut_exchange_options_set(made(), key, text(value, key), &e), e);
   }
   gamut_exchange_options* o_ = nullptr;
 };
@@ -359,34 +400,6 @@ struct Identity {
   std::string file_id;
   int64_t revision = 0;
 };
-
-// The value of a keyed note: text, possibly empty, an int64 or a float64,
-// each kept exactly.
-using Note = std::variant<std::string, int64_t, double>;
-
-namespace detail {
-
-// `notes` as C takes them, valid while it lives.
-inline std::vector<gamut_exchange_note> notes_given(const std::map<std::string, Note>& notes) {
-  std::vector<gamut_exchange_note> given;
-  given.reserve(notes.size());
-  for (const auto& [key, value] : notes) {
-    gamut_exchange_note n{text(key, "a note's key"), GAMUT_EXCHANGE_NOTE_TEXT, nullptr, 0, 0.0};
-    if (const auto* s = std::get_if<std::string>(&value)) {
-      n.text = text(*s, "a note's text");
-    } else if (const auto* i = std::get_if<int64_t>(&value)) {
-      n.kind = GAMUT_EXCHANGE_NOTE_INT64;
-      n.integer = *i;
-    } else {
-      n.kind = GAMUT_EXCHANGE_NOTE_FLOAT64;
-      n.real = std::get<double>(value);
-    }
-    given.push_back(n);
-  }
-  return given;
-}
-
-}  // namespace detail
 
 // The result a quantity describes, `of`, and how: a statistic, "std" or
 // "quantile" with q, its probability, and optionally the method that

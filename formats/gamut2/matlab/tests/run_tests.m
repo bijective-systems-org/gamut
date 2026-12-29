@@ -826,6 +826,8 @@ ok(isempty(base.notes()), 'an empty cell literal clears the notes');
 base.setNotes({'old', int64(2)});
 base.setNotes(cell(0, 2));
 ok(isempty(base.notes()), 'zero key and value pairs clear the notes');
+base.setNotes(struct('count', int64(3)));
+ok(isequal(base.notes(), {'count', int64(3)}), 'notes as a struct');
 base.setNotes({'operator', 'rig 2'; 'empty', ''; 'count', big; 'gain.dB', 0.1; ...
     'marking', 'a key, not the marking'; '2nd-pass', ""});   % the whole set replaced
 refused(@() base.setNotes({'gain', single(0.1)}), 'gamutexchange:usage', 'a single note refused, not converted');

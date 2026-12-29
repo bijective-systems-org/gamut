@@ -672,6 +672,47 @@ void test_opening() {
   CHECK(refused("nowhere.gamut", [&] { gamut::add_to_study("nowhere.gamut"); }));
 }
 
+// The notes of a file that joins two studies.
+void test_notes_of_a_joined_file() {
+  namespace ex = gamut::exchange;
+  using Notes = std::map<std::string, ex::Note>;
+  const auto study = [](const std::string& path, const Ints& ids, const Notes& notes, const std::string& from = "") {
+    gamut::NewStudy s = gamut::create_study(fresh(path), "gamut/2");
+    for (const auto& [key, value] : notes) std::visit([&, &k = key](const auto& v) { s.note(k, v); }, value);
+    if (!from.empty()) s.set("computed_from_version_id", from);
+    s.row_ids(ids);
+    const Reals x(ids.begin(), ids.end());
+    s.add_quantity("a", {{"units", "1"}, {"role", "design"}}, x);
+    if (!from.empty()) s.add_quantity("y", {{"units", "N"}, {"role", "result"}}, x);
+    s.close();
+    return ex::open(path);
+  };
+  const auto base = study("base.gamut", {0, 1}, {{"solver", "v1"}, {"tolerance", 0.5}, {"cores", int64_t(8)}});
+  const auto more = study("more.gamut", {2, 3}, {{"solver", "v2"}, {"tolerance", 0.5}});
+  CHECK(refused("of the file that is added says \"v2\", and that of the study \"v1\"", [&] {
+    base.create_revision(more, 2, fresh("joined.gamut"));
+  }));
+  ex::Options options;
+  options.notes = {{"checked_by", "L"}};
+  CHECK(refused("says \"v2\"", [&] { base.create_revision(more, 2, "joined.gamut", options); }));
+  options.notes = {{"solver", "v2 from run 2"}, {"checked_by", "L"}, {"cores", int64_t(16)}, {"cfl", 0.25}};
+  const Texts said = noticed([&] { CHECK(base.create_revision(more, 2, "joined.gamut", options).first == 2); });
+  CHECK(std::any_of(said.begin(), said.end(), [](const std::string& x) { return x.find("is now \"v2 from run 2\"") != std::string::npos; }));
+  CHECK(ex::open("joined.gamut").notes() ==
+        (Notes{{"solver", "v2 from run 2"}, {"tolerance", 0.5}, {"cores", int64_t(16)}, {"checked_by", "L"}, {"cfl", 0.25}}));
+
+  const auto late = study("late.gamut", {1, 0}, {{"solver", "C"}}, gamut::open_study("base.gamut").describe().version_id);
+  options.notes = {{"solver", "v1, loads by C"}};
+  CHECK(refused("says \"C\"", [&] { base.add_results(late, 2, fresh("loads.gamut")); }));
+  base.add_results(late, 2, "loads.gamut", false, 0, {}, options);
+  CHECK(ex::open("loads.gamut").notes().at("solver") == ex::Note("v1, loads by C"));
+  CHECK(gamut::open_study("loads.gamut").values("y").values == (Reals{0, 1}));
+  options.notes = {{std::string("a\0b", 3), "x"}};
+  CHECK(refused("NUL", [&] { base.create_revision(more, 2, "no.gamut", options); }));
+  options.notes = {{"solver", "x"}};
+  CHECK(refused("an option of a call that joins two studies", [&] { base.create("no.gamut", options); }));
+}
+
 // The units of a mesh from a study go with it.
 void test_units() {
   const std::string path = fresh("mm.gamut");
@@ -1010,6 +1051,7 @@ int main() {
   test_columns();
   test_c();
   test_opening();
+  test_notes_of_a_joined_file();
   test_units();
   test_adding_runs();
   test_vectors_in_parts();

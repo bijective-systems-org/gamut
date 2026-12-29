@@ -7,7 +7,7 @@ mkdir(tmp);
 for check = {@runs, @refused_declarations, @older_create, @several_meshes, @columns, @small, @odd_names, @versions, @opening, @meshes, ...
         @nothing_of_a_refused_run, @whole_labels, @units_of_a_mesh, @runs_added, @both_ways_to_add, @vectors_by_column, @types_of_points, ...
         @what_matlab_would_change, @ended_studies, @runs_that_miss_values, @columns_that_miss_values, @runs_without_a_mesh, ...
-        @meshes_that_some_rows_lack}
+        @meshes_that_some_rows_lack, @notes_of_a_study_that_grows}
     check{1}(tmp, ok);
 end
 end
@@ -1152,6 +1152,48 @@ study.close();
 study = gamut.open(path);
 ok(isequal(study.reasons('part'), ["failed"; "failed"]) && study.describe('part').dimensions == 3, 'no row has the mesh');
 study.close();
+end
+
+function notes_of_a_study_that_grows(tmp, ok)
+no = @(words, f) refused(ok, words, f);
+at = @(name) fullfile(tmp, ['note ' name '.gamut']);
+base = night(at('a'), 0, struct('solver', 'v1', 'setup', "coarse", 'tolerance', 0.5));
+said = printed(@() base.createRevision(night(at('b'), 2, []), 2, at('two'), notes=struct('setup', 'fine from run 2', 'checked_by', "L", 'n', int64(3))));
+ok(count(said, 'the note "setup" was "coarse" and is now "fine from run 2"') == 1 && ~contains(said, 'the note "checked_by"'), ['what is replaced is told: ' said]);
+two = gamut.open(at('two')).notes;
+ok(isequal(keys(two), {'checked_by', 'n', 'setup', 'solver', 'tolerance'}) && strcmp(two('setup'), 'fine from run 2') && ...
+    strcmp(two('solver'), 'v1') && same(two('n'), int64(3)) && two('tolerance') == 0.5, 'notes are added and replaced');
+% The same notes contradict nothing, and what the added file alone says is asked for.
+base.createRevision(night(at('c'), 4, struct('solver', 'v1', 'tolerance', 0.5)), 2, at('three'));
+ok(isequal(values(gamut.open(at('three')).notes), values(base.notes)), 'the same notes stay');
+other = night(at('d'), 6, struct('solver', 'v2'));
+no('of the file that is added says "v2", and that of the study "v1"', @() base.createRevision(other, 2, at('four')));
+no('notes must be one struct', @() base.createRevision(other, 2, at('four'), notes='later runs'));
+no('notes are an option of a call that joins two studies', @() ours(@() gamutexchange.repack(at('d'), at('four'), 'notes', struct('solver', 'v3'))));
+ok(~isfile(at('four')), 'a refused revision leaves no file');
+base.createRevision(other, 2, at('four'), 'notes', {'solver', 'v1, and v2 from run 6'; 'mesh.size', 2});     % as setNotes takes them
+four = gamut.open(at('four')).notes;
+ok(strcmp(four('solver'), 'v1, and v2 from run 6') && four('mesh.size') == 2, 'notes in pairs');
+% Late results in the same way.
+late = gamut.create(at('late'), format="gamut/2", rowIds=[0 1], computedFromVersionId=base.describe().versionId, notes=struct('loads', 'solver C'));
+late.addQuantity('a', '1', [0 1], role='design');
+late.addQuantity('load', 'N', [3 4], role='result');
+late.close();
+late = gamut.open(at('late'));
+no('says "solver C", and the study has none', @() base.addResults(late, 2, at('five')));
+base.addResults(late, 2, at('five'), notes=struct('loads', 'solver C'));
+five = gamut.open(at('five')).notes;
+ok(strcmp(five('loads'), 'solver C') && five.Count == 4, 'a note with late results');
+end
+function study = night(path, first, notes)
+study = gamut.create(path, format="gamut/2", inputs=struct('a', '1'), results=struct('y', '1'), notes=notes);
+for k = first:first + 1, study.addRun(struct('a', k, 'y', 2 * k), rowId=k); end
+study.close();
+study = gamut.open(path);
+end
+function ours(f)
+% The error of the other package, as this one names it.
+try, f(); catch err, throw(gamut.internal.ours(err, 'gamut')); end
 end
 
 function v = closes(study, k)

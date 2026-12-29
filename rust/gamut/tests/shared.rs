@@ -1,6 +1,7 @@
 //! The calls that studies of both formats share, `gamut::study`: what is written is
 //! read back as given, and what cannot be stored or answered is refused.
 
+use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -598,6 +599,59 @@ fn options_revisions_and_files_that_do_not_open() {
     assert!(refused(study::open(&folder.path("nowhere"))).contains("nowhere"));
     assert!(refused(study::add_to(&folder.path("nowhere"))).contains("nowhere"));
     assert!(refused(study::add_to(&two)).contains("create_revision"));
+}
+
+#[test]
+fn a_file_that_joins_two_studies_takes_notes() {
+    use gamut::exchange::{self, Adding, Note, StudyView};
+    let folder = Folder::new("notes");
+    let write = |name: &str, ids: &[i64], notes: &[(&str, Entry)], from: Option<&str>| {
+        let mut s = study::create(&folder.path(name), "gamut/2").unwrap();
+        for (key, value) in notes {
+            s.note(key, value.clone()).unwrap();
+        }
+        if let Some(from) = from {
+            s.set("computed_from_version_id", from).unwrap();
+        }
+        s.row_ids(ids).unwrap();
+        let x: Array<f64> = ids.iter().map(|&id| id as f64).collect::<Vec<_>>().into();
+        s.add_quantity("a", &[("units", "1".into()), ("role", "design".into())], &x, &[]).unwrap();
+        if from.is_some() {
+            s.add_quantity("y", &[("units", "N".into()), ("role", "result".into())], &x, &[]).unwrap();
+        }
+        s.close().unwrap();
+        exchange::open(&folder.path(name)).unwrap()
+    };
+    let notes = |all: &[(&str, Note)]| all.iter().map(|(k, v)| (k.to_string(), v.clone())).collect::<BTreeMap<_, _>>();
+    let text = |t: &str| Note::Text(t.into());
+    let joined = |base: &StudyView, more: &StudyView, to: &str, options: &Options| {
+        base.create_revision_with(more, 2, &folder.path(to), options)
+    };
+    let base = write("base", &[0, 1], &[("solver", "v1".into()), ("tolerance", 0.5.into()), ("cores", 8.into())], None);
+    let more = write("more", &[2, 3], &[("solver", "v2".into()), ("tolerance", 0.5.into())], None);
+    let said = refused(joined(&base, &more, "no", &Options::new()));
+    assert!(said.contains("of the file that is added says \"v2\", and that of the study \"v1\""), "{said}");
+    let checked = notes(&[("checked_by", text("L"))]);
+    assert!(refused(joined(&base, &more, "no", &Options::new().notes(&checked))).contains("says \"v2\""));
+    let mut given = notes(&[("solver", text("v2 from run 2")), ("cores", Note::Int64(16)), ("cfl", Note::Float64(0.25))]);
+    given.extend(checked);
+    assert_eq!(joined(&base, &more, "two", &Options::new().notes(&given)).unwrap().0, 2);
+    given.insert("tolerance".into(), Note::Float64(0.5));
+    assert_eq!(exchange::open(&folder.path("two")).unwrap().notes().unwrap(), given);
+
+    let version = study::open(&folder.path("base")).unwrap().describe("").unwrap().version_id;
+    let late = write("late", &[1, 0], &[("solver", "C".into())], version.as_deref());
+    let add = |options: &Options| base.add_results(&late, 2, &folder.path("loads"), &Adding::default(), options);
+    assert!(refused(add(&Options::new())).contains("says \"C\""));
+    add(&Options::new().notes(&notes(&[("solver", text("v1, loads by C"))]))).unwrap();
+    let loads = study::open(&folder.path("loads")).unwrap();
+    assert_eq!(loads.notes().unwrap()["solver"], Entry::from("v1, loads by C"));
+    assert_eq!(loads.values::<f64>("y", ..).unwrap().values, [0.0, 1.0]);
+
+    let elsewhere = base.create_with(&folder.path("no"), &Options::new().notes(&given));
+    assert!(refused(elsewhere).contains("an option of a call that joins two studies"));
+    assert!(refused(joined(&base, &more, "no", &Options::new().notes(&notes(&[("a\0b", text("x"))])))).contains("NUL"));
+    assert!(!Path::new(&folder.path("no")).exists());
 }
 
 #[test]

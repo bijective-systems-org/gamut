@@ -280,7 +280,8 @@ class OpenStudy:
         gamut/2, as revision `revision` of this study. Returns how many rows were
         added, and what the call remarks on. Where `batch` has another title, license,
         references or source than this study, give the one that holds for the new file, such as
-        source="solver A for runs 1 to 40, solver B for 41 to 60". `options` are also those
+        source="solver A for runs 1 to 40, solver B for 41 to 60". `notes` adds notes to those
+        of this study, or gives one of them another text. `options` are also those
         of `gamut.exchange.Study.create`: for_reader, compression and shuffle."""
         return self._coupled().create_revision(batch, revision, path, **options)
 
