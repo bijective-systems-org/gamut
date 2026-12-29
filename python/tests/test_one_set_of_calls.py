@@ -1465,7 +1465,13 @@ def test_a_gamut_1_study_says_that_it_has_no_revisions(tmp_path, capfd):
     a.close(), b.close()
     capfd.readouterr()
     gamut.append(tmp_path / "a.gamut", tmp_path / "b.gamut")
-    assert 'its source, "solver B", is not in' in capfd.readouterr().err
+    said = capfd.readouterr().err
+    assert 'its source, "solver B", is not in' in said and "these are not in" not in said
+    for name, more in (("c.gamut", {"title": "T", "notes": {"k": 1, "same": "x"}}), ("d.gamut", {"title": "U", "notes": {"k": 2, "same": "x"}})):
+        with gamut.create(tmp_path / name, results={"cl": "1"}, **more) as s:
+            s.add_run({"cl": 1.0})
+    gamut.append(tmp_path / "c.gamut", tmp_path / "d.gamut")
+    assert 'which has its own or none: title, note "k". Its notes can be changed' in capfd.readouterr().err
 
 
 @BOTH

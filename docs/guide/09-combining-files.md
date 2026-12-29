@@ -176,8 +176,8 @@ The destination then carries it, whatever the two files did. An empty
 marking is refused: append cannot remove a marking.
 
 The destination also keeps its own title, source and notes. A line on standard
-error names a `source` that it does not have, and what the other file's title and
-notes say is not copied. To bring a note up to date, open the file to append and
+error names a `source` and notes of the other file that it does not have, and says
+where its title differs. To bring a note up to date, open the file to append and
 set it, before or after adding runs: `study.notes["setup"] = "..."` in Python,
 `study.setNote('setup', "...")` in MATLAB, `GamutFile.set_note!(study, "setup", "...")`
 in Julia, and `study.note("setup", "...")` in C++ and Rust.

@@ -884,6 +884,21 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
           tell(dst, "the runs of \"" + srcs[k] + "\" were added; its source, \"" + s->schema().source +
                         "\", is not in \"" + dst + "\". Where it matters which runs came from where, say it in a label");
         }
+        // The file keeps what it says of itself, which can be out of date now.
+        const Schema &mine = d->schema(), &theirs = s->schema();
+        std::string left;
+        const auto also = [&](const std::string& what) { left += (left.empty() ? "" : ", ") + what; };
+        if (!theirs.title.empty() && theirs.title != mine.title) also("title");
+        if (!theirs.license.empty() && theirs.license != mine.license) also("license");
+        if (!theirs.references.empty() && theirs.references != mine.references) also("references");
+        const auto has = d->notes();
+        for (const auto& note : s->notes()) {
+          if (std::find(has.begin(), has.end(), note) == has.end()) also("note \"" + note.first + "\"");
+        }
+        if (!left.empty()) {
+          tell(dst, "of \"" + srcs[k] + "\" these are not in \"" + dst + "\", which has its own or none: " + left +
+                        ". Its notes can be changed while it is open to add runs");
+        }
       });
     }
     d.reset();   // Windows replaces a file only while no one has it open
