@@ -8,7 +8,20 @@ reads the other. The format is chosen when a study is created:
 
 ## Which one to choose
 
-Start with `gamut/1`, unless a study needs something in the `gamut/2` column.
+Start with `gamut/1`. Choose `gamut/2` for any of these:
+
+- several [meshes in one run](../guide/11-several-meshes.md), such as a wing and a set of probes
+- values over axes, such as frequency or the [directions of a force](../guide/11-several-meshes.md#say-where-the-axes-point)
+- the [reason why a value is missing](../guide/12-missing-values.md), or a run whose mesh failed
+- a [description](../guide/11-several-meshes.md#say-what-the-numbers-mean) of a number, such as its sign convention
+- your own numbers for runs, points and cells
+- [results that arrive](../guide/exchange.md#add-results-that-arrive-later) after their study
+- [models](../guide/exchange.md#ask-a-model-for-a-prediction) that take or give fields
+
+Irregular data that is at hand in arrays or tables can be written to `gamut/2`
+[by column](../guide/12-missing-values.md#what-only-some-runs-have) instead of run by run.
+Stay with `gamut/1` to add runs to a file in place, and for a long sweep that should
+keep its runs when the program stops.
 
 | | `gamut/1` | `gamut/2` |
 |---|---|---|

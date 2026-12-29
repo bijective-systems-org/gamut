@@ -316,8 +316,8 @@ Descriptions and long names are in `gamut info`. They need `gamut/2`.
   [correspondence](exchange.md#pair-the-points-of-two-meshes).
 - Rows with their own numbers, 7 and 12 here, let you
   [add results that arrive later](exchange.md#add-results-that-arrive-later).
-- When all values are at hand, or are larger than memory, write the study
-  [a column at a time](large-studies.md).
+- When the values are at hand in arrays, or only some runs have a quantity, write the
+  study [by column](12-missing-values.md#what-only-some-runs-have).
 
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/11_several_meshes.py),
 and for the forces [MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/forces.m),

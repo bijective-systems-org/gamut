@@ -122,14 +122,9 @@ ring.plot(scalars="cp", cpos="xy")
 [One mesh](https://bijective-systems-org.github.io/gamut/guide/02-one-mesh.html)
 has the whole program and the plot.
 
-## Two formats
-
-A study is stored as `gamut/1`, the default, or as `gamut/2`, and the same
-calls write and read both. Start with `gamut/1`. Choose `gamut/2` for several
-meshes in one run, values over axes such as frequency, reasons for missing
-values, or models that take and give fields.
-[Two formats](https://bijective-systems-org.github.io/gamut/concepts/formats.html)
-compares them, and says what each keeps when a long sweep stops early.
+A study with several meshes in one run, values over frequency or reasons for missing
+values is stored in a second format, `gamut/2`, with the same calls
+([two formats](https://bijective-systems-org.github.io/gamut/concepts/formats.html)).
 
 For a full study, see the
 [capsule aeroheating dataset](https://huggingface.co/datasets/bijective/capsule-aeroheating).

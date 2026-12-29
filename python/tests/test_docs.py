@@ -140,8 +140,8 @@ def test_inspect_page(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
-def test_first_file_with_a_fourth_run_and_in_the_other_format(tmp_path, monkeypatch, capsys):
-    """The changes that First file asks for, made to its Python program."""
+def test_first_file_with_a_fourth_run(tmp_path, monkeypatch, capsys):
+    """The change that First file asks for, made to its Python program."""
     text = (ROOT / "docs/first-file.md").read_text(encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     line = re.search(r"^`(print\(f\"\{study\.values.*)`$", text, re.M)[1]
@@ -149,11 +149,6 @@ def test_first_file_with_a_fourth_run_and_in_the_other_format(tmp_path, monkeypa
     program = program.replace("    print(study)\n", f"    print(study)\n    {line}\n")
     exec(program.replace("first.gamut", "four-runs.gamut"), {})
     assert capsys.readouterr().out.endswith("6 degree\ncl: 0.00 0.22 0.44 0.66\n")
-    assert 'add\n`format="gamut/2"` to `create`' in text
-    exec(program.replace("source=", 'format="gamut/2", source='), {})
-    assert capsys.readouterr().out.endswith("6 degree\ncl: 0.00 0.22 0.44 0.66\n")
-    with gamut.open("first.gamut") as study:
-        assert study.format == "gamut/2" and study.describe().source == "example sweep"
 
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")

@@ -122,17 +122,59 @@ earlier calls and the new ones.
 `get_label_codes` and `get_mesh_label` give the stored codes. `rows` of the
 earlier calls are positions too, in increasing order.
 
+### The words of the earlier form {#the-earlier-form}
+
+`create(path, writer="my sweep", ...)` takes these. Its `add_run` takes `fields`,
+`points` and `cells` beside the values, and `set_mesh` gives a shared mesh.
+
+| Word | Declares |
+|---|---|
+| `parameters` | Inputs with one value, as `{"alpha": {"units": "degree", "role": "condition"}}`, or by their units alone. The role is `"design"` unless given, `"condition"` or `"time"`. `lower` and `upper`, both or neither. Stored as float64, or as int64 with `"dtype": "int64"`. A time names in `"run_group"` the group label that says which run a row belongs to |
+| `arrays` | Inputs with a fixed number of values per run, as `{"wall_temperature": {"units": "K", "length": 200}}`, with the same words but for `"time"`. The bounds hold for every value. Many runs are given as runs × length |
+| `scalars` | Results with one number per run, as `{"cl": "1"}`. One that describes another result names it in `"of"`, with `"statistic"` `"std"`, or `"quantile"` and `"q"`, and a `"method"`; or with `"with_respect_to"` a parameter |
+| `fields` | Results with one number per node or cell, as `{"p": {"units": "Pa", "at": "node"}}`; at the nodes unless `"at"` is `"cell"`. The same relations, or the derivative of a scalar with respect to node position: a node field per axis with `"with_respect_to": "coordinates"` and `"axis"`. A vector is a field per component, each with `"vector": "velocity"` and `"axis": "x"` |
+| `labels`, `mesh_labels`, `constants` | As in the present form. A mesh label is on the cells unless `"at"` is `"node"` |
+| `mesh`, `per` | Left out for a run table. `"shared"`, one mesh for every run, with `per` `"fixed"`, `"run"` or `"group:<label>"`. `"changing"`, a mesh per run, with `per` `"run"` or `"group:<label>"` |
+| `coordinates` | With a mesh, `{"units": "m", "axes": 2}`: 1, 2 or 3 axes, 3 unless given, and an optional `"precision"` |
+| `precision` | The type of a name: `"float64"` or `"int64"` for an input, `"float32"` or `"float64"` for a result or `"coordinates"`, which are kept as given otherwise |
+| `round_bits` | The mantissa bits that a float result keeps, as `{"p": 12}` ([section 11.3](specification.md)) |
+
+A result can also give its own `"precision"` and `"round_bits"`. The texts about the
+file, `portion_marking`, `generalisation_group` and `compression` are as in the present
+form.
+
 ### What only they do {#what-only-the-earlier-calls-do}
 
 These work on `gamut/1` files alone.
 
 | To do this | Call | Shown in |
 |---|---|---|
-| Add many runs at once, from columns or a DataFrame | `add_runs`, after the earlier form of `create` | [Time series](../guide/05-time-series.md#a-whole-history-at-once) |
+| Add many runs at once, from columns or a DataFrame | `add_runs`, after the earlier form of `create` | [Many runs at once](#many-runs-at-once) |
 | Add many runs at once to a file in place | `gamut.open(path, mode="a")`, then `add_runs(columns, fields=...)` | [Combining files](../guide/09-combining-files.md#notes) |
-| Round results to fewer bits | `round_bits` in the earlier form of `create` | [`create`](python.md#files) |
+| Round results to fewer bits | `round_bits` in the earlier form of `create` | [its words](#the-earlier-form) |
 | Choose runs by a condition written as text | `study.select(condition)` | [Selecting runs](selecting.md) |
 | Read all inputs, labels and results of one value per run into one dictionary | `study.table()` | [`Study`](python.md#the-study) |
 | Save, evaluate and check a model | `create_model`, `evaluate`, `study.outside(name)` | [Models](../guide/07-models.md) |
 | Keep byte records of your own | `set_private`, `get_private` | [`Study`](python.md#the-study) |
 | Append, extract and copy files | `gamut.append`, `extract`, `write_copy` | [Combining files](../guide/09-combining-files.md) |
+
+### Many runs at once
+
+The form that declares a file by its parts can take all steps of a transient run in one
+call, as columns or as a pandas DataFrame.
+
+```python
+with gamut.create("histories.gamut", writer="example transient",
+                  labels={"run": "group"},
+                  parameters={"t": {"units": "s", "role": "time", "run_group": "run"},
+                              "speed": {"units": "m s-1", "role": "condition"}},
+                  scalars={"cl": "1"}) as study:
+    study.add_runs({"run": ["slow"] * 3, "t": [0.0, 0.1, 0.2], "speed": [20.0] * 3, "cl": [0.0, 0.04, 0.10]})
+
+with gamut.open("histories.gamut") as study:
+    print("added at once:", study.n_rows, "rows")
+```
+
+```text
+added at once: 3 rows
+```

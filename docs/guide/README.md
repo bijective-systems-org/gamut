@@ -20,18 +20,21 @@ field and plots one run. Then pick the example that fits your study.
 | 10 | [VTK and PyVista](10-vtk.md) | PyVista meshes, or a folder of VTK files, to bring in or write back out | Python, command line |
 | 11 | [Several meshes](11-several-meshes.md) | several meshes in one run, forces and their axes, values over frequency, or your own run numbers | Python; the forces in all five |
 | 12 | [Missing values](12-missing-values.md) | runs that lack a result or a mesh, and why; what only some runs have | Python, MATLAB, Julia, C++, Rust |
-| | [Studies larger than memory](large-studies.md) | fields written and read in parts | Python |
+| | [Studies larger than memory](large-studies.md) | data written by column, each field in parts, and read a part at a time | Python |
 | | [Models, predictions and revisions](exchange.md) | results that arrive later, and models that take or give fields | Python |
 
 Examples 1 to 10 write `gamut/1`, the default format, and the others
-`gamut/2`. The calls are the same. [Two formats](../concepts/formats.md) says
-which to choose.
+`gamut/2`. The calls are the same. For irregular data, such as several meshes in a
+run, values over axes or gaps with a reason, start with
+[several meshes](11-several-meshes.md) and [missing values](12-missing-values.md).
+[Two formats](../concepts/formats.md) says which format to choose.
 
 The calls in every example:
 
 | To do this | Call |
 |---|---|
 | Write a study | `gamut.create(path, ...)` with `inputs`, `results` and `meshes`, then `study.add_run(values, mesh=...)` |
+| Write it [by column](12-missing-values.md#what-only-some-runs-have), for data in arrays or tables (`gamut/2`) | `gamut.create(path, format="gamut/2", n_rows=n)`, then `add_quantity`, `add_label` and `add_mesh` |
 | Open a file of either format | `gamut.open(path)` |
 | See what it holds | `print(study)`, `study.names("results")`, `study.describe(name)` |
 | Read a quantity for all or some runs | `study.values(name, rows=...)` |

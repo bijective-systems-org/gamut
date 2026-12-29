@@ -341,12 +341,6 @@ Now check the new file. `gamut info four-runs.gamut` reports 4 rows and the
 values 0 to 6 for `alpha`. `gamut validate four-runs.gamut` reports
 `no errors, no warnings`.
 
-## Write the other format
-
-This file is `gamut/1`, the default. For a `gamut/2` file, add
-`format="gamut/2"` to `create`. The rest of the Python program stays the same.
-[Two formats](concepts/formats.md) says when to choose which.
-
 ## Next
 
 - [Record a run that failed](guide/01-run-tables.md).

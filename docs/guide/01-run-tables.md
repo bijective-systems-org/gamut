@@ -192,7 +192,9 @@ Every input, result and constant needs a unit. Write `1` for a
 dimensionless value and `m s-1` for m/s. Gamut checks how a unit is
 written but has no list of unit names, so a typo like `dgree` can pass.
 [Check the declared units](08-reading-parts.md#units) before using a file
-from someone else. A word that a declaration does not know, such as `unit`
+from someone else. `g` means gram, so give an acceleration in `m s-2`. No unit says that a
+pressure is a gauge pressure, so say that in a
+[description](11-several-meshes.md#say-what-the-numbers-mean) or a note. A word that a declaration does not know, such as `unit`
 in place of `units`, is refused.
 
 The program then adds one run at a time, giving each value by name. The
@@ -293,8 +295,13 @@ says it. A `gamut/2` file keeps [the reason](12-missing-values.md) with each
 value.
 
 A label takes its category as text. Check the spelling of a status, because
-a new name such as `convereged` is added as another category without an
-error.
+a new name such as `convereged` is added as another category. A warning says so
+where the label lists its categories, as here.
+
+The status word can fit the work, such as `accepted` for a test point. In
+`gamut/1`, though, `converged` is the one word that marks a run as usable:
+`gamut validate` warns of every other, and a tool that trains on the file may leave
+those runs out.
 
 Closing the file finishes it. Python closes it at the end of the `with`
 block and Julia at the end of the `do` block. MATLAB, C++ and Rust call
@@ -449,9 +456,12 @@ no errors, 3 warnings
   explains what happens if appending is interrupted.
 - Row IDs belong to the file. Extracting runs keeps their IDs.
   Appending them to a different file assigns new IDs there.
-- `add_run` adds one run. When the runs are at hand as columns, such as a
-  table from a CSV file, [Time series](05-time-series.md#a-whole-history-at-once)
-  shows how to add them at once.
+- `add_run` adds one run. Runs that are at hand as a table are added in a loop over
+  its rows. For a pandas DataFrame that is
+  `for run in table.to_dict("records"): study.add_run(run)`.
+- For several meshes in a run, forces, spectra, descriptions or the reason why a value
+  is missing, choose the other format, `gamut/2`
+  ([two formats](../concepts/formats.md)).
 - Each column adds storage of its own, and above about 2500 columns the
   file grows faster than their number: 10000 results of 20 runs take 175 MB.
   Store thousands of inputs per run as one input with a `length`, and thousands of results

@@ -215,43 +215,13 @@ Study 'transient.gamut' (gamut/1)
   file      ... kB
 ```
 
-## A whole history at once
-
-When the steps of a run are at hand as columns, `add_runs` of the
-[earlier form](../reference/earlier-calls.md) adds them to a `gamut/1` file in
-one call. The form above has no such call. The earlier form names the inputs
-`parameters` and the results `scalars`.
-
-```python
-with gamut.create("histories.gamut", writer="example transient",
-                  labels={"run": "group"},
-                  parameters={"t": {"units": "s", "role": "time", "run_group": "run"},
-                              "speed": {"units": "m s-1", "role": "condition"}},
-                  scalars={"cl": "1"}) as study:
-    for name, speed in (("slow", 20.0), ("fast", 35.0)):
-        study.add_runs({"run": [name] * len(steps), "t": steps,
-                        "speed": np.full(len(steps), speed), "cl": lift(speed)})
-
-with gamut.open("histories.gamut") as study:
-    print("added at once:", study.n_rows, "rows")
-```
-
-```text
-added at once: 202 rows
-```
-
-`add_runs` also takes a pandas DataFrame. In `gamut/2`, tell `create` the
-number of rows and add each column with `add_quantity`
-([an example](03-geometry-families.md#adding-a-field-to-an-existing-family)).
-The loop above is short enough for most histories: 10000 calls of `add_run`
-with one input and one result took 0.2 s on an Apple silicon laptop.
-
 ## Notes
 
 - Runs may differ in length and in their save times, and their rows need
   not be contiguous. Two rows of one run at the same time are reported.
-- With a mesh, every step brings its fields like any other row. A history
-  sampled at the same times in every run is rows too, not a separate case.
+- A history is one row per time step, also where every run is sampled at the same
+  times. Do not store it on a mesh whose points are seconds. With a mesh, every step
+  brings its fields like any other row.
 - A single transient run needs no group label.
 
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/05_time_series.py),

@@ -2,7 +2,7 @@
 %   Two transient runs, each saved at 101 time steps. Time is an input with
 %   the role time, and a group label says which run each step belongs to.
 %   examples/05_time_series.py and the Julia, C++ and Rust examples are the
-%   same program and print the same lines, but for its last part.
+%   same program and print the same lines.
 
 steps = linspace(0, 10, 101);
 study = gamut.create('transient.gamut', source="example transient", ...

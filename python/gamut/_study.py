@@ -1089,12 +1089,12 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
     memory and writes its file when the study is closed, so an error in the block, or a
     program that ends before, leaves no file.
 
-    Each declaration is a unit alone or a mapping, and a word that it does not know is
-    refused.
+    Each declaration is a mapping, or a unit alone where nothing else is said. A word that it
+    does not know is refused.
 
-    - `inputs`: "units"; "role", "design" (the default), "condition" or "time"; "lower" and
-      "upper", both or neither. A time can name in "run_group" the label that
-      says which run each row belongs to.
+    - `inputs`: "units"; "role", which each input says: "design" for the shape of the thing,
+      "condition" for how it is operated, or "time"; "lower" and "upper", both or neither. A
+      time can name in "run_group" the label that says which run each row belongs to.
     - `results`: "units"; "at", "node" or "cell", for values on a mesh, and "mesh" where there are
       several. One that describes another names it in "of", with "statistic", "std" or
       "quantile" with "q", and a "method"; or "with_respect_to" an input.
@@ -1109,8 +1109,10 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
       several values a "length".
     - `meshes`: "units" of the points; "varies", "points" where only they move from run to
       run, "mesh" where each run has a mesh of its own, left out where every run
-      has the same. gamut/1 has one, called "mesh", and takes a "dtype" for its points,
-      "float32" or "float64", which are otherwise stored as the first ones are given.
+      has the same. With either, "group" names a label of the role "group" whose categories
+      have one shape each: every run gives its mesh, and each is stored once. gamut/1 has
+      one mesh, called "mesh", and takes a "dtype" for its points, "float32" or "float64",
+      which are otherwise stored as the first ones are given.
     - `labels`: names rather than numbers, by their role or as `{"status": {"role": "status",
       "categories": ["converged", "failed"]}}`. Role "categorical", "group", "status",
       "split", and in gamut/2 "design", "condition" and "result". A name not
@@ -1135,74 +1137,9 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
 
     It returns a `gamut.NewStudy`.
 
-    **The earlier form.** A gamut/1 file can also be declared by its parts, and `create`
-    then returns a `gamut.Study`, whose `add_run` takes `fields`, `points` and `cells`. It has
-    what the form above does not: many runs at once, one shape per member of a
-    group, and rounding.
-
-    - `parameters`: inputs that place a run, as
-      `{"alpha": {"units": "degree", "role": "condition"}}`, or by their
-      units alone, as `{"alpha": "degree"}`. Role "design" (the default),
-      "condition" or "time"; optional "lower" and "upper", both or
-      neither. float64 whatever the values given, or `"dtype": "int64"`
-      for whole numbers such as a count or a seed. A time parameter names the group label that says
-      which run each row belongs to, as `"run_group": "run"`.
-    - `arrays`: inputs with a fixed number of values per run, as
-      `{"wall_temperature": {"units": "K", "length": 200, "role": "condition"}}`.
-      Role "design" (the default) or "condition"; optional "lower" and
-      "upper", both or neither, which every value lies within;
-      `"dtype": "int64"` for counts.
-      A run gives its `length` values in order; many runs, runs x length.
-    - `labels`: names rather than numbers, as
-      `{"status": {"role": "status", "categories": ["converged", "failed"]}}`,
-      or by their role alone, as `{"config": "group"}`. Role "categorical"
-      (the default), "group", "status" or "split". Only the status
-      "converged" marks a run as usable. A name not yet in "categories" is
-      added to them. `bool` declares a false/true label.
-    - `scalars`: one number per run, as `{"cl": "1"}` (its units), or a
-      mapping with "units". One that describes another result, named in
-      "of", adds a relation (spec section 6): "statistic" is "std", or
-      "quantile" with "q" in (0, 1), with an optional "method", one line on
-      how it was obtained; or "with_respect_to" names a parameter.
-    - `fields`: one number per node or cell, as
-      `{"p": {"units": "Pa", "at": "node"}}`, or `{"p": "Pa"}` at nodes;
-      needs a mesh. "at" is "node" (the default) or "cell". A relation as
-      for scalars, or a scalar's derivative with respect to node position:
-      a node field per axis, with `"with_respect_to": "coordinates"` and
-      "axis". A vector is a field per component, each naming the vector and
-      its axis ("x", "y", "z"), as
-      `{"u": {"units": "m s-1", "vector": "velocity", "axis": "x"}}`.
-    - `constants`: one number for the whole study, as
-      `{"area": (12.5, "m2")}`; an `int` is stored as int64, a NumPy
-      float32 as float32, any other number as float64.
-    - `mesh`, `per`: no mesh (a run table); "shared" (one mesh for every
-      run) with per "fixed", "run" or `"group:<label>"`; or "changing" (a
-      mesh per run) with per "run" or `"group:<label>"`. With a mesh,
-      `coordinates={"units": "m", "axes": 2}`: "axes" 1, 2 or 3 (the
-      default), and an optional "precision".
-    - `mesh_labels`: zones or patches, as
-      `{"surface": {"at": "node", "categories": ["field", "wall"]}}`; "at"
-      is "node" or "cell" (the default). Without "categories", a code is
-      its own name.
-    - `generalisation_group`: the group label a fair test holds out whole.
-    - `title`, `license`, `references`, `source`: describe the file.
-    - `portion_marking`: a marking the author set, as free text; `evaluate`
-      copies it into every answer, `extract` and `write_copy` keep it.
-      Each of these five texts holds at most 65496 bytes of UTF-8
-      (`title`, `license`, `source`) or 65488 (`references`,
-      `portion_marking`), the most HDF5 keeps in a file's root (spec
-      section 8); a longer one is refused.
-    - `precision`, `round_bits`, `compression`: storage; the defaults suit
-      most studies. `precision` maps a name to its type: "float64" or
-      "int64" for a parameter or an array, "float32" or "float64" for a
-      result or for "coordinates", which are otherwise kept as given. `round_bits` maps a float
-      result to the mantissa bits it keeps (spec section 11.3), as
-      `{"p": 12}`. A result may give its own "precision" and "round_bits",
-      and the coordinates their "precision". `compression=False` stores
-      without gzip (by default level 1, with shuffle).
-
-    A "model" and "output" on a result or the coordinates belong to a model
-    file (`create_model`); a data file refuses them (E16).
+    `parameters`, `arrays`, `scalars`, `fields`, `mesh`, `per`, `coordinates`, `precision` and
+    `round_bits` belong to the earlier form, which declares a gamut/1 file by its parts and returns
+    a `gamut.Study`. It is described under "Earlier calls" in the documentation.
 
     Units use the UDUNITS grammar: `1`, `degree`, `m s-1`, `W m-2`."""
     given = locals()

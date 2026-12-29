@@ -3,8 +3,7 @@
 Two transient runs, each saved at many time steps. Time is an input with
 the role `time`, and a group label says which run each step belongs to, so
 tools keep a run's steps together. The MATLAB, Julia, C++ and Rust examples
-transient are the same program and print the same lines, but for the last
-part, which adds a whole history at once.
+transient are the same program and print the same lines.
 """
 import numpy as np
 
@@ -35,15 +34,3 @@ with gamut.open("transient.gamut") as study:
     t, cl = study.values("t", rows=fast), study.values("cl", rows=fast)
     peak = np.abs(cl).argmax()
     print(f"fast run: {len(t)} steps, peak |cl| {abs(cl[peak]):.2f} at t = {t[peak]:.1f} s")
-
-with gamut.create("histories.gamut", writer="example transient",
-                  labels={"run": "group"},
-                  parameters={"t": {"units": "s", "role": "time", "run_group": "run"},
-                              "speed": {"units": "m s-1", "role": "condition"}},
-                  scalars={"cl": "1"}) as study:
-    for name, speed in (("slow", 20.0), ("fast", 35.0)):
-        study.add_runs({"run": [name] * len(steps), "t": steps,
-                        "speed": np.full(len(steps), speed), "cl": lift(speed)})
-
-with gamut.open("histories.gamut") as study:
-    print("added at once:", study.n_rows, "rows")

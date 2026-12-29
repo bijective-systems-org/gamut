@@ -160,8 +160,8 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 ## Easy to get wrong
 
 - Give every numeric quantity units such as `"1"`, `"degree"` or `"m/s"`. Gamut checks UDUNITS syntax when writing. It cannot detect misspelled unit names. Pass numbers in the declared units to `add_run`. Read `study.describe(name).units` before using values. Convert units in your application.
-- Only the status category `converged` marks a run as usable; read usable runs with `rows=study.values("status") == "converged"`.
-- A label's category name that was not declared is added, so a misspelled name becomes a new category.
+- Only the status category `converged` marks a run as usable in `gamut/1`, and `gamut/2` recommends the same word; read usable runs with `rows=study.values("status") == "converged"`.
+- A label's category name that was not declared is added, with a warning where `categories` were listed, so a misspelled name becomes a new category.
 - Values must be numbers: text such as `"4.0"` from a CSV is refused for a parameter or result.
 - Rows are positions counted from 0 in Python, C++ and Rust and from 1 in MATLAB and Julia. Row IDs (`study.row_ids`) are separate and survive extracting runs to another file. In `gamut.exchange`, `rows` are IDs: an ID passed as a position can return another run without an error.
 - `ExchangeError` is a `GamutError`: `except GamutError` before `except ExchangeError` takes both.
