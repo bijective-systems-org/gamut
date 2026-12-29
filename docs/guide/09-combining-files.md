@@ -36,11 +36,31 @@ Gamut cannot tell that a job was left out.
 A run can contain a moment but lack the point it was measured about.
 If the study names that point and its coordinates are missing, Gamut
 keeps the moment and reports the number of affected runs and an example
-row ID. Check the missing coordinates before comparing those moments.
+row ID. This check covers both new runs and results added later. Use
+`strict=True` to stop before writing. Repeating a measurement already in
+the file does not count as adding it again.
 
 Use [`create_revision`](exchange.md#add-runs) to keep the base at its original
 path or to supply updated notes. To fill in results for existing rows,
 use [`add_results`](exchange.md#add-results-that-arrive-later).
+
+### Check the join
+
+To stop before replacing a file when a comparison needs your attention,
+use `gamut append combined.gamut job2.gamut --strict`. For example, the
+jobs may both give a value called `lift` in newtons without saying which
+direction is positive. By default Gamut reports the missing descriptions
+and joins the files. With `--strict` it leaves them unchanged (R7).
+Conflicting units stop either call.
+
+To keep a record of a join, use `--json` and save the `remarks` array.
+In Python, pass an empty list as `remarks` to `gamut.append`,
+`create_revision` or `add_results`. Each call replaces the contents
+with its own remarks. Use `strict=True` for the same check. The usual
+notices still appear. If you need a full history, keep the command or
+the arguments you supplied as well.
+The remarks stay with the caller. The file keeps the resulting
+declarations, values and reasons.
 
 ### When jobs return different results
 

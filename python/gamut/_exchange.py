@@ -31,7 +31,9 @@ import ctypes as C
 import dataclasses
 import os
 import re
+import sys
 from collections.abc import Mapping
+from contextlib import contextmanager, suppress
 from typing import NamedTuple, Self
 
 import numpy as np
@@ -389,7 +391,7 @@ _SIGNATURES = {
     "gamut_exchange_open_with": (C.c_int, [_S, _H, _HP, _ERR]),
     "gamut_exchange_add_results": (
         C.c_int, [_H, _H, _I64, _S, C.c_int, C.c_int, _I64P, _SP, _I64, _H, _I64P, _I64P,
-                  _I64P, _ERR]),
+                  _I64P, _HP, _ERR]),
     "gamut_exchange_repack": (C.c_int, [_S, _S, _SP, _I64, _H, _ERR]),
     "gamut_exchange_finish_quantity": (C.c_int, [_H, _ERR]),
     "gamut_exchange_discard_quantity": (C.c_int, [_H, _ERR]),
@@ -397,7 +399,7 @@ _SIGNATURES = {
     "gamut_exchange_checked": (C.c_int, [_H, _INTP, _ERR]),
     "gamut_exchange_set_long_name": (C.c_int, [_H, _S, _S, _ERR]),
     "gamut_exchange_set_description": (C.c_int, [_H, _S, _S, _ERR]),
-    "gamut_exchange_create_revision_with": (C.c_int, [_H, _H, _I64, _S, _H, _I64P, _ERR]),
+    "gamut_exchange_create_revision_with": (C.c_int, [_H, _H, _I64, _S, _H, _I64P, _HP, _ERR]),
     "gamut_exchange_count": (C.c_int, [_H, C.c_int, _I64P, _ERR]),
     "gamut_exchange_find": (C.c_int, [_H, C.c_int, _S, _I64P, _ERR]),
     "gamut_exchange_get_text": (C.c_int, [_H, _S, _BUF, _SZ, _SZP, _INTP, _ERR]),
@@ -861,17 +863,43 @@ class Library:
         return reader.value
 
 
+@contextmanager
+def _remarks(lib: Library, lines: list[str] | None):
+    """Take one call's remarks. Never install a process-wide callback."""
+    if lines is None:
+        yield None
+        return
+    if type(lines) is not list:
+        raise TypeError("remarks must be a list")
+    lines.clear()
+    handle = _H()
+    try:
+        yield C.byref(handle)
+        # The file already exists. Losing the report must not invite
+        # a second append, even if the caller also closed stderr.
+        with suppress(Exception):
+            lines.extend(lib._fn["gamut_strings_get"](handle, k).decode("utf-8", "replace")
+                         for k in range(lib._fn["gamut_strings_count"](handle)))
+            return
+        lines.clear()
+        with suppress(Exception):
+            print("gamut: the join succeeded but its remarks could not be read", file=sys.stderr)
+    finally:
+        lib._fn["gamut_strings_free"](handle)
+
+
 class _Options:
     """The options of one call as the library takes them; None leaves one at
     its default."""
 
     def __init__(self, lib: Library, **options):
         self._lib, self._handle = lib, None
-        if "fill_missing_results" in options:
-            if type(options["fill_missing_results"]) is not bool:
-                raise TypeError("fill_missing_results must be True or False")
-            if not options["fill_missing_results"]:
-                del options["fill_missing_results"]
+        for key in ("fill_missing_results", "strict"):
+            if key in options:
+                if type(options[key]) is not bool:
+                    raise TypeError(f"{key} must be True or False")
+                if not options[key]:
+                    del options[key]
         self._given = {k: v for k, v in options.items() if v is not None}
 
     def __enter__(self) -> C.c_void_p | None:
@@ -1541,7 +1569,8 @@ class Study(_Handle):
                         references: str | None = None, source: str | None = None,
                         marking: str | None = None, marking_from: str | None = None,
                         notes: Mapping[str, str | int | float] | None = None,
-                        compression: int | None = None, fill_missing_results: bool = False) -> tuple[int, str]:
+                        compression: int | None = None, fill_missing_results: bool = False,
+                        strict: bool = False, remarks: list[str] | None = None) -> tuple[int, str]:
         """Publishes revision `revision` of this study with batch's rows at a
         new path. Returns the rows added and the library's notice after
         publication ("" when it has none); a failure raises and publishes
@@ -1555,14 +1584,18 @@ class Study(_Handle):
         Where markings differ, give `marking` or set `marking_from` to
         `"base"` or `"batch"` to take a marking from that study.
         With `fill_missing_results=True`, a declared floating-point result
-        absent from one study is missing on its rows (unspecified)."""
+        absent from one study is missing on its rows (unspecified).
+        Pass a list as `remarks` to receive this join's comparisons and
+        choices. `strict=True` refuses unresolved comparisons before writing."""
         appended = _I64(-1)
-        with _Options(self._lib, title=title, license=license, references=references, source=source, notes=notes,
-                      marking=marking, marking_from=marking_from, compression=compression,
-                      fill_missing_results=fill_missing_results) as options:
+        with _remarks(self._lib, remarks) as report, _Options(
+            self._lib, title=title, license=license, references=references, source=source, notes=notes,
+            marking=marking, marking_from=marking_from, compression=compression,
+            fill_missing_results=fill_missing_results, strict=strict,
+        ) as options:
             err = self._call("gamut_exchange_create_revision_with", _study(batch, "batch"),
                              _int64(revision, "revision"), _path(path), options,
-                             C.byref(appended))
+                             C.byref(appended), report)
         return appended.value, err.message.decode("utf-8", "replace")
 
     def add_results(self, results: Study, revision: int, path: str | os.PathLike[str], *,
@@ -1571,10 +1604,13 @@ class Study(_Handle):
                     status: dict[int, str] | None = None, title: str | None = None,
                     license: str | None = None, references: str | None = None, source: str | None = None,
                     notes: Mapping[str, str | int | float] | None = None,
-                    compression: int | None = None) -> Added:
+                    compression: int | None = None, strict: bool = False,
+                    remarks: list[str] | None = None) -> Added:
         """Publishes revision `revision` of this study at a new path with the
         results that another study, `results`, holds for some of
         its rows: quantities this study lacks, and values it is missing.
+        Pass a list as `remarks` to receive this join's comparisons and
+        choices. `strict=True` refuses unresolved comparisons before writing.
         Nothing it holds changes. Rows, instances, sites and cells are
         matched by ID, and inputs, constants and geometry that both hold must
         agree.
@@ -1594,22 +1630,24 @@ class Study(_Handle):
         needed where `results` says another than this study, as in create_revision.
         Where markings differ, give `marking` or set `marking_from` to
         `"base"` or `"results"`."""
-        reason = 0
-        if missing is not None:
-            codes = {name: code for code, name in REASON_NAMES.items() if code != PRESENT}
-            if missing not in codes:
-                raise ValueError(f"missing: one of {', '.join(codes)}, not {missing!r}")
-            reason = codes[missing]
-        changed = {} if status is None else status
-        rows = np.array([_int64(r, "status row") for r in changed], dtype=np.int64)
-        categories = _names(list(changed.values()), "status categories")
         added, repeated, compared = _I64(), _I64(), _I64()
-        with _Options(self._lib, title=title, license=license, references=references, source=source, notes=notes,
-                      marking=marking, marking_from=marking_from, compression=compression) as options:
+        with _remarks(self._lib, remarks) as report, _Options(
+            self._lib, title=title, license=license, references=references, source=source, notes=notes,
+            marking=marking, marking_from=marking_from, compression=compression, strict=strict,
+        ) as options:
+            reason = 0
+            if missing is not None:
+                codes = {name: code for code, name in REASON_NAMES.items() if code != PRESENT}
+                if missing not in codes:
+                    raise ValueError(f"missing: one of {', '.join(codes)}, not {missing!r}")
+                reason = codes[missing]
+            changed = {} if status is None else status
+            rows = np.array([_int64(r, "status row") for r in changed], dtype=np.int64)
+            categories = _names(list(changed.values()), "status categories")
             err = self._call("gamut_exchange_add_results", _study(results, "results"),
                              _int64(revision, "revision"), _path(path), int(assume_same_study), reason,
                              _i64p(rows), _strings(categories), rows.size, options,
-                             C.byref(added), C.byref(repeated), C.byref(compared))
+                             C.byref(added), C.byref(repeated), C.byref(compared), report)
         shown = None
         for name in self.names(ROW_LABELS):
             role, given, codes = self.row_label(name)

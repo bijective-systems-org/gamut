@@ -851,25 +851,29 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
 }
 
 std::int64_t append_files_with(const std::string& dst, const std::vector<std::string>& srcs,
-                               const ex::Stated& choices) {
+                               const ex::Stated& choices, bool strict, std::vector<std::string>* remarks) {
   const auto& marking = choices.marking.value;
   const auto& marking_from = choices.marking.from;
   need(!srcs.empty(), "", "no source file is given; append takes one or more");
   // With several sources, an error names the one it is about.
   const bool many = srcs.size() > 1;
+  const auto prefix = [&](std::size_t k) {
+    return (many ? "source " + std::to_string(k + 1) + " of " + std::to_string(srcs.size()) + ", " : "") +
+           "\"" + srcs[k] + "\": ";
+  };
   auto about = [&](std::size_t k, auto&& step) {
     try {
       step();
     } catch (const Error& e) {
       if (!many) throw;
-      throw Error(e.rule(), "source " + std::to_string(k + 1) + " of " +
-                                std::to_string(srcs.size()) + ", \"" + srcs[k] + "\": " + e.what(),
-                  e.path());
+      throw Error(e.rule(), prefix(k) + e.what(), e.path());
     }
   };
   const bool two = ex::declares_exchange(dst);
   if (!two) {
     need_one(dst);
+    need(!strict, "", "strict takes gamut/2 studies");
+    need(!remarks, "", "join remarks take gamut/2 studies");
     need(!choices.fill_missing_results, "", "fill_missing_results takes gamut/2 studies");
     need(!marking_from, "", "marking_from takes gamut/2 studies. For gamut/1 give the output marking");
   }
@@ -886,7 +890,10 @@ std::int64_t append_files_with(const std::string& dst, const std::vector<std::st
   }
   if (two) {
     auto session = AppendSession::lock(dst, srcs);
-    std::vector<std::string> notes;
+    std::vector<std::string> local;
+    auto& lines = remarks ? *remarks : local;
+    bool upgraded = false;
+    std::array<char, 1024> cleanup{};
     std::int64_t total = 0;
     {
       ex::Study study = for_revision(dst);
@@ -914,26 +921,25 @@ std::int64_t append_files_with(const std::string& dst, const std::vector<std::st
       }
       std::optional<std::int64_t> revision = ex::next_revision(study.metadata);
       const auto before = study.rows.size();
-      if (study.version == ex::Version::V3_0) {
-        notes.push_back("the new revision needs Gamut 3.1 or later. Gamut 3.0 cannot open it");
-      }
+      upgraded = study.version == ex::Version::V3_0;
+      ex::JoinRemarks told;
       for (std::size_t k = 0; k < srcs.size(); ++k) {
         about(k, [&] {
-          std::vector<std::string> told;
+          told.source(prefix(k));
           ex::Study batch = selected == k ? std::move(*held) : for_revision(srcs[k]);
           study = ex::compose_revision(study, batch, revision, ex::kLatest, &told, stated);
           revision.reset();
-          for (const auto& text : told) notes.push_back("\"" + srcs[k] + "\": " + text);
         });
       }
       total = static_cast<std::int64_t>(study.rows.size() - before);
-      std::array<char, 1024> note{};
-      ex::publish_study(study, session->place(), note.data(), note.size(), {ex::kLatest, 4});
-      if (note[0]) notes.emplace_back(note.data());
+      lines = std::move(told).finish(strict);
+      ex::publish_study(study, session->place(), cleanup.data(), cleanup.size(), {ex::kLatest, 4});
     }  // Release the readers before replacing the destination on Windows.
     const std::string note = session->publish();
     try {
-      for (const auto& text : notes) tell(dst, text);
+      if (upgraded) tell(dst, "the new revision needs Gamut 3.1 or later. Gamut 3.0 cannot open it");
+      for (const auto& text : lines) tell(dst, text);
+      if (cleanup[0]) tell(dst, cleanup.data());
       if (!note.empty()) tell(dst, note);
     } catch (...) {
       // The revision is already in place. A missed notice must not invite a retry.

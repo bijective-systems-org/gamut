@@ -1,4 +1,4 @@
-function n = append(dst, src, varargin)
+function [n, remarks] = append(dst, src, varargin)
 %APPEND Adds the rows of src to dst and returns how many.
 %   n = gamut.append(dst, src)
 %   n = gamut.append(dst, src, 'Marking', m)
@@ -9,6 +9,8 @@ function n = append(dst, src, varargin)
 %   For the second of several sources use 'MarkingFrom', 'source:2'.
 %   'FillMissingResults', true fills absent floating-point result
 %   columns with NaN and the reason unspecified.
+%   In gamut/2, [n, remarks] also returns the comparisons and choices.
+%   'Strict', true refuses unresolved comparisons before replacement.
 %   In gamut/1, rows get new IDs continuing dst's. Tables merge by name.
 %   Both files need the same declarations (bounds may differ), the same
 %   mesh, and one geometry for a group member found in both.  Everything
@@ -27,11 +29,17 @@ p = inputParser;
 p.addParameter('Marking', []);
 p.addParameter('MarkingFrom', []);
 p.addParameter('FillMissingResults', false, @(x) islogical(x) && isscalar(x));
+p.addParameter('Strict', false, @(x) islogical(x) && isscalar(x));
 p.parse(varargin{:});
 if iscell(src) || (isstring(src) && ~isscalar(src))
     src = gamut.internal.textCells(src);
 else
     src = {src};
 end
-n = gamut_mex('append_files', dst, src, p.Results.Marking, p.Results.MarkingFrom, p.Results.FillMissingResults);
+args = {dst, src, p.Results.Marking, p.Results.MarkingFrom, p.Results.FillMissingResults, p.Results.Strict};
+if nargout > 1
+    [n, remarks] = gamut_mex('append_files', args{:});
+else
+    n = gamut_mex('append_files', args{:});
+end
 end

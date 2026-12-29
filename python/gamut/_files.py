@@ -11,7 +11,7 @@ from ._lib import Selection, call, file_path
 
 
 def append(dst: str, src: Any, marking: str | None = None, *, marking_from: str | None = None,
-           fill_missing_results: bool = False) -> int:
+           fill_missing_results: bool = False, strict: bool = False, remarks: list[str] | None = None) -> int:
     """Adds the rows of `src` to `dst` and returns how many. All files use
     the same format. Give one source or a list or tuple of sources in order.
     The destination gets every source's rows or none.
@@ -25,6 +25,8 @@ def append(dst: str, src: Any, marking: str | None = None, *, marking_from: str 
     With `fill_missing_results=True`, a declared floating-point result
     missing from one file gets NaN and the reason "unspecified" on its
     rows. Inputs, supports and axes must still match.
+    Pass a list as `remarks` to receive this join's comparisons and
+    choices. `strict=True` refuses unresolved comparisons before replacement.
 
     In `gamut/1`, the rows get
     new ids continuing dst's; category tables merge by name. Both files
@@ -42,7 +44,7 @@ def append(dst: str, src: Any, marking: str | None = None, *, marking_from: str 
     note on that KeyboardInterrupt says when the rows were added."""
     n = ctypes.c_int64()
     try:
-        _append(n, dst, src, marking, marking_from, fill_missing_results)
+        _append(n, dst, src, marking, marking_from, fill_missing_results, strict, remarks)
     except KeyboardInterrupt as e:
         if n.value:
             e.add_note(f"{n.value} rows were already added to {os.fspath(dst)}; do not append them again")
@@ -51,15 +53,19 @@ def append(dst: str, src: Any, marking: str | None = None, *, marking_from: str 
 
 
 def _append(n: ctypes.c_int64, dst: str, src: Any, marking: str | None, marking_from: str | None,
-            fill_missing_results: bool) -> None:
-    from ._exchange import _Options
+            fill_missing_results: bool, strict: bool, remarks: list[str] | None) -> None:
+    from ._exchange import _Options, _remarks
     from .exchange import _library
 
-    sources = src if isinstance(src, (list, tuple)) else [src]
-    paths = (ctypes.c_char_p * max(len(sources), 1))(*[file_path(p) for p in sources])
-    with _Options(_library, marking=marking, marking_from=marking_from,
-                  fill_missing_results=fill_missing_results) as options:
-        call("gamut_append_files_with", file_path(dst), paths, len(sources), options, ctypes.byref(n))
+    if remarks is not None and remarks is src:
+        raise ValueError("use separate lists for source paths and remarks")
+    with _remarks(_library, remarks) as report, _Options(
+        _library, marking=marking, marking_from=marking_from,
+        fill_missing_results=fill_missing_results, strict=strict,
+    ) as options:
+        sources = src if isinstance(src, (list, tuple)) else [src]
+        paths = (ctypes.c_char_p * max(len(sources), 1))(*[file_path(p) for p in sources])
+        call("gamut_append_files_with", file_path(dst), paths, len(sources), options, ctypes.byref(n), report)
 
 
 def extract(src: str, dst: str, rows: Any) -> None:

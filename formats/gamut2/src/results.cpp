@@ -229,8 +229,10 @@ bool equal_bits(T a, T b) {
 
 class Adding {
  public:
-  Adding(const Study& base, const Study& results, const ResultsOptions& options)
-      : base_(base), results_(results), options_(options) {}
+  Adding(const Study& base, const Study& results, const ResultsOptions& options, JoinRemarks told)
+      : base_(base), results_(results), options_(options) {
+    out_.told = std::move(told);
+  }
 
   AddedResults add(std::int64_t revision);
 
@@ -332,6 +334,7 @@ void Adding::check_belong() {
          "the results do not say which study they were computed from (computed_from_version_id), "
          "and equal rows and inputs cannot show it; state that they belong to this base (assume_same_study) if they do",
          "computed_from_version_id");
+    out_.told.choice("the results name no source version. They are added on your word");
     return;
   }
   if (m.version_id == *from) return;
@@ -344,7 +347,7 @@ void Adding::check_belong() {
         ", which contributed to the base. The base does not record which rows that version had";
     need(options_.belong, "R5", why + ". Check the row IDs against that version, then give assume_same_study if they belong",
          "computed_from_version_id");
-    out_.told.push_back(why + ". The results are added on your word");
+    out_.told.choice(why + ". The results are added on your word");
     return;
   }
   // One that the base was made from, for instance to correct it: what was kept
@@ -361,7 +364,8 @@ void Adding::check_belong() {
              (m.version_id ? "" : " (the base is of version 3.0 and has no version id)") +
              "; state that the results belong to this base (assume_same_study) if they do",
          "computed_from_version_id");
-    if (!made_from) out_.told.push_back(text + ", which the base does not know; they are added on your word");
+    if (made_from) out_.told.choice(text + ", from which the base was derived. They are added on your word");
+    else out_.told.choice(text + ", which the base does not know; they are added on your word");
     return;
   }
   // The rows it had stand first, in every version that grew from it.
@@ -403,8 +407,8 @@ void Adding::check_words() {
     const Words::Said& w = words.other.front();
     throw Error("R3", w.path + " has another " + w.what + " in the results than in the base", w.path);
   }
-  if (!words.first.empty()) out_.told.push_back(said_by_one("the base", words.first, "this now covers the results too"));
-  if (!words.second.empty()) out_.told.push_back(said_by_one("the results file", words.second, "this now covers what the base holds too"));
+  if (!words.first.empty()) out_.told.compare(said_by_one("the base", words.first, "this now covers the results too"));
+  if (!words.second.empty()) out_.told.compare(said_by_one("the results file", words.second, "this now covers what the base holds too"));
 }
 
 void Adding::check_instances(const Support& mine, const Support& theirs) const {
@@ -506,7 +510,7 @@ void Adding::check_labels() {
     // The base's status of a run stands, whatever its results say of it.
     of_results([&] { same_label(*mine, theirs, mine->role == kStatusRole); });
     if (theirs.role != mine->role && theirs.role != kCategoricalRole) {
-      out_.told.push_back(other_role(*mine, theirs.role, "results"));
+      out_.told.compare(other_role(*mine, theirs.role, "results"));
     }
     for (RowLabel& l : out_.next.labels) {
       if (l.name == theirs.name) keep_shown(l.shown, theirs.shown);
@@ -529,7 +533,7 @@ void Adding::check_labels() {
         else if (n - unknown <= 5) change += (change.empty() ? "" : ", ") + format_i64(id) + ": " + quoted(now);
       }
       if (n > 0) {
-        out_.told.push_back(path + ": " + first + (n == 1 ? "" : ", and " + std::to_string(n - 1) + " more differ") +
+        out_.told.compare(path + ": " + first + (n == 1 ? "" : ", and " + std::to_string(n - 1) + " more differ") +
                             (change.empty() ? "; the base has no such status"
                                             : ". To change it, give status={" + change + (n - unknown > 5 ? ", and so on" : "") + "} with the call"));
       }
@@ -961,7 +965,7 @@ void Adding::check_shapes() {
     }
   }
   if (!under_.empty()) {
-    out_.told.push_back("the base has values of " + listed({under_.begin(), under_.end()}) + " at points whose positions the results bring, and the results "
+    out_.told.compare("the base has values of " + listed({under_.begin(), under_.end()}) + " at points whose positions the results bring, and the results "
                         "do not repeat them, so nothing shows that both are of the same run");
   }
 }
@@ -1069,18 +1073,18 @@ std::string Adding::lost() const {
 
 void Adding::tell_reasons() {
   if (reasons_ > 0) {
-    out_.told.push_back((reasons_ == 1 ? std::string("1 value stays missing, for the reason that the results give: ")
+    out_.told.compare((reasons_ == 1 ? std::string("1 value stays missing, for the reason that the results give: ")
                                        : std::to_string(reasons_) + " values stay missing, for the reasons that the results give, such as ") +
                         first_reason_);
   }
   if (kept_ > 0) {
-    out_.told.push_back((kept_ == 1 ? std::string("the base has a value that the results have not, and keeps it: ")
+    out_.told.compare((kept_ == 1 ? std::string("the base has a value that the results have not, and keeps it: ")
                                     : "the base has " + std::to_string(kept_) + " values that the results have not, and keeps them, such as ") +
                         first_kept_ + ". To take a value back, write a corrected study");
   }
-  if (lost_ > 0) out_.told.push_back(lost());
+  if (lost_ > 0) out_.told.compare(lost());
   if (released_ > 0) {
-    out_.told.push_back((released_ == 1 ? std::string("1 value that the base withholds is given now: ")
+    out_.told.compare((released_ == 1 ? std::string("1 value that the base withholds is given now: ")
                                         : std::to_string(released_) + " values that the base withholds are given now, such as ") +
                         first_released_);
   }
@@ -1097,7 +1101,7 @@ void Adding::add_quantities() {
   if (rounded_ > 0) {
     std::vector<std::string> names;
     for (const std::string& name : rounded_axes_) names.push_back(quoted(name));
-    out_.told.push_back("the axes " + listed(names) + " differ from the base's by rounding alone, in " + std::to_string(rounded_) +
+    out_.told.compare("the axes " + listed(names) + " differ from the base's by rounding alone, in " + std::to_string(rounded_) +
                         (rounded_ == 1 ? " value" : " values") + "; the base's stay, so added_version_ids does not name the results file");
     out_.next.metadata.added = base_.metadata.added;
   }
@@ -1106,11 +1110,16 @@ void Adding::add_quantities() {
     if (!given.fills.empty()) filled.insert(name);
   }
   tell_undescribed(base_, results_, &filled, out_.told);
+  const LateContributions late{base_, [&](const Quantity& q, std::size_t r) {
+    const auto& rows = given_.at(q.name).fills;
+    return std::binary_search(rows.begin(), rows.end(), row_of_[r]);
+  }};
+  tell_missing_references(results_, out_.told, &late);
   if (!only_results_.empty()) {
-    out_.told.push_back("only one of the two files says that these are results, and the revision says so: " + only_results_);
+    out_.told.compare("only one of the two files says that these are results, and the revision says so: " + only_results_);
   }
   if (options_.missing && !new_rows_) {
-    out_.told.push_back("the reason \"" + std::string(reason_name(*options_.missing)) + "\" for missing rows was not used: it is for the rows that a new "
+    out_.told.choice("the reason \"" + std::string(reason_name(*options_.missing)) + "\" for missing rows was not used: it is for the rows that a new "
                         "quantity lacks, and " + (all_rows() ? "the results have every row" : "the base has every quantity of the results"));
   }
   need(any_, "R5", "the results hold no result for the base's rows: no value that is present, no reason that says more, no new "
@@ -1166,7 +1175,7 @@ void Adding::tell_unchecked_rows() {
     }
     if (!repeated) {
       if (group.size() > 1) {
-        out_.told.push_back("the results repeat no scalar inputs or row labels to cross-check the row IDs. "
+        out_.told.compare("the results repeat no scalar inputs or row labels to cross-check the row IDs. "
                             "Check the IDs before using these values");
       }
       return;
@@ -1180,7 +1189,7 @@ void Adding::tell_unchecked_rows() {
       const std::string which = result_of_[r] == kNoRow
           ? "another run in the base matches the scalar inputs and labels checked"
           : "some rows of the results have the same inputs in the scalar columns checked";
-      out_.told.push_back(which + ": the repeated scalar inputs and labels cannot distinguish row ID " +
+      out_.told.compare(which + ": the repeated scalar inputs and labels cannot distinguish row ID " +
                           format_i64(base_.rows[other]) + " from row ID " + format_i64(base_.rows[r]) +
                           (omitted.empty() ? "" : ". The results omit " + listed(omitted)) +
                           ". Check the row IDs before using these values");
@@ -1190,7 +1199,7 @@ void Adding::tell_unchecked_rows() {
   }
   std::string ids;
   for (std::size_t r = 0; r < n && r < 5; ++r) ids += (r == 0 ? "" : ", ") + format_i64(results_.rows[r]);
-  out_.told.push_back("no input that the study has is in the results, so nothing was compared: only the row IDs of the results, " +
+  out_.told.compare("no input that the study has is in the results, so nothing was compared: only the row IDs of the results, " +
                       ids + (n > 5 ? " and so on" : "") +
                       ", say which run each value belongs to. row_ids of the results gives them, and an input that is "
                       "repeated there is compared");
@@ -1263,7 +1272,7 @@ bool same_note(const NoteValue& a, const NoteValue& b) {
 
 // The notes of the joined file: the study's, and those that the caller gives.  One of the added file
 // that is neither would be lost.
-void settle_notes(Metadata& next, const Metadata& added, const KeyedNotes& stated, std::vector<std::string>* told,
+void settle_notes(Metadata& next, const Metadata& added, const KeyedNotes& stated, JoinRemarks* told,
                   std::vector<std::string>& stands) {
   for (const auto& note : next.keyed_notes) {
     if (added.keyed_notes.count(note.first) == 0 && stated.count(note.first) == 0) stands.push_back("the note \"" + note.first + "\"");
@@ -1280,7 +1289,7 @@ void settle_notes(Metadata& next, const Metadata& added, const KeyedNotes& state
   for (const auto& [key, value] : stated) {
     const auto mine = next.keyed_notes.find(key);
     if (told != nullptr && mine != next.keyed_notes.end() && !same_note(mine->second, value)) {
-      told->push_back("the note \"" + key + "\" was " + shown(mine->second) + " and is now " + shown(value));
+      told->choice("the note \"" + key + "\" was " + shown(mine->second) + " and is now " + shown(value));
     }
     next.keyed_notes.insert_or_assign(key, value);
   }
@@ -1317,7 +1326,7 @@ void settle_texts(Metadata& next, const Metadata& added, const Texts& stated, st
 }  // namespace
 
 Metadata continued(const Study& from, const Study& added, std::int64_t revision,
-                   const Stated& stated, std::vector<std::string>* told) {
+                   const Stated& stated, JoinRemarks* told) {
   const Metadata& base = from.metadata;
   need(!base.computed_from, "R1",
        "the base holds results for rows of another study (computed_from_version_id); add them to "
@@ -1349,7 +1358,7 @@ Metadata continued(const Study& from, const Study& added, std::int64_t revision,
 }
 
 Metadata with_batch(Metadata next, const Study& added, const Stated& stated,
-                    std::vector<std::string>* told) {
+                    JoinRemarks* told) {
   need(next.parent_revision && !next.version_id, "R1",
        "another batch needs a revision still being composed", "revision");
   std::vector<std::string> stands;   // over what is added, which does not say it
@@ -1357,7 +1366,7 @@ Metadata with_batch(Metadata next, const Study& added, const Stated& stated,
   settle_notes(next, added.metadata, stated.notes, told, stands);
   if (next.note && !added.metadata.note) stands.push_back("the note " + shown(next.note));
   if (told != nullptr && !stands.empty()) {
-    told->push_back("the file that is added does not have " + listed(stands) + ", so the study's now " +
+    told->compare("the file that is added does not have " + listed(stands) + ", so the study's now " +
                     (stands.size() == 1 ? "covers" : "cover") + " what it adds too" +
                     (stands.size() == 1 && next.note && !added.metadata.note ? "" : "; title=\"...\", notes={...} and so on change them"));
   }
@@ -1395,7 +1404,7 @@ AddedResults add_results(const Study& base, const Study& results, std::int64_t r
   validate(base);
   validate(results);
   Study mine = base, theirs = results;
-  std::vector<std::string> told;
+  JoinRemarks told;
   reconcile(mine, theirs, &told);
   // A category that no row of the results has is none that they would add.
   for (RowLabel& l : theirs.labels) {
@@ -1406,9 +1415,7 @@ AddedResults add_results(const Study& base, const Study& results, std::int64_t r
       l.categories = has->categories;
     }
   }
-  AddedResults out = Adding(mine, theirs, options).add(revision);
-  out.told.insert(out.told.begin(), told.begin(), told.end());
-  return out;
+  return Adding(mine, theirs, options, std::move(told)).add(revision);
 }
 
 }  // namespace exchange

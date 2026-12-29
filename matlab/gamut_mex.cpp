@@ -1069,7 +1069,14 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
       if (!mxIsLogicalScalar(arg(5))) usage("FillMissingResults is true or false");
       if (mxIsLogicalScalarTrue(arg(5))) check(gamut_exchange_options_set(o, "fill_missing_results", "1", &e), e);
     }
-    check(gamut_append_files_with(dst.c_str(), paths.data(), static_cast<int64_t>(paths.size()), o, &n, &e), e);
+    if (arg(6)) {
+      if (!mxIsLogicalScalar(arg(6))) usage("Strict is true or false");
+      if (mxIsLogicalScalarTrue(arg(6))) check(gamut_exchange_options_set(o, "strict", "1", &e), e);
+    }
+    gamut_strings* remarks = nullptr;
+    check(gamut_append_files_with(dst.c_str(), paths.data(), static_cast<int64_t>(paths.size()), o, &n,
+                                  nlhs > 1 ? &remarks : nullptr, &e), e);
+    if (nlhs > 1) plhs[1] = cell_out(remarks);
     plhs[0] = mxCreateDoubleScalar(static_cast<double>(n));
   } else if (cmd == "extract") {
     const Sel rows = selection(arg(3));   // ':' every row, [] none

@@ -37,7 +37,7 @@ std::int64_t next_revision(const Metadata& base);
 // unpublished revision, without making an ancestor of an intermediate study.
 Study compose_revision(const Study& base, const Study& batch, std::optional<std::int64_t> revision,
                        Version version = Version::V3_0,
-                       std::vector<std::string>* told = nullptr, const Stated& stated = {});
+                       JoinRemarks* told = nullptr, const Stated& stated = {});
 
 }  // namespace exchange
 }  // namespace gamut_core

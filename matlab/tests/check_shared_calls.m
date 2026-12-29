@@ -68,7 +68,9 @@ for k = 1:2
 end
 refused(ok, 'nonblank', @() gamut.append(paths{:}, 'Marking', ''));
 refused(ok, 'marking', @() gamut.append(paths{:}, 'MarkingFrom', ""));
-ok(gamut.append(paths{:}, 'MarkingFrom', 'source', 'FillMissingResults', true) == 1, 'take the source marking');
+[n, lines] = gamut.append(paths{:}, 'MarkingFrom', 'source', 'FillMissingResults', true, 'Strict', true);
+ok(n == 1, 'take the source marking');
+ok(numel(lines) == 2 && contains(lines{1}, 'drag') && contains(lines{2}, 'lift'), 'report both absent columns');
 study = gamut.open(paths{1});
 ok(strcmp(study.describe().portionMarking, 'Second'), 'the selected marking');
 ok(isequaln(study.values('lift'), [1; NaN]) && isequaln(study.values('drag'), [NaN; 2]), 'only absent results filled');

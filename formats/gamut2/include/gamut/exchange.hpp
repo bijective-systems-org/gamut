@@ -158,8 +158,8 @@ inline std::vector<gamut_exchange_note> notes_given(const std::map<std::string, 
 // returned, and "all" reads and checks a whole file as it opens; memory bounds the bytes
 // that values read may take together; use_model_constants takes the contract's
 // constants, and the supports and axes of results, where a query states
-// others, which is refused without it; strict refuses whatever else a request
-// would remark on, such as an input outside its bounds.
+// others, which is refused without it. Strict rejects a join with unresolved
+// comparisons or a request with concerns such as an input outside its bounds.
 struct Options {
   std::optional<std::string> for_reader{};
   std::optional<int> compression{};
@@ -178,6 +178,22 @@ struct Options {
   std::optional<std::string> marking{}, marking_from{};
   // For append_files_with and create_revision only.
   bool fill_missing_results = false;
+};
+
+// Optional output of one join. The call takes ownership of no caller
+// storage. Reading the strings can wait until after checking its result.
+class Remarks {
+ public:
+  std::vector<std::string> lines() const { return list_.take(); }
+
+  gamut_strings** reset() noexcept {
+    gamut_strings_free(list_.s);
+    list_.s = nullptr;
+    return &list_.s;
+  }
+
+ private:
+  gamut::detail::Strings list_;
 };
 
 namespace detail {
@@ -233,13 +249,14 @@ class Given {
 
 // As gamut::append_files, with options for the marking and absent result columns.
 inline int64_t append_files_with(const std::string& dst, const std::vector<std::string>& srcs,
-                                 const Options& options) {
+                                 const Options& options, Remarks* remarks = nullptr) {
+  auto** out = remarks ? remarks->reset() : nullptr;
   const detail::Given given(options);
   const auto paths = detail::texts(srcs, "a source path");
   gamut_error e{};
   int64_t n = 0;
   detail::check(gamut_append_files_with(detail::text(dst, "the destination path"), paths.data(),
-                                        detail::count(paths.size()), given.get(), &n, &e), e);
+                                        detail::count(paths.size()), given.get(), &n, out, &e), e);
   return n;
 }
 
@@ -1199,13 +1216,15 @@ class StudyView {
   // Revision `revision` of this study with batch's rows: the rows added
   // and the notice.
   std::pair<int64_t, std::string> create_revision(const StudyView& batch, int64_t revision,
-                                                  const std::string& path, const Options& options = {}) const {
+                                                  const std::string& path, const Options& options = {},
+                                                  Remarks* remarks = nullptr) const {
+    auto** report = remarks ? remarks->reset() : nullptr;
     const detail::Given given(options);
     int64_t appended = 0;
     detail::Notice notice;
     gamut_error e{};
     detail::check(gamut_exchange_create_revision_with(s_, batch.s_, revision, detail::text(path, "the path"),
-                                                      given.get(), &appended, &e), e);
+                                                      given.get(), &appended, report, &e), e);
     return {appended, notice.take(e)};
   }
   // Revision `revision` of this study with what `results`, a study without
@@ -1218,7 +1237,8 @@ class StudyView {
   // rows filled in, which can still say that a run failed.
   Added add_results(const StudyView& results, int64_t revision, const std::string& path, bool assume_same_study = false,
                     int missing_reason = 0, const std::map<int64_t, std::string>& status = {},
-                    const Options& options = {}) const {
+                    const Options& options = {}, Remarks* remarks = nullptr) const {
+    auto** report = remarks ? remarks->reset() : nullptr;
     const detail::Given given(options);
     std::vector<int64_t> rows;
     std::vector<const char*> categories;
@@ -1232,7 +1252,7 @@ class StudyView {
     detail::check(gamut_exchange_add_results(s_, results.s_, revision, detail::text(path, "the path"),
                                              assume_same_study ? 1 : 0, missing_reason, rows.data(), categories.data(),
                                              detail::count(rows.size()), given.get(), &out.values, &out.repeated,
-                                             &out.compared, &e), e);
+                                             &out.compared, report, &e), e);
     out.notice = notice.take(e);
     return out;
   }

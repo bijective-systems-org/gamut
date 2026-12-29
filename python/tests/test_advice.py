@@ -164,7 +164,17 @@ def test_a_status_of_late_results(tmp_path, capfd):
 
     base, late = runs("a", "failed", "failed", "converged", "failed"), runs("b", 1.0, "converged", "converged", "failed")
     capfd.readouterr()
-    base.add_results(late, 2, tmp_path / "c", assume_same_study=True)
+    lines = ["stale"]
+    with pytest.raises(gamut.GamutError, match="converged") as e:
+        base.add_results(late, 2, tmp_path / "c", assume_same_study=True, strict=True, remarks=lines)
+    assert e.value.rule == "R7" and not lines and not (tmp_path / "c").exists()
+    added = base.add_results(late, 2, tmp_path / "c", assume_same_study=True, remarks=lines)
+    assert added.status == {1: "failed"} and not added.notice
+    assert any("converged" in line and "failed" in line for line in lines)
+    assert any("on your word" in line for line in lines)
+    with pytest.raises(ValueError, match="missing"):
+        base.add_results(late, 2, tmp_path / "bad", missing="bad", remarks=lines)
+    assert not lines
     status = re.search(r"give status=(\{.*?\}) with the call", capfd.readouterr().err)[1]
     assert status == '{1: "converged"}'
     assert base.add_results(late, 2, tmp_path / "d", assume_same_study=True, status=eval(status)).status == {1: "converged"}

@@ -396,6 +396,7 @@ inline WriteOptions write_options(const gamut_exchange_options* o, bool joins = 
   WriteOptions out;
   if (o == nullptr) return out;
   need(joins || !o->stated.fill_missing_results, "fill_missing_results is for append and create_revision");
+  need(joins || !o->strict, "strict is for joins and prediction requests");
   need(joins || !o->stated.marking.given(), "set marking or marking_from when joining studies or preparing a request");
   need(joins || o->stated.notes.empty(), "notes are an option of a call that joins two studies; elsewhere the study has them");
   need(joins || o->stated.texts.empty(), "title, license, references and source are options of a call that joins two "
@@ -413,6 +414,7 @@ inline ReadOptions read_options(const gamut_exchange_options* o) {
   if (o == nullptr) return out;
   need(!o->stated.marking.given(), "marking and marking_from choose an output marking. Omit them when opening a file");
   need(!o->stated.fill_missing_results, "fill_missing_results is for append and create_revision");
+  need(!o->strict, "strict is for joins and prediction requests");
   if (o->memory) out.memory = *o->memory;
   if (o->as_read) out.as_read = *o->as_read;
   return out;

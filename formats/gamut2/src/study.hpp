@@ -159,6 +159,35 @@ struct Stated {
   MarkingChoice marking{};
   bool fill_missing_results = false;
 };
+
+// A choice the caller made is part of the report, not a reason to
+// refuse a strict join. Decide only after checking for contradictions.
+class JoinRemarks {
+ public:
+  void source(std::string prefix) { source_ = std::move(prefix); }
+  void compare(std::string text) {
+    comparisons_.push_back(lines_.size());
+    record(std::move(text));
+  }
+  void choice(std::string text) { record(std::move(text)); }
+  std::vector<std::string> finish(bool strict) && {
+    if (strict && !comparisons_.empty()) {
+      const auto n = comparisons_.size();
+      std::string why = "strict join stopped before writing. Check " + std::to_string(n) +
+                        (n == 1 ? " comparison" : " comparisons") + " before joining without strict";
+      for (const auto k : comparisons_) why += "\n  " + lines_[k];
+      throw Error("R7", why, "strict");
+    }
+    return std::move(lines_);
+  }
+
+ private:
+  void record(std::string text) { lines_.push_back(source_.empty() ? std::move(text) : source_ + text); }
+  std::string source_;
+  std::vector<std::size_t> comparisons_;
+  std::vector<std::string> lines_;
+};
+
 const std::size_t kMaxKeyedNotes = 1024;
 const std::size_t kMaxNoteBytes = std::size_t(1) << 22;
 // The attributes of one object of a marked file, notes included, leave room

@@ -1147,7 +1147,10 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     // base, batch, revision, path, options
     const gx::StudyView base = study_view(arg(1)), batch = study_view(arg(2));
     const int64_t revision = whole(arg(3), "the revision");
-    const auto [appended, notice] = base.create_revision(batch, revision, text(arg(4), "the path"), options_in(arg(5)));
+    gx::Remarks remarks;
+    const auto [appended, notice] = base.create_revision(batch, revision, text(arg(4), "the path"), options_in(arg(5)),
+                                                        nlhs > 2 ? &remarks : nullptr);
+    if (nlhs > 2) plhs[2] = cell_column(remarks.lines());
     plhs[0] = mxCreateDoubleScalar(static_cast<double>(appended));
     if (nlhs > 1) plhs[1] = mxCreateString(notice.c_str());
   } else if (cmd == "add_results") {
@@ -1165,9 +1168,11 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     for (size_t k = 0; k < rows.size(); ++k) {
       if (!status.emplace(rows[k], categories[k]).second) usage("a row's status is given twice");
     }
+    gx::Remarks remarks;
     const gx::Added a = base.add_results(results, revision, path, mxIsLogicalScalarTrue(arg(5)),
                                          missing < 0 || missing > 255 ? 255 : static_cast<int>(missing), status,
-                                         options_in(arg(9)));
+                                         options_in(arg(9)), nlhs > 1 ? &remarks : nullptr);
+    if (nlhs > 1) plhs[1] = cell_column(remarks.lines());
     const char* fields[] = {"values", "repeated", "notice", "compared"};
     plhs[0] = mxCreateStructMatrix(1, 1, 4, fields);
     mxSetField(plhs[0], 0, "values", mxCreateDoubleScalar(static_cast<double>(a.values)));

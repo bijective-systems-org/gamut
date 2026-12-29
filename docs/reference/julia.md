@@ -224,6 +224,11 @@ above.
 | `study.create(path)` | `create(study, path)` |
 | `exchange.repack(source, path, for_reader="3.0")` | `repack(source, path; for_reader="3.0")` |
 
+For `gamut/2`, pass a `Vector{String}` as `remarks` to `GamutFile.append!`,
+`create_revision` or `add_results` to collect that join's comparisons and
+choices. [`strict=true`](../guide/09-combining-files.md#check-the-join)
+refuses unresolved comparisons before writing.
+
 Values keep their element type, `Float64`, `Float32` or `Int64`, with
 their axes in logical order, `values[row, site, k]`. Row, site and cell
 IDs are `Int64`. File, model and result IDs are text. A span selects

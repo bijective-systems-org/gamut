@@ -105,8 +105,9 @@ impl Options {
         self.with("use_model_constants", "1".into())
     }
 
-    /// Refuses what a request would otherwise only remark on
-    /// ([`Request::remarks`]), such as an input outside its bounds.
+    /// Refuse a join with unresolved comparisons or a prediction request
+    /// with concerns such as an input outside its bounds. Explicit choices,
+    /// such as filling absent columns, still appear in the remarks.
     pub fn strict(self) -> Options {
         self.with("strict", "1".into())
     }
@@ -185,9 +186,26 @@ impl Options {
 
 /// Like [`crate::append_files`], with options for the marking and absent result columns.
 pub fn append_files_with(dst: &str, srcs: &[&str], options: &Options) -> Result<usize> {
+    append(dst, srcs, options, None)
+}
+
+/// [`append_files_with`] and the core's remarks on the append: lines that
+/// did not stop it (see [`Options::strict`]), apart from any notice.
+pub fn append_files_with_remarks(
+    dst: &str,
+    srcs: &[&str],
+    options: &Options,
+) -> Result<(usize, Vec<String>)> {
+    let mut remarks = Strings::new();
+    let n = append(dst, srcs, options, Some(&mut remarks))?;
+    Ok((n, remarks.take()))
+}
+
+fn append(dst: &str, srcs: &[&str], options: &Options, remarks: Option<&mut Strings>) -> Result<usize> {
     let (dst, given) = (c(dst)?, options.given()?);
     let srcs = c_all(srcs)?;
     let paths = pointers(&srcs);
+    let remarks = remarks_at(remarks);
     let mut n = 0;
     call(|e| unsafe {
         x::gamut_append_files_with(
@@ -196,10 +214,17 @@ pub fn append_files_with(dst: &str, srcs: &[&str], options: &Options) -> Result<
             count(paths.len()),
             given.0,
             &mut n,
+            remarks,
             e,
         )
     })?;
     Ok(n as usize)
+}
+
+// Where C writes the remarks of a call, or NULL to go without them. A fresh
+// owner per call: C fills it on success only, and it frees whatever it holds.
+fn remarks_at(remarks: Option<&mut Strings>) -> *mut *mut sys::gamut_strings {
+    remarks.map_or(ptr::null_mut(), |r| &mut r.0)
 }
 
 pub(crate) struct Given(pub(crate) *mut x::gamut_exchange_options);
@@ -2141,7 +2166,35 @@ impl StudyView {
         how: &Adding<'_>,
         options: &Options,
     ) -> Result<Added> {
+        self.merge_results(results, revision, path, how, options, None)
+    }
+
+    /// [`StudyView::add_results`] and the core's remarks on it: lines that
+    /// did not stop it (see [`Options::strict`]), apart from the notice.
+    pub fn add_results_with_remarks(
+        &self,
+        results: &StudyView,
+        revision: i64,
+        path: &str,
+        how: &Adding<'_>,
+        options: &Options,
+    ) -> Result<(Added, Vec<String>)> {
+        let mut remarks = Strings::new();
+        let added = self.merge_results(results, revision, path, how, options, Some(&mut remarks))?;
+        Ok((added, remarks.take()))
+    }
+
+    fn merge_results(
+        &self,
+        results: &StudyView,
+        revision: i64,
+        path: &str,
+        how: &Adding<'_>,
+        options: &Options,
+        remarks: Option<&mut Strings>,
+    ) -> Result<Added> {
         let (path, given) = (c(path)?, options.given()?);
+        let remarks = remarks_at(remarks);
         let rows: Vec<i64> = how.status.iter().map(|s| s.0).collect();
         let names: Vec<&str> = how.status.iter().map(|s| s.1).collect();
         let names = c_all(&names)?;
@@ -2162,6 +2215,7 @@ impl StudyView {
                 &mut values,
                 &mut repeated,
                 &mut compared,
+                remarks,
                 e,
             )
         })?;
@@ -2192,7 +2246,34 @@ impl StudyView {
         path: &str,
         options: &Options,
     ) -> Result<(i64, String)> {
+        self.revise(batch, revision, path, options, None)
+    }
+
+    /// [`StudyView::create_revision_with`] and the core's remarks on it:
+    /// lines that did not stop it (see [`Options::strict`]), apart from the
+    /// notice.
+    pub fn create_revision_with_remarks(
+        &self,
+        batch: &StudyView,
+        revision: i64,
+        path: &str,
+        options: &Options,
+    ) -> Result<((i64, String), Vec<String>)> {
+        let mut remarks = Strings::new();
+        let revised = self.revise(batch, revision, path, options, Some(&mut remarks))?;
+        Ok((revised, remarks.take()))
+    }
+
+    fn revise(
+        &self,
+        batch: &StudyView,
+        revision: i64,
+        path: &str,
+        options: &Options,
+        remarks: Option<&mut Strings>,
+    ) -> Result<(i64, String)> {
         let (path, given) = (c(path)?, options.given()?);
+        let remarks = remarks_at(remarks);
         let mut appended = 0;
         let notice = published(|e| unsafe {
             x::gamut_exchange_create_revision_with(
@@ -2202,6 +2283,7 @@ impl StudyView {
                 path.as_ptr(),
                 given.0,
                 &mut appended,
+                remarks,
                 e,
             )
         })?;

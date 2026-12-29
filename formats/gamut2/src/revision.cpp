@@ -61,7 +61,7 @@ void check_annotation(const Study& base, const Study& batch) {
 }
 
 // The revision has the base's long names and descriptions.
-void check_words(const Study& base, const Study& batch, std::vector<std::string>* told) {
+void check_words(const Study& base, const Study& batch, JoinRemarks* told) {
   const Words words = words_of(base, batch);
   if (!words.other.empty()) {
     const Words::Said& w = words.other.front();
@@ -72,13 +72,13 @@ void check_words(const Study& base, const Study& batch, std::vector<std::string>
                 words.second.front().path);
   }
   if (told != nullptr && !words.first.empty()) {
-    told->push_back(said_by_one("the base", words.first, "this now covers the rows of the batch too"));
+    told->compare(said_by_one("the base", words.first, "this now covers the rows of the batch too"));
   }
 }
 
 // Extend just the working copy. The other study supplies the declaration,
 // but the number of values is set by this study's rows and geometry.
-void fill_results(Study& target, const Study& other, const char* side, std::vector<std::string>* told) {
+void fill_results(Study& target, const Study& other, const char* side, JoinRemarks* told) {
   const std::size_t known = target.quantities.size();
   std::string filled;
   for (const Quantity& q : other.quantities) {
@@ -112,7 +112,7 @@ void fill_results(Study& target, const Study& other, const char* side, std::vect
   }
   if (target.quantities.size() == known) return;
   place(target.quantities, known);
-  if (told) told->push_back("the " + std::string(side) + " lacks " + filled +
+  if (told) told->choice("the " + std::string(side) + " lacks " + filled +
                             ". These results are missing (unspecified) for its rows");
 }
 
@@ -261,7 +261,7 @@ void append_mesh_codes(MeshLabel& out, const Array<std::int64_t>& in, const Supp
 // What is one thing in the revision by its name or ID alone: a run whose rows are in both files, and a
 // shape of which neither has points.
 void tell_taken_as_one(const Study& base, const Study& batch, const std::map<std::string, SupportPlan>& plans,
-                       std::vector<std::string>& told) {
+                       JoinRemarks& told) {
   std::set<std::string> done;
   for (const Quantity& q : base.quantities) {
     if (!q.run_group || !done.insert(*q.run_group).second) continue;
@@ -273,7 +273,7 @@ void tell_taken_as_one(const Study& base, const Study& batch, const std::map<std
       if (there.count(code) != 0 && ++n <= 3) both += (both.empty() ? "\"" : ", \"") + mine.categories[static_cast<std::size_t>(code)] + "\"";
     }
     if (n == 0) continue;
-    told.push_back("both files have rows of " + both + (n > 3 ? " and " + std::to_string(n - 3) + " more" : "") + " in " + label_path(mine.name) +
+    told.compare("both files have rows of " + both + (n > 3 ? " and " + std::to_string(n - 3) + " more" : "") + " in " + label_path(mine.name) +
                    (n == 1 ? ", which are one run now" : ", and those of the same name are one run now"));
   }
   for (const Support& s : batch.supports) {
@@ -296,81 +296,9 @@ void tell_taken_as_one(const Study& base, const Study& batch, const std::map<std
       first = "row IDs " + here + " and " + there + " now have the one shape " + format_i64(s.instance_ids[k]) + " of " + support_path(s.name);
     }
     if (n == 0) continue;
-    told.push_back(first + (n > 1 ? ", and " + std::to_string(n - 1) + " more shapes are shared so" : "") +
+    told.compare(first + (n > 1 ? ", and " + std::to_string(n - 1) + " more shapes are shared so" : "") +
                    ". It has no points in either file, so nothing shows that it is one design; if it is two, number the shapes of "
                    "the batch anew before you join them");
-  }
-}
-
-// A measurement can be present even when the reference needed to
-// interpret it is missing. Count the affected rows once per reference.
-void tell_missing_references(const Study& batch, std::vector<std::string>& told) {
-  if (!uses_frames(batch)) return;
-  struct Users {
-    std::vector<const Quantity*> quantities;
-    std::vector<const Support*> shapes;
-  };
-  std::map<std::string, Users> users;
-  for (const Quantity& q : batch.quantities) {
-    if (q.association == Association::Constant) continue;
-    for (const auto& ref : references_of(batch, q)) {
-      auto& all = users[ref.first].quantities;
-      if (all.empty() || all.back() != &q) all.push_back(&q);
-    }
-  }
-  for (const Support& s : batch.supports) {
-    if (!s.selecting() || s.frame.empty()) continue;
-    for (const auto& ref : references_of(batch, s)) {
-      auto& all = users[ref.first].shapes;
-      if (all.empty() || all.back() != &s) all.push_back(&s);
-    }
-  }
-  for (const auto& [name, used] : users) {
-    std::vector<Window<std::uint8_t>> parts;
-    for (const Quantity* part : named_by(batch, name)) {
-      if (part->association == Association::Row && part->axes.empty() && !part->reasons.empty()) {
-        parts.emplace_back(part->reasons);
-      }
-    }
-    if (parts.empty()) continue;
-    std::size_t count = 0, first = batch.rows.size();
-    std::string example;
-    // Work in blocks so neither the missing rows nor all the fields'
-    // reason planes have to stay in memory.
-    constexpr std::size_t block = 16384;
-    std::vector<std::size_t> missing;
-    for (std::size_t start = 0; start < batch.rows.size(); start += block) {
-      missing.clear();
-      const auto end = std::min(start + block, batch.rows.size());
-      for (std::size_t r = start; r < end; ++r) {
-        if (std::any_of(parts.begin(), parts.end(), [r](auto& codes) { return codes.at(r) != kPresent; })) missing.push_back(r);
-      }
-      const auto count_rows = [&](const std::string& user, auto present) {
-        const auto found = [&](std::size_t r) {
-          if (!present(r)) return false;
-          ++count;
-          if (r < first) {
-            first = r;
-            example = user;
-          }
-          return true;
-        };
-        missing.erase(std::remove_if(missing.begin(), missing.end(), found), missing.end());
-      };
-      for (const Quantity* q : used.quantities) {
-        if (missing.empty()) break;
-        RowPresence values(batch, *q);
-        count_rows(q->name, [&](std::size_t r) { return values.present(r); });
-      }
-      for (const Support* s : used.shapes) {
-        if (missing.empty()) break;
-        count_rows(s->name, [&](std::size_t r) { return s->has_row_shape(r); });
-      }
-    }
-    if (!count) continue;
-    told.push_back("\"" + name + "\" is incomplete in " + std::to_string(count) + (count == 1 ? " row" : " rows") +
-                   " of the batch where a value or shape depends on it. In row ID " + format_i64(batch.rows[first]) +
-                   ", check \"" + example + "\" before using it");
   }
 }
 
@@ -383,7 +311,7 @@ std::int64_t next_revision(const Metadata& base) {
 }
 
 Study compose_revision(const Study& of, const Study& added, std::optional<std::int64_t> revision,
-                       Version version, std::vector<std::string>* told, const Stated& stated) {
+                       Version version, JoinRemarks* told, const Stated& stated) {
   validate(of);
   validate(added);
   Study base = of, batch = added;
@@ -412,7 +340,7 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
     const RowLabel& in = *batch.find_label(l.name);
     same_label(l, in, true);
     if (told != nullptr && l.role != in.role) {
-      told->push_back(label_path(l.name) + " has the role \"" + l.role + "\" in the base and \"" + in.role +
+      told->compare(label_path(l.name) + " has the role \"" + l.role + "\" in the base and \"" + in.role +
                       "\" in the batch; the revision has \"" + (l.role == kCategoricalRole ? in.role : l.role) + "\"");
     }
   }
@@ -468,10 +396,10 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
     if (!q.reasons.empty() || !in.reasons.empty()) masked.insert(q.name);
   }
   if (told != nullptr && !only_base.empty()) {
-    told->push_back("only the base says that these are results, and the revision says so of all rows: " + only_base);
+    told->compare("only the base says that these are results, and the revision says so of all rows: " + only_base);
   }
   if (told != nullptr && !only_batch.empty()) {
-    told->push_back("only the batch says that these are results, and the revision says so of all rows: " + only_batch);
+    told->compare("only the batch says that these are results, and the revision says so of all rows: " + only_batch);
   }
   if (told != nullptr) {
     // What a number of theirs means, its sign, its axes and what it is made with, nobody wrote down.
@@ -532,7 +460,7 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
                "one range for both, declare the batch with limits that reach the base's",
            quantity_path(q.name));
       if (told != nullptr && (*in.lower < *q.lower || *in.upper > *q.upper)) {
-        told->push_back(quantity_path(q.name) + " now has the limits " +
+        told->compare(quantity_path(q.name) + " now has the limits " +
                         shown(std::min(*in.lower, *q.lower)) + " to " +
                         shown(std::max(*in.upper, *q.upper)) + "; the base has " +
                         shown(*q.lower) + " to " + shown(*q.upper));

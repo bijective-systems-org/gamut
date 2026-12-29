@@ -139,7 +139,10 @@ with `--marking TEXT` or `--marking-from destination|source|source:N`.
 Count the sources from 1. Use `source` alone only for a single source.
 If jobs intentionally saved different results, [`--fill-missing-results`](../guide/09-combining-files.md#when-jobs-return-different-results)
 fills missing floating-point result columns. Without it all files must
-declare the same quantities.
+declare the same quantities. Use [`--strict`](../guide/09-combining-files.md#check-the-join)
+to stop on a comparison that requires judgment (R7). With `--json` a
+successful `gamut/2` append returns `appended`, `rows` and a list of
+`remarks`. Each comparison names its source file.
 The new revision requires Gamut 3.1 or later.
 
 ## For scripts

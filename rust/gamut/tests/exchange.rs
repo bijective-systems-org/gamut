@@ -112,7 +112,13 @@ fn one_marking_for_the_joined_study() -> Result<(), gamut::Error> {
     }
     assert!(exchange::append_files_with(&dst, &[&src], &Options::new().marking("")).is_err());
     let take = Options::new().marking_from("source");
-    assert_eq!(exchange::append_files_with(&dst, &[&src], &take)?, 1);
+    let strict = Options::new().marking_from("source").strict();
+    let err = exchange::append_files_with(&dst, &[&src], &strict).unwrap_err();
+    assert_eq!(err.rule(), "R7");
+    assert_eq!(exchange::open(&dst)?.rows()?, vec![1]);
+    let (count, lines) = exchange::append_files_with_remarks(&dst, &[&src], &take)?;
+    assert_eq!(count, 1);
+    assert!(lines.iter().any(|s| s.contains("neither file describes")));
     assert_eq!(exchange::open(&dst)?.text("marking")?.as_deref(), Some("Later"));
     Ok(())
 }

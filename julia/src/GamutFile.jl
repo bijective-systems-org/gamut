@@ -1412,18 +1412,24 @@ whatever the two files did.
 append!(dst::AbstractString, src::AbstractString; options...) = append!(dst, [src]; options...)
 
 """
-    GamutFile.append!(dst, srcs::AbstractVector; marking=nothing, marking_from=nothing, fill_missing_results=false)
+    GamutFile.append!(dst, srcs::AbstractVector; marking=nothing, marking_from=nothing, fill_missing_results=false,
+                      strict=false, remarks=nothing)
 
 `append!` for several files at once, in order: `dst` is copied once and
 gets every file's rows or none. For the second source's marking use
 `marking_from="source:2"`. An error names the file it is about.
+For `gamut/2`, pass a `Vector{String}` as `remarks` to keep the comparisons.
+Use `strict=true` to refuse unresolved comparisons before replacement.
 """
 function append!(dst::AbstractString, srcs::AbstractVector{<:AbstractString}; marking=nothing, marking_from=nothing,
-                 fill_missing_results::Bool=false)
+                 fill_missing_results::Bool=false, strict::Bool=false, remarks=nothing)
+    remarks === srcs && throw(GamutError("", "use separate lists for source paths and remarks"))
     n = Ref{Int64}(0)
-    strs, ptrs = cstrings(srcs)
-    Exchange.with_options(; marking, marking_from, fill_missing_results) do o
-        GC.@preserve strs @mes gamut_append_files_with (Cstring, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}) cs(dst) ptrs length(ptrs) o n
+    Exchange.with_remarks(remarks) do r
+        strs, ptrs = cstrings(srcs)
+        Exchange.with_options(; marking, marking_from, fill_missing_results, strict) do o
+            GC.@preserve strs @mes gamut_append_files_with (Cstring, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ptr{Ptr{Cvoid}}) cs(dst) ptrs length(ptrs) o n r
+        end
     end
     return Int(n[])
 end

@@ -610,7 +610,7 @@ of a study, such as a measured Mach number.
   Either may give a `gamut_method` of 1 to 255 UTF-8 bytes with no NUL,
   CR or LF. **3.1** It has at most 1024 bytes.
   A `std` is one standard deviation. Divide an expanded uncertainty, such as
-  one with 95 % coverage, by its coverage factor first. It is a difference
+  one with 95% coverage, by its coverage factor first. It is a difference
   of two values: a conversion of its units applies the absolute value of the factor and
   never the offset, so 0.5 `degC` is 0.5 K. A conversion with a negative factor turns
   a quantile of probability q into one of 1 − q. A method that takes the lower of two
@@ -1968,6 +1968,21 @@ study of the new rows, into revision `r` of the base's lineage. The format keeps
 revisions: each file names its own revision, its direct parent and **3.1** the
 version ids of section 2.4.1.
 
+**Join remarks (3.1).** This library can return the comparisons it reports
+for new rows and late results. These remarks belong to one operation.
+They are separate from marking notices and any notice about cleanup after
+publication. The file does not store the remarks. They do not constitute
+a complete record of the options the caller gave.
+
+By default a comparison that needs a person's judgment is reported.
+With `strict`, the same comparison stops the join before publication (R7).
+This applies to every source of a multi-file append. Examples include an
+incomplete reference, an unstated convention taken to be the same, a
+changed bound or type and a row match that lacks a cross-check.
+Reporting the caller's explicit choice to fill absent columns, replace a
+keyed note or confirm a source does not by itself stop a strict join.
+The other checks still apply. No option permits a contradiction.
+
 ### 6.1 The revision
 
 - **Distribution marking.** The revision takes the common `marking` of
@@ -2128,6 +2143,7 @@ Each input is first a valid study (section 2), and so is the result.
 | R2 | an unresolved or invalid choice of distribution marking (section 6.1); a batch with a note, a keyed note, a long name or a description other than the base's, which the revision would drop, unless the caller states the keyed note of the revision; a batch with a `title`, `license`, `references` or `source` other than the base's, or without a `source` where the base has one, unless the caller states that of the revision; a batch with `computed_from_version_id` (section 6.4) |
 | R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other (except for missing result columns as section 6.1 allows); a support of another kind, coordinate count (except as section 6.1 allows) or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, sites of a shared instance in one of the two alone, or another reason why it has none, disagreement on cell presence (except as section 6.1 allows); an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs; **3.1** another frame, frame or coordinates of a support, component or reference value, or one in only one of the two |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
+| **3.1** R7 | a comparison reported under section 6 when the caller requires a strict join |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
 order. Match sites by ID within each fixed or moving support or shared instance
@@ -2216,7 +2232,8 @@ cannot show it: two studies of the same design have them too.
 - Without `computed_from_version_id`, or with another id, the operation is refused unless the
   caller states that the files belong together. Examples are results for a study that was corrected
   since, whose old version stands in `derived_from_version_ids`, and for one that went through a file for
-  3.0, which has no version ids. This library reports an id that the base does not have at all.
+  3.0, which has no version ids. This library reports when the join relies
+  on the caller's confirmation and names the source version if given.
 
 **What must agree** (R3). Everything that both files hold is compared as
 section 6.1 compares it, with three differences. A row of the results file has no category that
@@ -2302,6 +2319,11 @@ another field there gives every position that the base has in that row.
 If newly supplied positions locate values already in the base, this library
 names the fields whose values the results did not repeat.
 
+If a newly supplied value or shape depends on an incomplete reference
+in the results file, the same report and strict check as for new rows
+apply (section 6.1). Repeating a value or shape already in the base
+does not count as supplying it.
+
 A value for a place that already has one is accepted when it has the same
 bits, counted and reported, and refused otherwise (R6). **3.1** The direction of an axis in a row may differ from
 the base's by up to 1e-6 of its length, as rounding makes it. The base's stays, and this library reports that. The version of
@@ -2324,6 +2346,7 @@ failed.
 | R3 | a disagreement on anything that both files hold |
 | R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present, no code that changes and no status that changes; a new quantity that is an input, or a constant that nothing new names as said above; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
 | R6 | another value where the base already has one; code 5 in one of the two against a value or code 3 in the other |
+| R7 | a comparison reported under section 6 when the caller requires a strict join |
 
 ## 7. Models
 

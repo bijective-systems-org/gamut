@@ -76,6 +76,11 @@ open it this way and check `study.rowIds` before adding runs.
 To join two `gamut/2` studies, `study.createRevision` writes the combined study to a new
 path. Its `notes=struct(...)` add to or replace notes in the study.
 `gamut.append(dst, src)` writes the new revision at `dst`, replacing the original.
+For `gamut/2`, the second output of `gamut.append` and `addResults` and
+the third output of `createRevision` list the comparisons and choices.
+Use [`Strict=true`](../guide/09-combining-files.md#check-the-join) on
+`gamut.append`, or `strict=true` on the study methods, to refuse a join
+that needs your judgment.
 
 `threads=4` decompresses the fields of a `gamut/1` file in 4 threads. For a `gamut/2` file,
 `check="all"` checks every value first, where otherwise each is checked before it is

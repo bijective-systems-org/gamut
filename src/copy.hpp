@@ -32,7 +32,8 @@ std::int64_t append_file(const std::string& dst, const std::string& src,
 std::int64_t append_files(const std::string& dst, const std::vector<std::string>& srcs,
                           const std::optional<std::string>& marking = std::nullopt);
 std::int64_t append_files_with(const std::string& dst, const std::vector<std::string>& srcs,
-                               const exchange::Stated& choices);
+                               const exchange::Stated& choices, bool strict = false,
+                               std::vector<std::string>* remarks = nullptr);
 
 // The marking checks of append (spec section 11.5), for rows from a file or
 // from elsewhere: with `stated`, that it is a marking the file can carry

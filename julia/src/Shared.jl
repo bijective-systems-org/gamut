@@ -555,10 +555,15 @@ end
 exchange(s) = s
 Exchange.live(s::OpenStudy) = core(identity, s)
 
-Exchange.create_revision(base::OpenStudy, batch, args...; kw...) = Exchange.create_revision(exchange(base), exchange(batch), args...; kw...)
-Exchange.create_revision(base::Exchange.Study, batch::OpenStudy, args...; kw...) = Exchange.create_revision(base, exchange(batch), args...; kw...)
-Exchange.add_results(base::OpenStudy, results, args...; kw...) = Exchange.add_results(exchange(base), exchange(results), args...; kw...)
-Exchange.add_results(base::Exchange.Study, results::OpenStudy, args...; kw...) = Exchange.add_results(base, exchange(results), args...; kw...)
+function join_open(f, base, other, args...; remarks=nothing, kw...)
+    # Opening the exchange view can fail before the join takes the report.
+    remarks isa Vector{String} && empty!(remarks)
+    return f(exchange(base), exchange(other), args...; remarks, kw...)
+end
+Exchange.create_revision(base::OpenStudy, batch, args...; kw...) = join_open(Exchange.create_revision, base, batch, args...; kw...)
+Exchange.create_revision(base::Exchange.Study, batch::OpenStudy, args...; kw...) = join_open(Exchange.create_revision, base, batch, args...; kw...)
+Exchange.add_results(base::OpenStudy, results, args...; kw...) = join_open(Exchange.add_results, base, results, args...; kw...)
+Exchange.add_results(base::Exchange.Study, results::OpenStudy, args...; kw...) = join_open(Exchange.add_results, base, results, args...; kw...)
 Exchange.prepare_request(model::Exchange.Contract, query::OpenStudy, args...; kw...) = Exchange.prepare_request(model, exchange(query), args...; kw...)
 Base.show(io::IO, s::Exchange.Study) = print(io, getfield(s, :handle) == C_NULL ? "GamutFile.Exchange.Study, released" : summary_text(s))
 

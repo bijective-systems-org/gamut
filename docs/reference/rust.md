@@ -219,6 +219,12 @@ read a study, use `gamut::study`.
 | `exchange.repack(source, path)` | `repack(source, path, &[], &Options::new())?` |
 | `exchange.repack(source, path, for_reader="3.0")` | `repack(source, path, &[], &Options::new().for_reader("3.0"))?` |
 
+To keep the remarks of a join, use `exchange::append_files_with_remarks`,
+`study.create_revision_with_remarks` or `study.add_results_with_remarks`.
+Each returns the usual result paired with a `Vec<String>`.
+[`Options::new().strict()`](../guide/09-combining-files.md#check-the-join)
+refuses unresolved comparisons before writing.
+
 Values keep their element type, `f64`, `f32` or `i64`, in C order with
 their shape, and row, site and cell IDs are `i64`. File, model and result
 IDs are text. A study, contract or

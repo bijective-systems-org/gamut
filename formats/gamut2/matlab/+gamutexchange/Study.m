@@ -329,7 +329,7 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
             notice = gamutexchange.internal.publish('create', s.Handle, path, struct(varargin{:}));
         end
 
-        function added = addResults(s, results, revision, path, varargin)
+        function [added, remarks] = addResults(s, results, revision, path, varargin)
             %ADDRESULTS Revision revision of this study with what results, a
             %   gamutexchange.Study or gamut.OpenStudy, holds for some of its
             %   rows: quantities this study lacks, and values it is missing.
@@ -352,6 +352,8 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
             %   category of each row of results now (n x 2, [] without a
             %   status label), and notice. A row that was filled in can
             %   still say that it failed.
+            %   The second output lists comparisons and choices. Use 'strict',
+            %   true to refuse unresolved comparisons before writing.
             results = gamutexchange.internal.coupled(results);
             [own, options] = gamutexchange.internal.split(varargin, {'assumeSameStudy', 'missing', 'status'});
             if ~isfield(own, 'assumeSameStudy'), own.assumeSameStudy = false; end
@@ -365,7 +367,7 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
                 end
                 changed(k, 1) = id;
             end
-            added = gamutexchange.internal.publish('add_results', s.Handle, results.Handle, revision, path, ...
+            [added, remarks] = gamutexchange.internal.publish('add_results', s.Handle, results.Handle, revision, path, ...
                 own.assumeSameStudy, own.missing, changed, own.status(:, 2), options);
             now = [];
             for name = s.names('row_labels')'
@@ -382,7 +384,7 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
                 'notice', added.notice);
         end
 
-        function [appended, notice] = createRevision(s, batch, revision, path, varargin)
+        function [appended, notice, remarks] = createRevision(s, batch, revision, path, varargin)
             %CREATEREVISION Revision revision of this study, which has a
             %   file_id and a lower revision, with the new rows of batch, a
             %   gamutexchange.Study or gamut.OpenStudy with matching declarations.
@@ -397,9 +399,11 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
             %   this study, and one with the key of an old one takes its place; a
             %   note of batch that this study lacks, or has with another value, must
             %   be among them.
+            %   The third output lists comparisons and choices. Use 'strict',
+            %   true to refuse unresolved comparisons before writing.
             batch = gamutexchange.internal.coupled(batch);
             [~, options] = gamutexchange.internal.split(varargin, {});      % struct() would take a cell of notes apart
-            [appended, notice] = gamutexchange.internal.publish('create_revision', s.Handle, batch.Handle, ...
+            [appended, notice, remarks] = gamutexchange.internal.publish('create_revision', s.Handle, batch.Handle, ...
                 revision, path, options);
         end
 

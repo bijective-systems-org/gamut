@@ -45,7 +45,13 @@ mktempdir() do folder
         end
         @test refused(() -> G.append!(dst, src; marking=""), "nonblank")
         @test refused(() -> G.append!(dst, src; marking_from=false), "text")
-        @test G.append!(dst, [src]; marking_from="source", fill_missing_results=true) == 1
+        lines = ["stale"]
+        @test refused(() -> G.append!(dst, [src]; remarks=Any[]), "Vector{String}")
+        @test_throws G.GamutError G.append!(dst, [src]; remarks=lines)
+        @test isempty(lines)
+        @test G.append!(dst, [src]; marking_from="source", fill_missing_results=true, strict=true, remarks=lines) == 1
+        @test length(lines) == 2
+        @test occursin("drag", lines[1]) && occursin("lift", lines[2])
         G.open(dst) do s
             @test G.describe(s)["portion_marking"] == "Second"
             @test isequal(values(s, "lift"), [1., NaN]) && isequal(values(s, "drag"), [NaN, 2.])
@@ -919,10 +925,18 @@ mktempdir() do folder
             G.add_quantity!(study, "load", "N", [3.0, 4]; role="result")
         end
         late = G.open(at("late"))
+        remarks = ["stale"]
+        @test_throws InexactError X.add_results(base, late, 2, at("five"); status=Dict(1.5 => "failed"), remarks)
+        @test isempty(remarks) && !isfile(at("five"))
         @test refused(() -> X.add_results(base, late, 2, at("five")), "says \"solver C\", and the study has none")
         X.add_results(base, late, 2, at("five"); notes=(loads="solver C",))
         G.open(s -> (@test s.notes == merge(base.notes, Dict("loads" => "solver C"))), at("five"))
         foreach(close, (base, other, late))
+        for join in (X.create_revision, X.add_results)
+            remarks = ["stale"]
+            @test_throws G.GamutError join(base, late, 3, at("closed"); remarks)
+            @test isempty(remarks) && !isfile(at("closed"))
+        end
     end
 
     @testset "tasks share a study, and one may close it" begin

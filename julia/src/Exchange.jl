@@ -486,6 +486,27 @@ function notes_in(entries)
     return keep, notes
 end
 
+# A successful join stands even if copying its remarks fails.
+function with_remarks(f, remarks)
+    remarks === nothing && return f(C_NULL)
+    remarks isa Vector{String} ||
+        throw(GamutError("", "remarks: a Vector{String} or nothing is required, not $(typeof(remarks))"))
+    empty!(remarks)
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    try
+        return f(out)
+    finally
+        if out[] != C_NULL
+            try
+                Base.append!(remarks, GamutFile.take_strings(out[]))
+            catch e
+                empty!(remarks)
+                @warn "The file was written but its join remarks could not be read" exception = e
+            end
+        end
+    end
+end
+
 # The options of one call as the core takes them, `nothing` leaving one at its
 # default: NULL when none is given.
 function with_options(f; options...)
@@ -1002,7 +1023,7 @@ end
 """
     Exchange.create_revision(base, batch, revision, path; title=nothing, license=nothing, references=nothing,
                              source=nothing, notes=nothing, compression=nothing, marking=nothing, marking_from=nothing,
-                             fill_missing_results=false)
+                             fill_missing_results=false, strict=false, remarks=nothing)
 
 Publishes revision `revision` of `base` at a new path: its rows, then the
 rows of `batch`, a study with matching declarations. If the markings differ,
@@ -1013,6 +1034,11 @@ Returns `(appended, notice)`, the rows `batch` added and the core's notice
 after publication; a failure raises and publishes nothing. Neither study
 changes.
 
+`strict=true` refuses unresolved comparisons before writing.
+To keep the comparisons and choices, pass a `Vector{String}` as `remarks`.
+The call empties it, and it holds the remarks once the file is published.
+They are separate from the notice. The default `nothing` opts out.
+
 The new file has one title, license, references and source. Where `batch` says another
 than `base`, give the text that holds for all rows, such as
 `source="solver A for runs 1 to 40, solver B for 41 to 60"`. `notes` are added to those of
@@ -1021,10 +1047,14 @@ lacks, or has with another text, must be among them.
 """
 function create_revision(base::Study, batch::Study, revision, path::AbstractString; title=nothing, license=nothing,
                          references=nothing, source=nothing, notes=nothing, compression=nothing,
-                         marking=nothing, marking_from=nothing, fill_missing_results::Bool=false)
+                         marking=nothing, marking_from=nothing, fill_missing_results::Bool=false, strict::Bool=false,
+                         remarks=nothing)
     appended = Ref{Int64}(-1)
-    err = with_options(; title, license, references, source, notes, compression, marking, marking_from, fill_missing_results) do o
-        @call gamut_exchange_create_revision_with (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Ptr{Cvoid}, Ref{Int64}) base batch int64(revision, "revision") cs(path) o appended
+    err = with_remarks(remarks) do r
+        with_options(; title, license, references, source, notes, compression, marking, marking_from,
+                     fill_missing_results, strict) do o
+            @call gamut_exchange_create_revision_with (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Ptr{Cvoid}, Ref{Int64}, Ptr{Ptr{Cvoid}}) base batch int64(revision, "revision") cs(path) o appended r
+        end
     end
     return (appended=appended[], notice=notice(err))
 end
@@ -1032,7 +1062,7 @@ end
 """
     Exchange.add_results(base, results, revision, path; assume_same_study=false, missing=nothing, status=Dict(),
                          title=nothing, license=nothing, references=nothing, source=nothing, notes=nothing,
-                         compression=nothing, marking=nothing, marking_from=nothing)
+                         compression=nothing, marking=nothing, marking_from=nothing, strict=false, remarks=nothing)
 
 Publishes revision `revision` of `base` at a new path with the results that
 another study, `results`, holds for some of its rows: quantities
@@ -1044,6 +1074,7 @@ give `assume_same_study=true`. A known contradiction is still refused.
 as `NOT_OBSERVED`, says why a new quantity misses the rows `results` lacks.
 `status` gives rows of `results` another category of the status label. The texts and `notes` are those of
 the new file, as in [`create_revision`](@ref). For `marking_from` use `"base"` or `"results"`.
+`strict` and `remarks` work as they do there.
 
 Returns `(values, repeated, compared, status, notice)`: how many values `base` did
 not have, how many it had and was given again, how many inputs and row labels both
@@ -1053,13 +1084,16 @@ that was filled in can still say that it failed.
 """
 function add_results(base::Study, results::Study, revision, path::AbstractString; assume_same_study=false, missing=nothing,
                      status=Dict{Int64,String}(), title=nothing, license=nothing, references=nothing, source=nothing,
-                     notes=nothing, compression=nothing, marking=nothing, marking_from=nothing)
-    changed = collect(Int64, keys(status))
-    strs, ptrs = ordered([status[row] for row in changed], "status categories")
+                     notes=nothing, compression=nothing, marking=nothing, marking_from=nothing, strict::Bool=false,
+                     remarks=nothing)
     added, repeated, compared = Ref{Int64}(0), Ref{Int64}(0), Ref{Int64}(0)
-    err = with_options(; title, license, references, source, notes, compression, marking, marking_from) do o
-        GC.@preserve strs begin
-            @call gamut_exchange_add_results (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ref{Int64}, Ref{Int64}) base results int64(revision, "revision") cs(path) assume_same_study something(missing, 0) changed ptrs length(changed) o added repeated compared
+    err = with_remarks(remarks) do r
+        changed = collect(Int64, keys(status))
+        strs, ptrs = ordered([status[row] for row in changed], "status categories")
+        with_options(; title, license, references, source, notes, compression, marking, marking_from, strict) do o
+            GC.@preserve strs begin
+                @call gamut_exchange_add_results (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ref{Int64}, Ref{Int64}, Ptr{Ptr{Cvoid}}) base results int64(revision, "revision") cs(path) assume_same_study something(missing, 0) changed ptrs length(changed) o added repeated compared r
+            end
         end
     end
     now = nothing

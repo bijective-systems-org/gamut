@@ -39,33 +39,35 @@ classdef OpenStudy < gamut.internal.Opened
             if s.Owned, s.Path = path; else, s.Path = 'the study'; end
         end
 
-        function [appended, notice] = createRevision(s, batch, revision, path, varargin)
+        function [appended, notice, remarks] = createRevision(s, batch, revision, path, varargin)
             %CREATEREVISION Writes a new file with these rows and those of
             %   batch, another study of gamut/2 with the same declarations and no
             %   file ID, as revision revision of this study. appended is the
-            %   number of rows that batch added, and notice what the call remarks
-            %   on. The new file has one title, license, references and source;
+            %   number of rows that batch added. The second output is a cleanup
+            %   notice and the third lists comparisons and choices.
+            %   The new file has one title, license, references and source;
             %   where batch says another than this study, give the one that holds
             %   for all rows. notes, a struct, adds notes to those of this study, or
             %   gives one of them another text. compression is the gzip
             %   level, 0 to 9 and 4 unless given.
             source = s.exchange();
             try
-                [appended, notice] = source.createRevision(batch, revision, path, varargin{:});
+                [appended, notice, remarks] = source.createRevision(batch, revision, path, varargin{:});
             catch err
                 throw(gamut.internal.ours(err, 'gamut'));
             end
         end
 
-        function added = addResults(s, results, revision, path, varargin)
+        function [added, remarks] = addResults(s, results, revision, path, varargin)
             %ADDRESULTS Writes a new file with this study and the results that
             %   another study of gamut/2 holds for some of its rows: quantities
-            %   this one lacks, and values it is missing. help
+            %   this one lacks, and values it is missing. The second output
+            %   lists comparisons and choices. help
             %   gamutexchange.Study/addResults has the options and what is
             %   returned.
             source = s.exchange();
             try
-                added = source.addResults(results, revision, path, varargin{:});
+                [added, remarks] = source.addResults(results, revision, path, varargin{:});
             catch err
                 throw(gamut.internal.ours(err, 'gamut'));
             end

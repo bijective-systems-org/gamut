@@ -17,6 +17,7 @@
 #include "copy.hpp"
 #include "exchange_capi.hpp"
 #include "frames.hpp"
+#include "handles.hpp"
 #include "identify.hpp"
 #include "notice.hpp"
 #include "publish.hpp"
@@ -41,6 +42,27 @@ using gamut_core::internal::fail;
 using gamut_core::internal::hdf5_mutex;
 using gamut_core::internal::Lock;
 using namespace gamut_core::exchange::capi;
+
+// Prepare the entire list before publication. On success only the
+// ownership of the handle changes. No state belongs to the options.
+class JoinReport {
+ public:
+  explicit JoinReport(gamut_strings** out) : out_(out) {
+    if (out_) *out_ = nullptr;
+  }
+  std::vector<std::string>* prepare() {
+    if (!out_) return nullptr;
+    list_ = std::make_unique<gamut_strings>();
+    return &list_->items;
+  }
+  void deliver() noexcept {
+    if (out_) *out_ = list_.release();
+  }
+
+ private:
+  gamut_strings** out_;
+  std::unique_ptr<gamut_strings> list_;
+};
 
 void room(const ex::Study& study, std::size_t have, std::size_t most, const char* what) {
   if (study.version == ex::Version::V3_0 && have >= most) {
@@ -713,7 +735,9 @@ int gamut_exchange_options_new(gamut_exchange_options** out, gamut_error* err) {
 void gamut_exchange_options_release(gamut_exchange_options* o) { delete o; }
 
 int gamut_append_files_with(const char* dst_path, const char* const* src_paths, int64_t count,
-                            const gamut_exchange_options* options, int64_t* rows_added, gamut_error* err) {
+                            const gamut_exchange_options* options, int64_t* rows_added, gamut_strings** remarks,
+                            gamut_error* err) {
+  JoinReport report(remarks);
   const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
@@ -721,14 +745,16 @@ int gamut_append_files_with(const char* dst_path, const char* const* src_paths, 
     need(count >= 0 && (count == 0 || src_paths != nullptr), "src_paths holds count source paths");
     if (options) {
       need(!options->version && !options->level && !options->memory && !options->as_read &&
-               !options->strict && !options->use_model_constants && options->stated.texts.empty() &&
+               !options->use_model_constants && options->stated.texts.empty() &&
                options->stated.notes.empty(),
-           "append takes only marking, marking_from and fill_missing_results. To change notes or descriptive text, use create_revision");
+           "append takes only marking, marking_from, strict and fill_missing_results. To change notes or descriptive text, use create_revision");
     }
     std::vector<std::string> paths;
     for (int64_t k = 0; k < count; ++k) paths.push_back(text_in(src_paths[k], kMaxPathBytes, "the source path"));
     const auto n = gamut_core::internal::append_files_with(text_in(dst_path, kMaxPathBytes, "the destination path"),
-                                                           paths, options ? options->stated : ex::Stated{});
+                                                           paths, options ? options->stated : ex::Stated{},
+                                                           options && options->strict, report.prepare());
+    report.deliver();
     put(rows_added, n);
     return 0;
   } catch (...) {
@@ -2052,13 +2078,14 @@ int gamut_exchange_open_with(const char* path, const gamut_exchange_options* opt
 int gamut_exchange_create_revision(const gamut_exchange* base, const gamut_exchange* batch,
                                    int64_t revision, const char* path, int64_t* appended,
                                    gamut_error* err) {
-  return gamut_exchange_create_revision_with(base, batch, revision, path, nullptr, appended, err);
+  return gamut_exchange_create_revision_with(base, batch, revision, path, nullptr, appended, nullptr, err);
 }
 
 int gamut_exchange_create_revision_with(const gamut_exchange* base, const gamut_exchange* batch,
                                         int64_t revision, const char* path,
                                         const gamut_exchange_options* options, int64_t* appended,
-                                        gamut_error* err) {
+                                        gamut_strings** remarks, gamut_error* err) {
+  JoinReport report(remarks);
   const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
@@ -2067,16 +2094,18 @@ int gamut_exchange_create_revision_with(const gamut_exchange* base, const gamut_
     need(!target.empty(), "the path is empty");
     const ex::Study& rows = own_study(batch);
     const ex::WriteOptions how = write_options(options, true);
-    std::vector<std::string> told;
-    const ex::Study next = ex::compose_revision(own_study(base), rows, revision, how.version, &told,
+    ex::JoinRemarks findings;
+    const ex::Study next = ex::compose_revision(own_study(base), rows, revision, how.version, &findings,
                                                 options != nullptr ? options->stated : ex::Stated());
     std::string gone = ex::left_out(next, how.version);
-    if (!gone.empty()) told.push_back(std::move(gone));
+    if (!gone.empty()) findings.compare(std::move(gone));
+    auto told = std::move(findings).finish(options && options->strict);
     const auto n = count_of(rows.rows.size());
-    // Finish allocating the remarks before publication. Delivering
-    // them afterwards cannot turn success into a retry.
+    auto* list = report.prepare();
     ex::publish_study(next, target, message_of(err), message_size(err), how);
     tell_of(target, told);
+    if (list) list->swap(told);
+    report.deliver();
     put(appended, n);
     return 0;
   } catch (...) {
@@ -2089,7 +2118,8 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
                                int missing_reason, const int64_t* status_rows,
                                const char* const* status_categories, int64_t n_status,
                                const gamut_exchange_options* options, int64_t* added,
-                               int64_t* repeated, int64_t* compared, gamut_error* err) {
+                               int64_t* repeated, int64_t* compared, gamut_strings** remarks, gamut_error* err) {
+  JoinReport report(remarks);
   const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
@@ -2109,10 +2139,14 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
     if (options != nullptr) how.stated = options->stated;
     need(!how.stated.fill_missing_results, "fill_missing_results is for append and create_revision");
     const ex::WriteOptions how_written = write_options(options, true);
-    const ex::AddedResults out =
+    ex::AddedResults out =
         ex::add_results(own_study(base), own_study(results), revision, how);
+    auto told = std::move(out.told).finish(options && options->strict);
+    auto* list = report.prepare();
     ex::publish_study(out.next, target, message_of(err), message_size(err), how_written);
-    tell_of(target, out.told);
+    tell_of(target, told);
+    if (list) list->swap(told);
+    report.deliver();
     put(added, static_cast<int64_t>(out.added));
     put(repeated, static_cast<int64_t>(out.repeated));
     put(compared, static_cast<int64_t>(out.compared));

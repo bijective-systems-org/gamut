@@ -132,6 +132,12 @@ arrived later. A `gamut/2` study from `gamut.open` has both. The calls that writ
 file take `compression`. For a receiver with Gamut 3.0, `repack` the finished file with
 `for_reader="3.0"`.
 
+For a `gamut/2` join, `gamut.append`, `create_revision` and `add_results`
+accept `remarks=lines` with a list to receive the comparisons and choices.
+[`strict=True`](../guide/09-combining-files.md#check-the-join) stops a join
+that needs your judgment. The return values stay the same. The second
+value from `create_revision` concerns cleanup after publication.
+
 File, model and result IDs are text (`str`). Row, site, cell and instance
 IDs are signed 64-bit integers, passed as `int64` arrays. Except in
 `add_mesh` and `add_quantity` with the words of `gamut.create`, arrays must be

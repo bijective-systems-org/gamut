@@ -456,8 +456,10 @@ def test_append_fills_only_absent_result_columns_on_request(tmp_path, capsys):
             study.add_run({name: float(row)}, row_id=row)
     code, _, _ = run(capsys, "append", str(a), str(b))
     assert code == 2
-    code, report, _ = run(capsys, "append", str(a), str(b), "--fill-missing-results", "--json")
+    code, report, _ = run(capsys, "append", str(a), str(b), "--fill-missing-results", "--strict", "--json")
     assert code == 0 and json.loads(report)["rows"] == 1
+    lines = json.loads(report)["remarks"]
+    assert len(lines) == 2 and 'base lacks "drag"' in lines[0] and 'batch lacks "lift"' in lines[1]
     with gamut.open(a) as study:
         assert study.reasons("lift").tolist() == ["", "unspecified"]
         assert study.reasons("drag").tolist() == ["unspecified", ""]
@@ -470,9 +472,18 @@ def test_append_parallel_studies(tmp_path, capsys):
     second = _part(a, big, "tip", offset=4)
     third = _part(b, 7, "mid", offset=2)
     originals = a.read_bytes(), b.read_bytes()
+    before = dst.read_bytes()
+    code, out, err = run(capsys, "append", str(dst), str(a), str(b), "--strict")
+    assert code == 2 and 'neither file describes "p"' in out + err
+    assert dst.read_bytes() == before
     code, out, err = run(capsys, "append", str(dst), str(a), str(b), "--json")
     assert code == 0, (out, err)
-    assert json.loads(out) == {"appended": str(dst), "rows": 2}
+    report = json.loads(out)
+    lines = report.pop("remarks")
+    assert report == {"appended": str(dst), "rows": 2}
+    assert len(lines) == 2
+    for line, path in zip(lines, (a, b)):
+        assert str(path) in line and 'neither file describes "p"' in line
     assert (a.read_bytes(), b.read_bytes()) == originals
     assert gamut.validate(dst).ok
     with gamut.open(dst) as joined:

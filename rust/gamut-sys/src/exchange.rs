@@ -6,7 +6,7 @@
 
 use std::os::raw::{c_char, c_int, c_void};
 
-use crate::{gamut_error, gamut_tree};
+use crate::{gamut_error, gamut_strings, gamut_tree};
 
 pub const GAMUT_EXCHANGE_NAME_SIZE: c_int = 256;
 pub const GAMUT_EXCHANGE_LONG_NAME_SIZE: c_int = 1025;
@@ -170,7 +170,7 @@ extern "C" {
     pub fn gamut_exchange_options_new(out: *mut *mut gamut_exchange_options, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_options_set(o: *mut gamut_exchange_options, key: *const c_char, value: *const c_char, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_options_release(o: *mut gamut_exchange_options);
-    pub fn gamut_append_files_with(dst_path: *const c_char, src_paths: *const *const c_char, count: i64, options: *const gamut_exchange_options, rows_added: *mut i64, err: *mut gamut_error) -> c_int;
+    pub fn gamut_append_files_with(dst_path: *const c_char, src_paths: *const *const c_char, count: i64, options: *const gamut_exchange_options, rows_added: *mut i64, remarks: *mut *mut gamut_strings, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_identify(path: *const c_char, reader: *mut c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_new(out: *mut *mut gamut_exchange, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_release(s: *mut gamut_exchange);
@@ -242,8 +242,8 @@ extern "C" {
     pub fn gamut_exchange_validate(s: *mut gamut_exchange, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_checked(s: *const gamut_exchange, all: *mut c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_create_revision(base: *const gamut_exchange, batch: *const gamut_exchange, revision: i64, path: *const c_char, appended: *mut i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_create_revision_with(base: *const gamut_exchange, batch: *const gamut_exchange, revision: i64, path: *const c_char, options: *const gamut_exchange_options, appended: *mut i64, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_add_results(base: *const gamut_exchange, results: *const gamut_exchange, revision: i64, path: *const c_char, assume_same_study: c_int, missing_reason: c_int, status_rows: *const i64, status_categories: *const *const c_char, n_status: i64, options: *const gamut_exchange_options, added: *mut i64, repeated: *mut i64, compared: *mut i64, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_create_revision_with(base: *const gamut_exchange, batch: *const gamut_exchange, revision: i64, path: *const c_char, options: *const gamut_exchange_options, appended: *mut i64, remarks: *mut *mut gamut_strings, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_add_results(base: *const gamut_exchange, results: *const gamut_exchange, revision: i64, path: *const c_char, assume_same_study: c_int, missing_reason: c_int, status_rows: *const i64, status_categories: *const *const c_char, n_status: i64, options: *const gamut_exchange_options, added: *mut i64, repeated: *mut i64, compared: *mut i64, remarks: *mut *mut gamut_strings, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_repack(from: *const c_char, to: *const c_char, complete: *const *const c_char, n_complete: i64, options: *const gamut_exchange_options, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_count(s: *const gamut_exchange, what: c_int, n: *mut i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_find(s: *const gamut_exchange, what: c_int, name: *const c_char, index: *mut i64, err: *mut gamut_error) -> c_int;

@@ -35,7 +35,7 @@ struct AddedResults {
   // Inputs and row labels that both hold and that agree: with none, nothing
   // but the row IDs says that a result is in its row.
   std::uint64_t compared = 0;
-  std::vector<std::string> told;   // what a person should know
+  JoinRemarks told;
 };
 
 // The study that revision `revision` of `base` holds with the results of
@@ -49,11 +49,11 @@ AddedResults add_results(const Study& base, const Study& results, std::int64_t r
 // file_id, as 3.0 and other programs can write one, gets a new one here and
 // counts as revision 1. Refuses a revision that is not later (R1).
 Metadata continued(const Study& base, const Study& added, std::int64_t revision,
-                   const Stated& stated, std::vector<std::string>* told);
+                   const Stated& stated, JoinRemarks* told);
 
 // Text and origin of another contribution to the same unpublished revision.
 Metadata with_batch(Metadata next, const Study& added, const Stated& stated,
-                    std::vector<std::string>* told);
+                    JoinRemarks* told);
 
 }  // namespace exchange
 }  // namespace gamut_core

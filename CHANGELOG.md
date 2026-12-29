@@ -20,6 +20,9 @@ can hardly want, they now say so; the list is under "What changed for existing p
   `--fill-missing-results` to combine runs with different floating-point
   result columns. Their missing entries have reason `unspecified`.
   Without that choice all files must declare the same quantities.
+- Use `gamut append --strict` to stop a `gamut/2` join when a comparison
+  needs your judgment. The JSON report now lists the remarks. Programs
+  can collect the same remarks for append, revisions and late results.
 - When markings differ, give the output marking or select a marked
   input. This applies to append, revisions, late results and prediction
   requests in `gamut/2`. On the command line use `--marking` or

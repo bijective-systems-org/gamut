@@ -461,6 +461,79 @@ void same_placement(const Support& base, const Support& batch) {
   same_part(path, "the names of its coordinates", join_names(base.directions), join_names(batch.directions));
 }
 
+// A measurement can be present even when the reference needed to
+// interpret it is missing. Count the affected rows once per reference.
+void tell_missing_references(const Study& batch, JoinRemarks& told, const LateContributions* late) {
+  if (!uses_frames(batch)) return;
+  struct Users {
+    std::vector<const Quantity*> quantities;
+    std::vector<const Support*> shapes;
+  };
+  std::map<std::string, Users> users;
+  for (const Quantity& q : batch.quantities) {
+    if (q.association == Association::Constant) continue;
+    for (const auto& ref : references_of(batch, q)) {
+      auto& all = users[ref.first].quantities;
+      if (all.empty() || all.back() != &q) all.push_back(&q);
+    }
+  }
+  for (const Support& s : batch.supports) {
+    if (!s.selecting() || s.frame.empty() || (late && late->base.find_support(s.name))) continue;
+    for (const auto& ref : references_of(batch, s)) {
+      auto& all = users[ref.first].shapes;
+      if (all.empty() || all.back() != &s) all.push_back(&s);
+    }
+  }
+  for (const auto& [name, used] : users) {
+    std::vector<Window<std::uint8_t>> parts;
+    for (const Quantity* part : named_by(batch, name)) {
+      if (part->association == Association::Row && part->axes.empty() && !part->reasons.empty()) {
+        parts.emplace_back(part->reasons);
+      }
+    }
+    if (parts.empty()) continue;
+    std::size_t count = 0, first = batch.rows.size();
+    std::string example;
+    // Work in blocks so neither the missing rows nor all the fields'
+    // reason planes have to stay in memory.
+    constexpr std::size_t block = 16384;
+    std::vector<std::size_t> missing;
+    for (std::size_t start = 0; start < batch.rows.size(); start += block) {
+      missing.clear();
+      const auto end = std::min(start + block, batch.rows.size());
+      for (std::size_t r = start; r < end; ++r) {
+        if (std::any_of(parts.begin(), parts.end(), [r](auto& codes) { return codes.at(r) != kPresent; })) missing.push_back(r);
+      }
+      const auto count_rows = [&](const std::string& user, auto present) {
+        const auto found = [&](std::size_t r) {
+          if (!present(r)) return false;
+          ++count;
+          if (r < first) {
+            first = r;
+            example = user;
+          }
+          return true;
+        };
+        missing.erase(std::remove_if(missing.begin(), missing.end(), found), missing.end());
+      };
+      for (const Quantity* q : used.quantities) {
+        if (missing.empty()) break;
+        RowPresence values(batch, *q);
+        count_rows(q->name, [&](std::size_t r) { return late ? late->fills(*q, r) : values.present(r); });
+      }
+      for (const Support* s : used.shapes) {
+        if (missing.empty()) break;
+        count_rows(s->name, [&](std::size_t r) { return s->has_row_shape(r); });
+      }
+    }
+    if (!count) continue;
+    told.compare("\"" + name + "\" is incomplete in " + std::to_string(count) + (count == 1 ? " row" : " rows") +
+                   (late ? " of the results" : " of the batch") +
+                   " where a value or shape depends on it. In row ID " + format_i64(batch.rows[first]) +
+                   ", check \"" + example + "\" before using it");
+  }
+}
+
 RowPresence::RowPresence(const Study& study, const Quantity& q)
     : complete_(q.reasons.empty()), codes_(q.reasons) {
   if (q.association == Association::Constant) return;
@@ -651,7 +724,7 @@ RowLabel in_terms_of(const RowLabel& base, RowLabel other) {
   return other;
 }
 
-void reconcile(Study& base, Study& batch, std::vector<std::string>* told) {
+void reconcile(Study& base, Study& batch, JoinRemarks* told) {
   for (RowLabel& l : batch.labels) {
     const RowLabel* mine = named(base.labels, l.name);
     if (mine == nullptr) continue;
@@ -703,7 +776,7 @@ void reconcile(Study& base, Study& batch, std::vector<std::string>* told) {
     if (without_values(q)) retype(q, mine->values.dtype());
     else if (without_values(*mine)) {
       if (told != nullptr) {
-        told->push_back(quantity_path(q.name) + " has no value in the base, which stores it as " +
+        told->compare(quantity_path(q.name) + " has no value in the base, which stores it as " +
                         dtype_name(mine->values.dtype()) + "; the new file stores it as " + dtype_name(q.values.dtype()) +
                         ", like the values that are added");
       }
@@ -790,7 +863,7 @@ bool of_two_factors(const std::string& units) {
 
 // A result description cannot place the axes of its frame. Follow frames
 // from the incoming data, including new results, back to each shared parent.
-void tell_unplaced_frames(const Study& base, const Study& batch, std::vector<std::string>& told) {
+void tell_unplaced_frames(const Study& base, const Study& batch, JoinRemarks& told) {
   if (base.frames.empty() || batch.frames.empty()) return;
   std::vector<std::string> roots, children;
   for (const Frame* f : frames_in_use(batch)) {
@@ -803,10 +876,10 @@ void tell_unplaced_frames(const Study& base, const Study& batch, std::vector<std
     }
   }
   if (!roots.empty()) {
-    told.push_back("neither file says in words where the axes of " + listed(roots) + " point, so they are taken to be the same in both");
+    told.compare("neither file says in words where the axes of " + listed(roots) + " point, so they are taken to be the same in both");
   }
   if (!children.empty()) {
-    told.push_back("neither file describes the orientation of " + listed(children) +
+    told.compare("neither file describes the orientation of " + listed(children) +
                    " or gives any of its axes. Check that the frames agree");
   }
 }
@@ -817,7 +890,7 @@ bool lacks_reference_values(const Quantity& q) {
   return q.reference_values.empty() && (q.units == "1" || of_two_factors(q.units));   // a coefficient, or what can be a moment
 }
 
-void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told) {
+void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, JoinRemarks& told) {
   tell_unplaced_frames(base, batch, told);
   std::string silent, unmade;
   std::size_t n = 0, made = 0;
@@ -842,11 +915,11 @@ void tell_undescribed(const Study& base, const Study& batch, const std::set<std:
     if (++n <= 6) silent += (silent.empty() ? "" : ", ") + quoted(q.name);
   }
   if (made > 0) {
-    told.push_back("neither file gives reference values for " + unmade + (made > 6 ? " and " + std::to_string(made - 6) + " more" : "") +
+    told.compare("neither file gives reference values for " + unmade + (made > 6 ? " and " + std::to_string(made - 6) + " more" : "") +
                    ", such as an area or the point that a moment is about, so they are taken to be the same in both");
   }
   if (n == 0) return;
-  told.push_back("neither file describes " + silent + (n > 6 ? " and " + std::to_string(n - 6) + " more" : "") +
+  told.compare("neither file describes " + silent + (n > 6 ? " and " + std::to_string(n - 6) + " more" : "") +
                  ", so signs, axes and other unstated conventions are taken to be the same in both");
 }
 

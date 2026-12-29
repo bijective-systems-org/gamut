@@ -216,7 +216,10 @@ def test_added_file_is_not_evidence_of_row_membership(tmp_path):
         with pytest.raises(ExchangeError, match="which rows") as e:
             base.add_results(r, 3, out, missing="not observed")
         assert e.value.rule == "R5" and not out.exists()
-    base.add_results(r, 3, out, missing="not observed", assume_same_study=True)
+    lines = ["stale"]
+    added = base.add_results(r, 3, out, missing="not observed", assume_same_study=True, remarks=lines)
+    assert added.values == 1
+    assert any("which rows" in line for line in lines) and "stale" not in lines
     with gamut.open(out) as study:
         assert np.isnan(study.values("cd", row_ids=1)) and study.values("cd", row_ids=2) == 0.7
 

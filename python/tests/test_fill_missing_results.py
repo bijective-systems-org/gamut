@@ -90,6 +90,73 @@ def test_one_revision_for_all_sources_or_no_change(tmp_path):
         np.testing.assert_equal(s.values("drag"), [np.nan, 1., np.nan])
 
 
+def test_strict_checks_the_last_source_and_keeps_per_call_remarks(tmp_path):
+    a, b, c = [tmp_path / str(i) for i in range(3)]
+    for i, path in enumerate((a, b, c)):
+        desc = {"description": "Positive upwards"} if i < 2 else {}
+        with gamut.create(path, results={"lift": {"units": "N", **desc}}) as s:
+            s.add_run({"lift": float(i)}, row_id=i)
+    before = [p.read_bytes() for p in (a, b, c)]
+    lines = ["stale"]
+    sources = [b, c]
+    with pytest.raises(ValueError, match="separate lists"):
+        gamut.append(a, sources, remarks=sources)
+    assert sources == [b, c]
+    with pytest.raises(gamut.GamutError, match="source 2 of 2") as e:
+        gamut.append(a, [b, c], strict=True, remarks=lines)
+    assert e.value.rule == "R7" and lines == []
+    assert [p.read_bytes() for p in (a, b, c)] == before
+    assert gamut.append(a, b, strict=True, remarks=lines) == 1
+    assert not lines
+    assert gamut.append(a, c, remarks=lines) == 1
+    assert len(lines) == 1 and "lift" in lines[0] and str(c) in lines[0]
+    with pytest.raises(gamut.GamutError, match="row ID") as e:
+        gamut.append(a, c, strict=True, remarks=lines)
+    assert e.value.rule == "R4" and lines == []
+
+
+def test_legacy_append_refuses_join_options_and_preserves_files(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for i, path in enumerate((a, b)):
+        with gamut.create(path, format="gamut/1", results={"lift": "N"}) as s:
+            s.add_run({"lift": float(i)})
+    before = a.read_bytes(), b.read_bytes()
+    for choice in ({"remarks": []}, {"strict": True}):
+        with pytest.raises(gamut.GamutError, match="gamut/2"):
+            gamut.append(a, b, **choice)
+    for choice in ({"strict": "no"}, {"remarks": "yes"}):
+        with pytest.raises(TypeError):
+            gamut.append(a, b, **choice)
+    assert (a.read_bytes(), b.read_bytes()) == before
+
+
+def test_a_contradiction_in_a_later_source_precedes_an_assumption(tmp_path):
+    a, b, c = [tmp_path / str(i) for i in range(3)]
+    for path, row in ((a, 1), (b, 2), (c, 1)):
+        write(path, row, "lift", 20.)
+    before = a.read_bytes()
+    with pytest.raises(gamut.GamutError, match="source 2 of 2") as e:
+        gamut.append(a, [b, c], strict=True)
+    assert e.value.rule == "R4" and a.read_bytes() == before
+
+
+def test_failure_while_copying_remarks_does_not_invite_a_retry(tmp_path, monkeypatch, capsys):
+    a, b = tmp_path / "base", tmp_path / "batch"
+    write(a, 1, "lift", 1.)
+    write(b, 2, "lift", 2.)
+
+    def unavailable(*args):
+        raise MemoryError
+
+    lines = ["stale"]
+    with monkeypatch.context() as m:
+        m.setitem(exchange._library._fn, "gamut_strings_get", unavailable)
+        assert gamut.append(a, b, remarks=lines) == 1
+    assert not lines and "join succeeded" in capsys.readouterr().err
+    with gamut.open(a) as s:
+        assert s.row_ids.tolist() == [1, 2]
+
+
 @pytest.mark.parametrize("kind", ["input", "unassigned", "integer", "constant"])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_fill_is_for_explicit_floating_results_only(tmp_path, kind, reverse):

@@ -180,21 +180,28 @@ GAMUT_API const char* gamut_exchange_format(void);
  * use_model_constants "1": gamut_exchange_prepare_request_with takes the contract's
  *              constants, and the supports and axes of results, where the query
  *              states others; "0", the default, refuses such a query (P2)
- * strict       "1": it also refuses whatever else it would remark on, such as
- *              an input outside its bounds; "0", the default, tells it */
+ * strict       "1": refuse an unresolved comparison in a join (R7), or
+ *              a request such as one with an input outside its bounds (P2).
+ *              "0", the default, reports it. See SPEC 6 and 8. */
 typedef struct gamut_exchange_options gamut_exchange_options;
 GAMUT_API int gamut_exchange_options_new(gamut_exchange_options** out, gamut_error* err);
 GAMUT_API int gamut_exchange_options_set(gamut_exchange_options* o, const char* key,
                                          const char* value, gamut_error* err);
 GAMUT_API void gamut_exchange_options_release(gamut_exchange_options* o);
 
-/* Like gamut_append_files. With gamut/2, marking_from is "destination",
+/* Join remarks. On append, create_revision_with and add_results, pass
+ * NULL to omit the list, or a pointer to receive the comparisons and
+ * explicit choices of this call. On failure *remarks is NULL. On success
+ * release the list with gamut_strings_free, even if it is empty. Marking
+ * notices and a successful publication's cleanup notice are separate.
+ *
+ * Like gamut_append_files. With gamut/2, marking_from is "destination",
  * "source" for a single source, or "source:N" for the Nth source from 1.
  * The selected input must carry a marking. Do not also give marking.
- * fill_missing_results is available for gamut/2 only. */
+ * fill_missing_results, strict and remarks are for gamut/2 only. */
 GAMUT_API int gamut_append_files_with(const char* dst_path, const char* const* src_paths,
                                      int64_t count, const gamut_exchange_options* options,
-                                     int64_t* rows_added, gamut_error* err);
+                                     int64_t* rows_added, gamut_strings** remarks, gamut_error* err);
 
 /* The readers gamut_exchange_identify selects.  Both gamut/1 kinds use
  * gamut_open.  A gamut/2 prediction is a study: check
@@ -980,7 +987,7 @@ GAMUT_API int gamut_exchange_create_revision_with(const gamut_exchange* base,
                                                   const gamut_exchange* batch, int64_t revision,
                                                   const char* path,
                                                   const gamut_exchange_options* options,
-                                                  int64_t* appended, gamut_error* err);
+                                                  int64_t* appended, gamut_strings** remarks, gamut_error* err);
 
 /* --- Adding results (SPEC.md section 6.4) ---------------------------------
  * Results that arrive after their study: writes revision `revision` of base
@@ -1023,7 +1030,7 @@ GAMUT_API int gamut_exchange_add_results(const gamut_exchange* base,
                                          const char* const* status_categories, int64_t n_status,
                                          const gamut_exchange_options* options, int64_t* added,
                                          int64_t* repeated, int64_t* compared,
-                                         gamut_error* err);
+                                         gamut_strings** remarks, gamut_error* err);
 
 /* --- Repacking (SPEC.md section 3.3) -------------------------------------
  * Reads the study or model at from, checks every value and writes it again

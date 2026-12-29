@@ -1257,7 +1257,14 @@ void test_revision() {
       last(s);
     });
   };
-  CHECK(outcome([&] { old.create_revision(plain([](gx::Study&) {}), 2, file("old.gamut")); }) == "ok");
+  gx::Remarks remarks;
+  gx::Options options;
+  const auto further = plain([](gx::Study&) {});
+  CHECK(outcome([&] { old.create_revision(further, 2, file("old.gamut"), options, &remarks); }) == "ok");
+  CHECK(remarks.lines().size() == 1 && remarks.lines().front().find("neither file describes") != std::string::npos);
+  options.strict = true;
+  CHECK(outcome([&] { old.create_revision(further, 2, file("strict.gamut"), options, &remarks); }) == "R7");
+  CHECK(remarks.lines().empty());
   CHECK(outcome([&] { old.create_revision(plain([](gx::Study& s) { s.add_frame(frame("b")); }), 2, file("o1.gamut")); }) == "R3");
   // The frame of a mesh.
   const auto meshed = [](int64_t id, const std::string& in, const Names& c) {
@@ -1291,7 +1298,7 @@ void test_results() {
     const std::string got = outcome([&] {
       gamut_error e{};
       if (gamut_exchange_add_results(to.handle(), results.handle(), 2, path.c_str(), 1, missing, nullptr, nullptr, 0,
-                                     nullptr, nullptr, nullptr, nullptr, &e) != 0) {
+                                     nullptr, nullptr, nullptr, nullptr, nullptr, &e) != 0) {
         throw gamut::Error(e);
       }
     });

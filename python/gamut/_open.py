@@ -279,16 +279,25 @@ class OpenStudy:
             raise GamutError("", f"{self.path} is closed")
         return self._exchange
 
+    def _for_join(self, options: dict[str, Any]) -> Any:
+        # A closed or older study can fail before the exchange call.
+        lines = options.get("remarks")
+        if type(lines) is list:
+            lines.clear()
+        return self._coupled()
+
     @_alone
     def create_revision(self, batch: Any, revision: int, path: Any, **options: Any) -> tuple[int, str]:
         """Writes a new file with these rows and those of `batch`, another study of
         gamut/2, as revision `revision` of this study. Returns how many rows were
-        added, and what the call remarks on. Where `batch` has another title, license,
+        added and a cleanup notice (empty unless cleanup failed). To see the
+        comparisons pass a list as `remarks`. Use `strict=True` to refuse unresolved
+        comparisons before writing. Where `batch` has another title, license,
         references or source than this study, give the one that holds for the new file, such as
         source="solver A for runs 1 to 40, solver B for 41 to 60". `notes` adds notes to those
         of this study, or gives one of them another text. `compression` is the gzip level,
         0 to 9 and 4 unless given."""
-        return self._coupled().create_revision(batch, revision, path, **options)
+        return self._for_join(options).create_revision(batch, revision, path, **options)
 
     @_alone
     def add_results(self, results: Any, revision: int, path: Any, **options: Any) -> Any:
@@ -296,7 +305,7 @@ class OpenStudy:
         gamut/2 holds for some of its rows: quantities this one lacks, and values it is
         missing. `gamut.exchange.Study.add_results` lists the options and what is
         returned."""
-        return self._coupled().add_results(results, revision, path, **options)
+        return self._for_join(options).add_results(results, revision, path, **options)
 
     # --- values ------------------------------------------------------------------
 

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -137,6 +138,14 @@ class RowPresence {
   std::optional<Window<std::int64_t>> offsets_;
 };
 
+// New rows contribute every value. Late results contribute only new
+// shapes and the values that fill a gap, in the results file's row order.
+struct LateContributions {
+  const Study& base;
+  std::function<bool(const Quantity&, std::size_t)> fills;
+};
+void tell_missing_references(const Study& batch, JoinRemarks& told, const LateContributions* late = nullptr);
+
 // What gives numbers their meaning is the same in both files, and what one of them leaves out the
 // other leaves out too: nobody but its writer can say that the words of one hold for the numbers of the
 // other. Of a frame that is its description and all its parts, of a support the frame that it is in.
@@ -149,7 +158,7 @@ void same_frames(const std::vector<Frame>& base, const std::vector<Frame>& batch
 // categories mean the base's, by the names of the categories, with those that only the batch
 // has after them; codes are stored as the base stores them; and floating-point values of
 // which one side has none are of the type of the other's.  Nothing that either says is changed.
-void reconcile(Study& base, Study& batch, std::vector<std::string>* told);
+void reconcile(Study& base, Study& batch, JoinRemarks* told);
 // What two studies say in words, the long names and descriptions, of the objects that both have.  Every
 // join and every question to a model compares them here, so that nothing passes that one alone says.
 struct Words {
@@ -179,7 +188,7 @@ std::string shown_text(const std::string& text);
 bool lacks_reference_values(const Quantity& q);
 // Says which quantities that both hold, or those of `only`, neither describes: what their sign, axes
 // and reference values are is taken to be the same.
-void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told);
+void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, JoinRemarks& told);
 // The same for one label, `other`, in the terms of `base`.
 RowLabel in_terms_of(const RowLabel& base, RowLabel other);
 

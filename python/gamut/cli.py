@@ -1196,7 +1196,7 @@ def _is_study(path: str) -> bool:
 
 
 def cmd_append(args: argparse.Namespace) -> int:
-    """--json: {"appended": FILE, "rows": n}"""
+    """--json: {"appended": FILE, "rows": n}, with "remarks" for gamut/2"""
     sources = args.document
     if os.name == "nt":                           # whose shells leave wildcards to the program
         sources = [f for given in sources
@@ -1233,23 +1233,29 @@ def cmd_append(args: argparse.Namespace) -> int:
         try:
             # Every row of the other files, in one session: all of them or none.
             with _interruptible(args):
+                remarks = [] if args.json and exchange_file else None
                 n = gamut_append(args.file, sources if len(sources) > 1 else args.document,
                                  marking=args.marking, marking_from=args.marking_from,
-                                 fill_missing_results=args.fill_missing_results)
+                                 fill_missing_results=args.fill_missing_results, strict=args.strict, remarks=remarks)
         except GamutError as e:
             # A refusal to combine valid studies is a usage error.
-            if e.rule and e.rule not in ("R1", "R2", "R3", "R4", "P7"):
+            if e.rule and e.rule not in ("R1", "R2", "R3", "R4", "R7", "P7"):
                 raise
             raise _Usage(e.rule, e.message, e.path) from None
         origin = args.document if len(sources) == 1 else _counted(len(sources), "file") + (
             f" ({empty} without runs)" if empty else "")      # a job that stopped early leaves such a file
-        _emit(args, {"appended": args.file, "rows": n},
+        result = {"appended": args.file, "rows": n}
+        if remarks is not None:
+            result["remarks"] = remarks
+        _emit(args, result,
               f"appended {_counted(n, 'run')} from {origin} to {args.file}")
         return 0
     if exchange_file:
         raise _Usage("", "gamut/2 append takes study files. A JSON document is for gamut/1 only")
     if args.fill_missing_results:
         raise _Usage("", "--fill-missing-results takes gamut/2 studies")
+    if args.strict:
+        raise _Usage("", "--strict takes gamut/2 studies")
     if args.marking_from is not None:
         raise _Usage("", "--marking-from takes gamut/2 studies. For a JSON document use --marking")
     doc = _document(args.document)
@@ -1837,6 +1843,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="one or more studies of the same format, or a JSON document for gamut/1")
     p.add_argument("--fill-missing-results", action="store_true",
                    help="fill absent gamut/2 floating-point result columns with NaN (unspecified)")
+    p.add_argument("--strict", action="store_true",
+                   help="stop before replacing a gamut/2 study if a comparison needs your attention")
     p.add_argument("--marking", help="the portion marking for the combined study")
     p.add_argument("--marking-from", help="take the gamut/2 marking from destination, source for "
                                           "one source, or source:N counting sources from 1")

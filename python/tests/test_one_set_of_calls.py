@@ -1557,7 +1557,10 @@ def test_a_gamut_1_study_says_that_it_has_no_revisions(tmp_path, capfd):
         return gamut.open(tmp_path / name)
 
     a, b = study("a.gamut", "solver A"), study("b.gamut", "solver B")
-    refused("is a gamut/1 study, which has no revisions", a.create_revision, b, 2, tmp_path / "c.gamut")
+    for method in (a.create_revision, a.add_results):
+        lines = ["stale"]
+        refused("is a gamut/1 study, which has no revisions", method, b, 2, tmp_path / "c.gamut", remarks=lines)
+        assert not lines
     with exchange.new_study() as s:
         refused("(a gamut/1 study)", s.create_revision, b, 2, tmp_path / "c.gamut")
     assert a.names(kind="results") == a.names("results") == ["cl"]
