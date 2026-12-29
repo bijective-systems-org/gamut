@@ -135,6 +135,9 @@ It cannot establish that a file is valid or that a model can run.
 
 ### 1.2 Versions
 
+Later releases may tighten the R and P checks on revision and prediction
+operations without changing the meaning or validity of an existing file.
+
 `gamut/2` grows by numbered versions. A version has the number of the Gamut
 release that introduced it. `format` stays `"gamut/2"` in all of them.
 
@@ -2552,7 +2555,22 @@ names another rule.
   the other is a difference, as are two descriptions of one frame. No option of the request excuses one.
   What only one of the two states is reported, as is a frame that only one of them describes, or neither. What the model computes and an input or a frame depends on (section 6.4), such as an axis, an origin or a reference
   value that varies by row, is compared with what the query states for it when the prediction is made. A difference
-  in a row of more than 1e-6 of the number, or of the length of the vector, is reported. So is what the two declare otherwise of it.
+  in a row is reported when the length of the difference exceeds 1e-6 times
+  the larger length. For scalars use absolute values. Zero agrees only with
+  zero. The comparison uses the components present in that row. A row
+  missing any component is reported separately, even when the available
+  components agree. The library reports the counts and a row of largest
+  relative difference. A reference that names a single component uses
+  that scalar alone, even if a measurement refers to its whole vector.
+  Strict mode refuses either a missing value or a
+  difference outside this tolerance. The absence of the whole column
+  makes no numerical claim.
+  Inputs still bind by column name. For a vector used to define a frame
+  or reference, match its components by vector name and unsigned direction
+  and compare their signs. A conflict between the column name and this
+  pairing, or a different set of directions for the same named vector,
+  is a disagreement. So is using the same vector for different axes
+  of the same frame.
 - **Components without a frame.** **3.1** A component that names no frame is compared
   as one along the frame of its support. Where only one of the two files says which
   frame a support is in, that holds in both, since the points are equal, if its
@@ -2586,6 +2604,11 @@ was made with, and what the caller asked to pass over. It also reports, and neve
 that are results in the query, since what one model computes another can take, long names and descriptions that only
 the contract gives, its note, and results that the query holds under the
 names of the contract's with other units, another place or other words.
+It reports unused categorical row labels and compares independent results
+by vector and direction even when the columns have other names. A
+difference in the reference values of a measurement is reported when
+the answers are supplied. Where only the measurement depends on them,
+that difference does not prevent publication, even in strict mode.
 
 Each selected input has the contract's declaration, including a row input's
 role and bounds, and the query's values for the requested rows, with

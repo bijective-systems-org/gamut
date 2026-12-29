@@ -629,15 +629,20 @@ def test_a_model_and_its_prediction(tmp_path):
 
 def test_a_model_and_a_query_with_other_axes(tmp_path, capfd):
     """What the query says of its axes is refused, or told and refused with strict, never passed over."""
-    def declared(study, words="x aft, z up", point=("x", "body"), lift=None, rows=0):
+    def declared(study, words="x aft, z up", point=("x", "body"), lift=None, rows=0,
+                 columns=None, along="z"):
         study.add_frame("body", words)
         study.add_frame("wing", parent="body", origin=([1.0, 0, 0], "m"))
-        study.add_frame("wind", parent="body", axes={"z": "lift"})
+        study.add_frame("wind", parent="body", axes={along: "lift"})
         if point:
             study.add_constant("point", "m", np.array(2.05))
             study.set_frame_component("point", None, point[1], point[0])
         study.add_quantity("alpha", "degree", np.arange(1.0, rows + 1), role="design", lower=0.0, upper=8.0)
-        if lift is not None:
+        if columns:
+            for k, name in enumerate(columns):
+                study.add_quantity(name, "1", lift[:, k].copy())
+                study.set_frame_component(name, "lift", "body", XYZ[k])
+        elif lift is not None:
             study.add_quantity("lift", "1", lift, frame="body", vector=XYZ)
 
     with exchange.new_study() as layout:
@@ -684,6 +689,207 @@ def test_a_model_and_a_query_with_other_axes(tmp_path, capfd):
     with pytest.raises(gamut.GamutError, match='the query states other values than .*"lift_x" 0.1 and -0.1 in row ID 0') as e:
         turned(strict=True)
     assert e.value.rule == "P2" and not (tmp_path / "turned-1").exists()
+    columns = ["north", "east", "up"]
+    assert ask("renamed", lift=axes, columns=columns)(strict=True) == ("", "")
+    with pytest.raises(gamut.GamutError, match="lift_x.*row ID 0"):
+        ask("renamed-turned", lift=axes * [-1, 1, 1], columns=columns)(strict=True)
+    assert not (tmp_path / "renamed-turned-1").exists()
+    with pytest.raises(gamut.GamutError, match="lift"):
+        ask("swapped", lift=axes, columns=["lift_y", "lift_x", "lift_z"])()
+    with pytest.raises(gamut.GamutError, match="lift"):
+        ask("other-axis", lift=axes, along="y")()
+
+
+def test_the_basis_of_an_independent_measurement_is_compared(tmp_path, capfd):
+    def declare(s, n, direction):
+        s.set_rows(np.arange(n))
+        s.add_frame("body", "x aft, z up")
+        s.add_quantity("fuel", "kg", np.ones(n), role="condition", lower=0., upper=20.)
+        s.add_quantity("cg", "m", np.array([[3., 0., 0.]] * n).reshape(n, 3), role="result", vector=XYZ, frame="body")
+        s.add_quantity("moment", "N m", np.ones((n, 3)), role="result", vector=XYZ, frame="body",
+                       reference_values={"moment_center": "cg"})
+        s.add_quantity("force", "N", np.ones((n, 3)), role="result", vector=["x", "y", direction], frame="body")
+
+    with exchange.new_study() as layout:
+        declare(layout, 0, "z")
+        outputs = {f"{v}_{a}": f"{v}_{a}" for v in ("cg", "moment", "force") for a in XYZ}
+        layout.create_contract("m", 1, [exchange.Operation("o", "t", ["fuel"], outputs)], tmp_path / "model")
+    with exchange.new_study() as query:
+        declare(query, 2, "-z")
+        query.set_text("file_id", "q")
+        query.set_revision(1)
+        query.add_label("flaps", ["up", "down"])
+        query.create(tmp_path / "query")
+    with exchange.open_contract(tmp_path / "model") as model, exchange.open_study(tmp_path / "query") as query:
+        request = model.prepare_request(query, np.array([1, 0]), "p", 1, strict=True)
+    with request:
+        remarks = " ".join(request.remarks())
+        assert "force" in remarks and "-z" in remarks and "flaps" in remarks
+        capfd.readouterr()
+        values = {"cg_x": [1., 3.], "cg_y": [0., 0.], "cg_z": [0., 0.]}
+        request.publish(request.rows(), [exchange.Answer(e.result, e.units, e.dimensions, None,
+                                                        np.array(values.get(e.result, [9., 9.]))) for e in request.expected()],
+                        tmp_path / "prediction")
+        notice = capfd.readouterr().err
+        assert "cg_x" in notice and "row ID 1" in notice and "row ID 0" not in notice
+    with gamut.open(tmp_path / "prediction") as saved:
+        np.testing.assert_array_equal(saved.values("cg_x"), [1., 3.])
+
+
+def test_a_measurement_cannot_change_the_strict_input_check(tmp_path, capfd):
+    def declare(s, n):
+        s.set_rows(np.arange(n))
+        s.add_frame("body", "x aft, z up")
+        s.add_quantity("cg", "m", np.array([[1., 2., 0.]] * n).reshape(n, 3), vector=XYZ, frame="body")
+        s.add_quantity("a", "1", np.ones(n), role="condition", lower=0., upper=2., reference_values={"length": "cg_x"})
+        s.add_quantity("m", "N m", np.ones(n), role="result", reference_values={"moment_center": "cg"})
+
+    with exchange.new_study() as layout:
+        declare(layout, 0)
+        outputs = {name: name for name in ("cg_x", "cg_y", "cg_z", "m")}
+        layout.create_contract("m", 1, [exchange.Operation("o", "t", ["a"], outputs)], tmp_path / "model")
+    with exchange.new_study() as query:
+        declare(query, 1)
+        query.set_text("file_id", "q")
+        query.set_revision(1)
+        query.create(tmp_path / "query")
+    with exchange.open_contract(tmp_path / "model") as model, exchange.open_study(tmp_path / "query") as query:
+        request = model.prepare_request(query, np.array([0]), "p", 1, strict=True)
+
+    def give(x, name):
+        values = {"cg_x": x, "cg_y": 3., "cg_z": 0., "m": 5.}
+        request.publish(request.rows(), [exchange.Answer(e.result, e.units, e.dimensions, None,
+                                                        np.array([values[e.result]])) for e in request.expected()],
+                        tmp_path / name)
+
+    with request:
+        with pytest.raises(gamut.GamutError, match="cg_x"):
+            give(2., "wrong")
+        capfd.readouterr()
+        give(1., "right")
+        assert "cg_y" in capfd.readouterr().err
+        assert (tmp_path / "right").exists() and not (tmp_path / "wrong").exists()
+
+
+def test_a_query_only_frame_does_not_make_its_origin_an_input(tmp_path, capfd):
+    def declare(s, n):
+        s.set_rows(np.arange(n))
+        s.add_frame("body", "x aft, z up")
+        s.add_quantity("d", "1", np.array([[1., 0., 0.]] * n).reshape(n, 3), vector=XYZ, frame="body",
+                       role="condition", lower=-1., upper=1.)
+        s.add_quantity("cg", "m", np.ones((n, 3)), role="result", vector=XYZ, frame="body")
+
+    with exchange.new_study() as layout:
+        declare(layout, 0)
+        outputs = {f"cg_{a}": f"cg_{a}" for a in XYZ}
+        layout.create_contract("m", 1, [exchange.Operation("o", "t", ["d_x", "d_y", "d_z"], outputs)], tmp_path / "model")
+    with exchange.new_study() as query:
+        declare(query, 1)
+        query.add_frame("display", parent="body", origin="cg", axes={"x": "d"})
+        query.set_text("file_id", "q")
+        query.set_revision(1)
+        query.create(tmp_path / "query")
+    with exchange.open_contract(tmp_path / "model") as model, exchange.open_study(tmp_path / "query") as query:
+        request = model.prepare_request(query, np.array([0]), "p", 1, strict=True)
+    with request:
+        capfd.readouterr()
+        request.publish(request.rows(), [exchange.Answer(e.result, e.units, e.dimensions, None, np.zeros(1))
+                                        for e in request.expected()], tmp_path / "ok")
+        assert "cg_x" not in capfd.readouterr().err
+
+
+def test_a_constant_axis_can_have_different_column_names(tmp_path):
+    def declare(s, n, columns, sign):
+        s.set_rows(np.arange(n))
+        s.add_frame("body", "x aft, z up")
+        s.add_frame("wind", parent="body", axes={"z": "lift"})
+        for name, axis, value in zip(columns, XYZ, [0., 0., sign]):
+            s.add_constant(name, "1", np.array(value))
+            s.set_frame_component(name, "lift", "body", axis)
+        s.add_quantity("a", "1", np.ones(n), role="condition", lower=0., upper=2.)
+
+    with exchange.new_study() as layout:
+        declare(layout, 0, ["lift_x", "lift_y", "lift_z"], 1.)
+        layout.add_quantity("cl", "1", np.empty(0), frame="wind", component="z")
+        layout.create_contract("m", 1, [exchange.Operation("o", "t", ["a"], {"cl": "cl"})], tmp_path / "model")
+    for name, sign in (("up", 1.), ("down", -1.), ("described", 1.)):
+        with exchange.new_study() as query:
+            declare(query, 1, ["north", "east", "up"], sign)
+            if name == "described":
+                query.set_description("up", "measured direction")
+            query.set_text("file_id", "q")
+            query.set_revision(1)
+            query.create(tmp_path / name)
+        with exchange.open_contract(tmp_path / "model") as model, exchange.open_study(tmp_path / name) as query:
+            if name == "described":
+                with pytest.raises(gamut.GamutError, match="lift_z"):
+                    model.prepare_request(query, np.array([0]), "p", 1, strict=True)
+            elif sign == 1.:
+                with model.prepare_request(query, np.array([0]), "p", 1, strict=True) as request:
+                    assert request.remarks() == []
+            else:
+                with pytest.raises(gamut.GamutError, match="lift"):
+                    model.prepare_request(query, np.array([0]), "p", 1, use_model_constants=True)
+
+
+def test_an_axis_with_an_input_component_uses_its_whole_length(tmp_path):
+    def declare(s, n):
+        s.set_rows(np.arange(n))
+        s.add_frame("body", "x aft, z up")
+        s.add_frame("wind", parent="body", axes={"x": "d"})
+        for axis, v in zip(XYZ, [1., 0., 0.]):
+            s.add_quantity("d_" + axis, "1", np.full(n, v))
+            s.set_frame_component("d_" + axis, "d", "body", axis)
+        s.declare_input("d_x", "condition", (-1., 1.))
+
+    with exchange.new_study() as layout:
+        declare(layout, 0)
+        layout.create_contract("m", 1, [exchange.Operation("o", "t", ["d_x"], {"d_y": "y", "d_z": "z"})], tmp_path / "model")
+    with exchange.new_study() as query:
+        declare(query, 1)
+        query.set_text("file_id", "q")
+        query.set_revision(1)
+        query.create(tmp_path / "query")
+    with exchange.open_contract(tmp_path / "model") as model, exchange.open_study(tmp_path / "query") as query:
+        request = model.prepare_request(query, np.array([0]), "p", 1, strict=True)
+    with request:
+        def give(y):
+            request.publish(request.rows(), [exchange.Answer(e.result, e.units, e.dimensions, None,
+                                            np.array([y if e.result == "d_y" else 0.])) for e in request.expected()], tmp_path / "p")
+
+        with pytest.raises(gamut.GamutError, match="d_y"):
+            give(2e-6)
+        give(5e-7)
+    assert (tmp_path / "p").exists()
+
+
+def test_missing_and_different_computed_references_on_selected_rows(tmp_path, capfd):
+    with exchange.new_study() as layout:
+        layout.add_quantity("cp", "1", np.empty(0), role="condition", lower=-1., upper=1.)
+        layout.add_quantity("q", "Pa", np.empty(0))
+        layout.set_reference_values("cp", {"dynamic_pressure": "q"})
+        layout.create_contract("m", 1, [exchange.Operation("o", "t", ["cp"], {"q": "q"})], tmp_path / "model")
+    with gamut.create(tmp_path / "query", format="gamut/2", file_id="q", revision=1,
+                      inputs={"cp": {**ONE, "role": "condition", "reference_values": {"dynamic_pressure": "q"}}},
+                      results={"q": "Pa"}) as s:
+        for row, value in enumerate([500., "withheld", 500., 500.]):
+            s.add_run({"cp": .5, "q": value}, row_id=row)
+
+    def publish(name, rows, values, strict=True):
+        with exchange.open_contract(tmp_path / "model") as model, exchange.open_study(tmp_path / "query") as query:
+            request = model.prepare_request(query, np.array(rows), "p", 1, strict=strict)
+        with request:
+            e, = request.expected()
+            capfd.readouterr()
+            request.publish(request.rows(), [exchange.Answer("q", e.units, e.dimensions, None, np.array(values))], tmp_path / name)
+            return capfd.readouterr().err
+
+    assert publish("subset", [3, 0], [500., 500.]) == ""
+    with pytest.raises(gamut.GamutError, match="withheld.*row ID 1") as e:
+        publish("strict", [0, 1], [500., 900.])
+    assert e.value.rule == "P2" and not (tmp_path / "strict").exists()
+    notice = publish("prediction", [0, 1, 3, 2], [501., 900., 9000., 502.], False)
+    assert "withheld" in notice and "row ID 1" in notice and "3 rows" in notice and "9000" in notice and "row ID 3" in notice
 
 
 def test_a_frame_that_neither_the_model_nor_the_query_describes(tmp_path):
@@ -1159,7 +1365,10 @@ def test_a_model_computes_what_the_input_was_made_with(tmp_path, capfd):
         return capfd.readouterr().err
 
     assert "states" not in asked("same", strict=True) and "states" not in asked("close", q=1.0 + 1e-9, strict=True)
-    assert '"pos_x" 0.5 and 0, "pos_y" 0.5 and 0, "pos_z" 0.5 and 0 in row ID 0 and "q" 2 and 1 in row ID 0' in asked("both", q=2.0, at=0.5)
+    notice = asked("both", q=2.0, at=0.5)
+    assert notice.count("2 rows differ") == 2
+    assert '"pos_x" 0.5 and 0, "pos_y" 0.5 and 0, "pos_z" 0.5 and 0 in row ID 0' in notice
+    assert '"q" 2 and 1 in row ID 0' in notice
     for name, values in (("q", {"q": 1.001}), ("pos", {"at": 1e-3})):
         with pytest.raises(gamut.GamutError, match=f'"{name}') as e:
             asked(name, strict=True, **values)

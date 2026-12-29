@@ -85,6 +85,16 @@ Vectors vectors_of(const Study& study);
 // What `name` stands for as an origin, an axis or a reference value: the
 // quantity of that name, or the components of the vector; empty for neither.
 std::vector<const Quantity*> named_by(const Study& study, const std::string& name);
+
+// A column consumed by name must keep that binding. For comparison alone,
+// components can also correspond through the vector and unsigned direction.
+// A collision on either side is a disagreement, never a choice of binding.
+struct Partner {
+  const Quantity* column;
+  bool conflict;
+};
+Partner partner(const Quantity& column, const Study& first, const Study& second);
+std::set<std::string> directions_of(const Study& study, const std::string& name);
 // The frame that a quantity is along a direction of: its own, or for a component that names none
 // that of its support; or "".
 std::string effective_frame(const Study& study, const Quantity& q);
@@ -98,9 +108,15 @@ std::set<std::string> depends_on(const Study& study, const Quantity& q);
 // The same of a mesh: what places it.
 std::set<std::string> depends_on(const Study& study, const Support& s);
 
+// The declarations used to interpret a quantity. Keep a reference to one
+// component distinct from a reference to its vector. A frame that merely
+// uses the quantity need not participate in a model request.
+std::set<std::string> references_of(const Study& study, const Quantity& q);
+
 // How far two numbers for one thing may be apart, of the length of the vector in one row: what rounding to
 // six decimals and another order of the same operations make.
 const double kRounding = 1e-6;
+double relative_difference(const std::vector<double>& a, const std::vector<double>& b);
 // Whether the numbers of one vector, or one number, are the same in one row but for that.
 bool same_but_rounded(const std::vector<double>& a, const std::vector<double>& b);
 // Its reference values for a message: each word and name, or "none".

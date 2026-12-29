@@ -551,6 +551,24 @@ std::vector<const Quantity*> named_by(const Study& study, const std::string& nam
   return out;
 }
 
+Partner partner(const Quantity& column, const Study& first, const Study& second) {
+  const Quantity* named = second.find_quantity(column.name);
+  const Component& c = column.component;
+  if (c.vector.empty()) return {named, false};
+  for (const Quantity* q : named_by(second, c.vector)) {
+    if (q->component.vector != c.vector || unsigned_direction(q->component.axis) != unsigned_direction(c.axis)) continue;
+    if (named != nullptr) return {named, named != q};
+    return {q, first.find_quantity(q->name) != nullptr};
+  }
+  return {named, false};
+}
+
+std::set<std::string> directions_of(const Study& study, const std::string& name) {
+  std::set<std::string> directions;
+  for (const Quantity* q : named_by(study, name)) directions.insert(q->component.axis);
+  return directions;
+}
+
 std::string effective_frame(const Study& study, const Quantity& q) {
   if (q.component.empty() || !q.component.frame.empty()) return q.component.frame;
   const Support* s = study.find_support(q.support);
@@ -568,7 +586,8 @@ namespace {
 // Follows what one thing says to all that it depends on.
 class Reach {
  public:
-  explicit Reach(const Study& study, const Quantity* from = nullptr) : study_(study), from_(from) {}
+  explicit Reach(const Study& study, const Quantity* from = nullptr, std::set<std::string>* names = nullptr)
+      : study_(study), from_(from), names_(names) {}
 
   void place(const std::string& name) {
     for (const Frame* f = study_.find_frame(name); f != nullptr && frames_.insert(f->name).second; f = study_.find_frame(f->parent)) {
@@ -596,6 +615,7 @@ class Reach {
  private:
   void take(const std::string& name) {
     if (name.empty() || name == kSameAsParent) return;
+    if (names_) names_->insert(name);
     for (const Quantity* part : named_by(study_, name)) {
       if (part != from_ && out_.insert(part->name).second) follow(*part);
     }
@@ -603,12 +623,21 @@ class Reach {
 
   const Study& study_;
   const Quantity* from_;
+  std::set<std::string>* names_;
   std::set<std::string> out_, frames_;
   std::set<const Quantity*> followed_;
   std::vector<const Quantity*> open_;   // whose own words are still to be followed
 };
 
 }  // namespace
+
+std::set<std::string> references_of(const Study& study, const Quantity& q) {
+  std::set<std::string> names;
+  Reach reach(study, &q, &names);
+  reach.follow(q);
+  reach.all();
+  return names;
+}
 
 std::set<std::string> depends_on(const Study& study, const Quantity& q) {
   Reach reach(study, &q);
@@ -626,14 +655,26 @@ std::set<std::string> depends_on(const Study& study, const Support& s) {
   return reach.all();
 }
 
-bool same_but_rounded(const std::vector<double>& a, const std::vector<double>& b) {
+double relative_difference(const std::vector<double>& a, const std::vector<double>& b) {
+  // Scale both vectors together before subtraction. Either norm, or the
+  // difference itself, can overflow even when every component is finite.
+  double scale = 0;
+  for (std::size_t k = 0; k < a.size(); ++k) {
+    scale = std::max(scale, std::max(std::fabs(a[k]), std::fabs(b[k])));
+  }
+  if (scale == 0) return 0;
   double apart = 0, first = 0, second = 0;
   for (std::size_t k = 0; k < a.size(); ++k) {
-    apart = std::hypot(apart, a[k] - b[k]);
-    first = std::hypot(first, a[k]);
-    second = std::hypot(second, b[k]);
+    const double x = a[k] / scale, y = b[k] / scale;
+    apart = std::hypot(apart, x - y);
+    first = std::hypot(first, x);
+    second = std::hypot(second, y);
   }
-  return apart <= kRounding * std::max(first, second);
+  return apart / std::max(first, second);
+}
+
+bool same_but_rounded(const std::vector<double>& a, const std::vector<double>& b) {
+  return relative_difference(a, b) <= kRounding;
 }
 
 bool one_per_row(const Quantity& q) {

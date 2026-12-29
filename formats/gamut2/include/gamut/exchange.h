@@ -1508,9 +1508,11 @@ GAMUT_API int gamut_exchange_prepare_request_with(const gamut_exchange_contract*
  * that only results use, that is another in the query.  Then what the option
  * strict refuses (P2): an input outside its bounds, a reference shape, a long
  * name or a description that is another in the query or that only the query
- * gives.  Then what is never refused: what only the contract describes, results of the
- * query that have the name of one of the contract's and are something else, and
- * the contract's note.  Last how many of the requested
+ * gives. The request also reports what only the contract describes,
+ * independent results with different declarations, unused categorical
+ * labels and the contract's note. These do not prevent a prediction.
+ * Comparisons with computed values are reported at publication.
+ * Last how many of the requested
  * rows have each category of the query's status label, if it has one.
  * All but the last are also given to the function of
  * gamut_set_marking_notice, by default on standard error, when the request is

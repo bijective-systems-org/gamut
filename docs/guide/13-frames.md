@@ -953,6 +953,12 @@ a frame in other words, is refused. What only one of the two says is told, or re
 frame that neither describes. Where axes follow from the inputs, as
 wind axes do from the angle of attack, let the model compute them.
 
+If the query also supplies the wind axes, Gamut compares them with the
+computed axes when you publish the prediction. It checks the requested
+rows, even if the axis components have different column names. With
+`strict=True`, a missing direction in a supplied column or a difference
+beyond rounding stops publication. Check the row ID in the message.
+
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/13_frames.py),
 [MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/frames.m),
 [Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/frames.jl),

@@ -245,8 +245,14 @@ Gamut compares what the query says with what the model says, and tells you what 
   Words that belong to a value go in its description, because that travels into the prediction. A note does not.
 - If the query gives as an input what the model computes itself, such as another dynamic pressure, that is told, and
   `strict=True` refuses it.
-- If the query holds a result under the name of one of the model's, in other units or described
-  otherwise, that is told too. `strict=True` does not refuse it, since the answers do not depend on it.
+- Check `request.remarks()` for unused categorical labels. For example, a
+  model may ignore the flap setting recorded with each run.
+- Before comparing a measurement with a prediction, check their directions
+  and reference values. Gamut reports a force along negative z beside one
+  along positive z, even if the column names differ. If the model computes
+  a different moment center from the one used for a measured moment, the
+  message comes at publication. A difference that affects only the
+  measurement leaves the prediction usable even with `strict=True`.
 - If the study calls an input of the model a result, as when one model takes what another
   gives, `request.remarks()` says so. `strict=True` does not refuse that.
 

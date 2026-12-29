@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <variant>
 #include <vector>
@@ -183,7 +184,9 @@ class Request {
   // the values or that they belong to the rows and entities beside them.
   Study answered(Borrowed<std::int64_t> rows, const std::vector<Answer>& answers) const;
   // Where the model computed something else in `answered` than the query states for its rows, of the axes and
-  // origins of their frames and of what its inputs depend on: a sentence, or "".  Strict refuses it (P2).
+  // origins of their frames and what inputs or measurements depend on.
+  // Strict refuses a difference affecting inputs or frames (P2). A
+  // measurement's own basis is reported even when strict.
   // The model's are known only now.
   std::string other_meaning(const Study& answered) const;
 
@@ -192,7 +195,17 @@ class Request {
   void take_meaning(const Study& layout, const Study& query, const std::vector<std::int64_t>& rows, std::vector<std::string>& told,
                     std::vector<std::string>& beside);
 
-  std::map<std::string, std::map<std::string, std::vector<double>>> meaning_;   // by vector, or quantity, and component
+  struct Stated {
+    std::string name;
+    std::vector<double> values;
+    std::vector<std::uint8_t> reasons;
+  };
+  struct Basis {
+    bool required = false;
+    std::set<std::string> inputs, parts;
+  };
+  std::map<std::string, Basis> meaning_;   // each named reference has its own comparison
+  std::map<std::string, Stated> stated_;  // selected values once per model column
   bool strict_ = false;
   Identity identity_;
   Bindings operations_;

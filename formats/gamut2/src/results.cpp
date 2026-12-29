@@ -682,9 +682,7 @@ void Adding::find_new_constants() {
 // Something of the results names the vector or quantity `name`: in the base that is all that it is in the results.
 void Adding::check_named(const std::string& path, const std::string& name) const {
   if (name.empty() || name == kSameAsParent) return;
-  std::set<std::string> here, there;
-  for (const Quantity* q : named_by(base_, name)) here.insert(q->component.axis);
-  for (const Quantity* q : named_by(results_, name)) there.insert(q->component.axis);
+  const auto here = directions_of(base_, name), there = directions_of(results_, name);
   if (here.empty() || here == there) return;
   const auto along = [](const std::set<std::string>& all) {
     std::string out;

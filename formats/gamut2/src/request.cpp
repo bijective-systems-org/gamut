@@ -83,18 +83,22 @@ void match_named(const std::string& path, const std::string& what, const std::st
   if (name == kSameAsParent) return;
   const std::vector<const Quantity*> model = named_by(layout, name), theirs = named_by(query, name);
   const auto direction = [](const Quantity& q) { return unsigned_direction(q.component.axis); };
+  if (!model.empty() && !theirs.empty() && directions_of(layout, name) != directions_of(query, name)) {
+    throw Error("P2", path + ": " + what + " is " + quoted(name) +
+                          " in both, but has another direction or frame in the query than in the model", path);
+  }
   for (const Quantity* a : model) {
-    const auto at = std::find_if(theirs.begin(), theirs.end(), [&](const Quantity* b) {
-      return a->name == b->name || (!a->component.vector.empty() && direction(*a) == direction(*b));
-    });
-    if (at == theirs.end()) {
+    const Partner paired = partner(*a, layout, query);
+    need(!paired.conflict, "P2", path + ": the column name and direction of " + quoted(a->name) +
+             " of " + quoted(name) + " identify different components in the two files", path);
+    if (theirs.empty() || paired.column == nullptr) {
       if (told != nullptr) {
         told->push_back(path + ": only the model states " + direction(*a) + " of " + what + ", " + quoted(name) +
                         "; the prediction has the model's");
       }
       continue;
     }
-    const Quantity& b = **at;
+    const Quantity& b = *paired.column;
     const auto differ = [&](const std::string& how) {
       throw Error("P2", path + ": " + what + " is " + quoted(name) + " in both, and " + quantity_path(b.name) + " " + how,
                   path);
@@ -115,9 +119,7 @@ void match_named(const std::string& path, const std::string& what, const std::st
     }
   }
   for (const Quantity* b : theirs) {
-    const bool known = std::any_of(model.begin(), model.end(), [&](const Quantity* a) {
-      return a->name == b->name || (!a->component.vector.empty() && direction(*a) == direction(*b));
-    });
+    const bool known = !model.empty() && partner(*b, query, layout).column != nullptr;
     if (known || told == nullptr) continue;
     told->push_back(path + ": only the query states " + direction(*b) + " of " + what + ", " + quoted(name) +
                     "; the prediction has the model's");
@@ -139,6 +141,13 @@ void match_frame(const Frame& want, const Frame& got, const Study& layout, const
   };
   part("its origin", want.origin, got.origin);
   for (std::size_t k = 0; k < want.axes.size(); ++k) {
+    const auto& axis = want.axes[k];
+    if (!axis.empty() && axis != kSameAsParent) {
+      for (std::size_t j = 0; j < got.axes.size(); ++j) {
+        need(k == j || axis != got.axes[j], "P2", path + ": " + quoted(axis) + " defines the " +
+                 kComponentAxes[j] + " axis in the query and the " + kComponentAxes[k] + " axis in the model", path);
+      }
+    }
     part(std::string("its ") + kComponentAxes[k] + " axis", want.axes[k], got.axes[k]);
   }
 }
@@ -464,7 +473,10 @@ std::vector<std::string> differences(const Study& layout, const Study& query, co
   std::string unsaid;
   for (const Quantity& c : layout.quantities) {
     if (c.association != Association::Constant) continue;
-    const Quantity* got = query.find_quantity(c.name);
+    const auto paired = partner(c, layout, query);
+    need(!paired.conflict, "P2", quantity_path(c.name) +
+             ": the constant's name and vector direction identify different columns", quantity_path(c.name));
+    const Quantity* got = paired.column;
     const std::string qp = quantity_path(c.name);
     if (got == nullptr) {
       unsaid += (unsaid.empty() ? "" : ", ") + quoted(c.name);
@@ -483,7 +495,8 @@ std::vector<std::string> differences(const Study& layout, const Study& query, co
       };
       out.push_back(qp + " is " + value(*got) + " in the query and " + value(c) +
                     " in the model");
-    } else if (got->component != c.component) {
+    }
+    if (got->component != c.component) {
       // The same number along another axis is another place or direction.
       const auto along = [](const Quantity& q) {
         return q.component.empty() ? std::string("in no frame")
@@ -576,11 +589,17 @@ void outside(const Study& inputs, std::vector<std::string>& out) {
 // What the query says of its rows that the model knows nothing of: declared
 // inputs, set categories and constants by other names than the model's, and an uncertainty that
 // the query gives an input as one of its own.
+// Operation inputs bind by name. A constant can be a component of a named
+// vector, so use its partner for all its declarations as well as its value.
+const Quantity* corresponding(const Quantity& q, const Study& first, const Study& second) {
+  return q.association == Association::Constant ? partner(q, first, second).column : second.find_quantity(q.name);
+}
+
 void unknown(const Study& layout, const Study& inputs, const Study& query,
              std::vector<std::string>& out) {
   std::string names, beside, computed;
   for (const Quantity& q : query.quantities) {
-    const Quantity* known = layout.find_quantity(q.name);
+    const Quantity* known = corresponding(q, query, layout);
     if (!q.role.empty() || q.association == Association::Constant) {
       if (known == nullptr) {
         names += (names.empty() ? "" : ", ") + quoted(q.name);
@@ -627,7 +646,7 @@ void frames_of_one(const Study& layout, const Study& query, const Study& inputs,
     match_stated(support_path(s.name), "its frame", s.frame, got->frame, &out);
   }
   for (const Quantity& q : layout.quantities) {
-    const Quantity* got = query.find_quantity(q.name);
+    const Quantity* got = corresponding(q, layout, query);
     if (got == nullptr || inputs.find_quantity(q.name) == nullptr) continue;   // a constant can be made with others
     match_reference_values(q, *got, layout, query, &out);
   }
@@ -641,7 +660,11 @@ void say_words(const Study& query, const Study& layout, const Study& inputs, std
   Words words;
   words.compare(query.supports, layout.supports, support_path);   // those of the results too
   words.compare(query.axes, layout.axes, axis_path);
-  words.compare(query.quantities, inputs.quantities, quantity_path);
+  for (const Quantity& q : inputs.quantities) {
+    if (const auto* got = corresponding(q, layout, query)) {
+      words.compare(got->shown, q.shown, quantity_path(q.name), q.name);
+    }
+  }
   words.compare(query.labels, inputs.labels, label_path);
   for (const Words::Said& w : words.other) {
     out.push_back(w.path + (w.what == "description" ? " is described as " : " is called ") + quoted(w.first) + " in the query and " +
@@ -671,14 +694,23 @@ void say_words(const Study& query, const Study& layout, const Study& inputs, std
 
 // What the query declares otherwise of `want` than the model, all that a declaration can say but words
 // that one alone gives; or "".
-std::string said_otherwise(const Quantity& got, const Quantity& want) {
+std::string said_otherwise(const Study& query, const Quantity& got, const Study& layout, const Quantity& want) {
   std::string how;
   const auto differs = [&](const std::string& what) { how += (how.empty() ? "" : ", ") + what; };
   if (got.units != want.units) differs("in " + quoted(got.units) + " and not " + quoted(want.units));
   if (got.association != want.association || got.support != want.support || got.axes != want.axes) {
     differs(quantity_description(got) + " and not " + quantity_description(want));
   }
-  if (!(got.component == want.component)) differs("another component of a vector, or none");
+  const auto along = [](const Study& study, const Quantity& q) {
+    if (q.component.empty()) return std::string("no direction");
+    const auto frame = effective_frame(study, q);
+    return "along " + q.component.axis + (frame.empty() ? "" : " of " + quoted(frame)) +
+           (q.component.vector.empty() ? "" : " in " + quoted(q.component.vector));
+  };
+  if (got.component.vector != want.component.vector || got.component.axis != want.component.axis ||
+      effective_frame(query, got) != effective_frame(layout, want)) {
+    differs(along(query, got) + " in the query and " + along(layout, want) + " in the model");
+  }
   if (!(got.relation == want.relation)) differs("another statistic or derivative, or none");
   if (got.reference_values != want.reference_values) differs("made with " + made_with(got) + " and not " + made_with(want));
   Words words;
@@ -687,20 +719,36 @@ std::string said_otherwise(const Quantity& got, const Quantity& want) {
   return how;
 }
 
-// Results of the query under the names of the model's, which do not enter the answers but will be
-// compared with them: those that are said to be something else.
+// Measurements can be compared with the answers without entering them.
 std::string other_results(const ContractView& model, const Study& query) {
   std::vector<std::string> names;
+  std::set<std::string> vectors;
+  bool renamed = false;
   for (const auto& op : model.operations) {
     for (const auto& given : op.second.outputs) {
       const Quantity& want = *model.layout.find_quantity(given.first);
-      const Quantity* got = query.find_quantity(want.name);
+      const auto paired = partner(want, model.layout, query);
+      const Quantity* got = paired.column;
+      const auto& vector = want.component.vector;
+      if (!vector.empty() && vectors.insert(vector).second) {
+        const auto mine = directions_of(model.layout, vector), theirs = directions_of(query, vector);
+        if (!theirs.empty() && mine != theirs) {
+          names.push_back(quoted(vector) + " has directions " + listed({theirs.begin(), theirs.end()}) +
+                          " in the query and " + listed({mine.begin(), mine.end()}) + " in the model");
+          renamed = true;
+        }
+      }
       if (got == nullptr || got->association == Association::Constant) continue;   // unknown() tells of that
-      const std::string how = said_otherwise(*got, want);
-      if (!how.empty()) names.push_back(quoted(want.name) + " (" + how + ")");
+      const std::string how = said_otherwise(query, *got, model.layout, want);
+      if (how.empty() && !paired.conflict) continue;
+      const bool other = got->name != want.name;
+      renamed = renamed || other || paired.conflict;
+      names.push_back(quoted(want.name) + (other ? " and " + quoted(got->name) : "") + " (" +
+                      (paired.conflict ? "column names and directions disagree" : how) + ")");
     }
   }
   if (names.empty()) return "";
+  if (renamed) return "the query and the model describe their results differently: " + listed(names);
   return "the query has results under the names of the model's that are something else there: " + listed(names);
 }
 
@@ -883,6 +931,11 @@ Request::Request(const ContractView& model, const Study& query,
   // The answers are what the model says they are, whatever the query holds beside them.
   const std::string others = other_results(model, query);
   if (!others.empty()) beside.push_back(others);
+  std::vector<std::string> unused;
+  for (const RowLabel& label : query.labels) {
+    if (label.role == kCategoricalRole && !layout.find_label(label.name)) unused.push_back(quoted(label.name));
+  }
+  if (!unused.empty()) beside.push_back("the model does not use these row labels of the query: " + listed(unused));
   if (layout.metadata.note) {
     beside.push_back("the model has the note " + shown_text(*layout.metadata.note) + "; the prediction does not have it");
   }
@@ -935,29 +988,80 @@ Request::Request(const ContractView& model, const Study& query,
 
 void Request::take_meaning(const Study& layout, const Study& query, const std::vector<std::int64_t>& rows,
                            std::vector<std::string>& told, std::vector<std::string>& beside) {
-  std::set<std::string> names;
-  for (const Quantity& q : inputs_.quantities) names.merge(depends_on(layout, *layout.find_quantity(q.name)));
+  std::set<std::string> required, dependencies;
+  // Follow both declarations. A query can use different names for the
+  // components of a vector. Keep model names as keys for the answers.
+  const auto follow = [&](const Quantity& q, const Quantity* got, std::set<std::string>& names) {
+    names.merge(references_of(layout, q));
+    if (!got) return;
+    for (const std::string& other : references_of(query, *got)) {
+      if (const Quantity* column = query.find_quantity(other)) {
+        const auto back = partner(*column, query, layout);
+        if (back.column) names.insert(back.column->name);
+      } else {
+        names.insert(other);
+      }
+    }
+  };
+  for (const Quantity& q : layout.quantities) {
+    const Quantity* got = partner(q, layout, query).column;
+    if (inputs_.find_quantity(q.name)) follow(q, got, required);
+    else if (got) follow(q, got, dependencies);
+  }
   for (const Frame& f : layout.frames) {
-    if (query.find_frame(f.name) == nullptr) continue;
+    if (!query.find_frame(f.name)) continue;
     for (const std::string* part : {&f.origin, &f.axes[0], &f.axes[1], &f.axes[2]}) {
       if (part->empty() || *part == kSameAsParent) continue;
-      for (const Quantity* q : named_by(layout, *part)) names.insert(q->name);
+      required.insert(*part);
+      for (const Quantity* q : named_by(layout, *part)) {
+        follow(*q, partner(*q, layout, query).column, required);
+      }
     }
   }
   const std::vector<std::size_t> at = row_positions(query, rows, "P3", "the query");
   Words words;
   std::vector<std::string> others;
-  for (const std::string& name : names) {
-    const Quantity &model = *layout.find_quantity(name), *theirs = query.find_quantity(name);
-    if (theirs == nullptr || inputs_.find_quantity(name) != nullptr) continue;   // its own values are taken
-    words.compare(theirs->shown, model.shown, quantity_path(name), name);
-    const std::string how = said_otherwise(*theirs, model);
-    if (!how.empty()) others.push_back(quoted(name) + " (" + how + ")");
-    if (theirs->association != model.association || theirs->axes != model.axes || theirs->units != model.units) continue;
-    std::vector<double>& stated = meaning_[model.component.vector.empty() ? name : model.component.vector][name];
+  dependencies.insert(required.begin(), required.end());
+  const auto remember = [&](const Quantity& model, Basis& basis) {
+    const std::string& name = model.name;
+    if (inputs_.find_quantity(name)) {
+      if (model.association == Association::Row && model.axes.empty()) basis.inputs.insert(name);
+      return;
+    }
+    const Partner paired = partner(model, layout, query);
+    const Quantity* theirs = paired.column;
+    if (!theirs) return;
+    const bool needed = basis.required;
+    need(!needed || !paired.conflict, "P2", quantity_path(name) +
+             ": its column name and vector direction identify different components in the query", quantity_path(name));
+    if (needed) {
+      const std::string how = said_otherwise(query, *theirs, layout, model);
+      words.compare(theirs->shown, model.shown, quantity_path(name), name);
+      if (!how.empty()) others.push_back(quoted(name) + " (" + how + ")");
+    }
+    // The independent observation's declaration is reported by other_results.
+    // Only compare numbers with the same units, location and direction.
+    if (paired.conflict || model.association != Association::Row || !model.axes.empty() ||
+        theirs->association != model.association || theirs->axes != model.axes || theirs->units != model.units ||
+        theirs->component != model.component) return;
+    basis.parts.insert(name);
+    if (stated_.count(name)) return;
+    Stated& stated = stated_[name];
+    stated.name = theirs->name;
+    stated.values.reserve(at.size());
     theirs->values.visit([&](const auto& values) {
-      for (const std::size_t r : at) stated.push_back(static_cast<double>(values[r]));
+      for (const std::size_t r : at) stated.values.push_back(static_cast<double>(values[r]));
     });
+    if (!theirs->reasons.empty()) {
+      stated.reasons.reserve(at.size());
+      for (const std::size_t r : at) stated.reasons.push_back(theirs->reasons[r]);
+    }
+  };
+  for (const auto& name : dependencies) {
+    Basis basis;
+    basis.required = required.count(name) != 0;
+    for (const auto* q : named_by(layout, name)) remember(*q, basis);
+    if (!basis.parts.empty()) meaning_.emplace(name, std::move(basis));
   }
   if (!others.empty()) {
     told.push_back("inputs or frames depend on what the model computes and the query says to be something else: " + listed(others));
@@ -967,38 +1071,82 @@ void Request::take_meaning(const Study& layout, const Study& query, const std::v
 }
 
 std::string Request::other_meaning(const Study& answered) const {
-  std::vector<std::string> names;
-  for (const auto& [vector, parts] : meaning_) {
-    const std::size_t rows = parts.begin()->second.size();
-    std::vector<std::vector<double>> computed;
-    for (const auto& part : parts) {
-      computed.emplace_back();
-      answered.find_quantity(part.first)->values.visit([&](const auto& values) {
-        for (std::size_t r = 0; r < rows; ++r) computed.back().push_back(static_cast<double>(values[r]));
-      });
+  std::vector<std::string> required, measured;
+  for (const auto& entry : meaning_) {
+    const auto& basis = entry.second;
+    auto& issues = basis.required ? required : measured;
+    struct Column {
+      const Stated& from;
+      const QuantityValues& computed;
+      std::string which;
+    };
+    std::vector<Column> columns;
+    std::vector<const QuantityValues*> inputs;
+    for (const auto& name : basis.inputs) inputs.push_back(&answered.find_quantity(name)->values);
+    for (const auto& name : basis.parts) {
+      const auto& part = stated_.at(name);
+      const std::string which = name == part.name ? quoted(name) : quoted(part.name) + " and " + quoted(name);
+      columns.push_back({part, answered.find_quantity(name)->values, which});
     }
-    // One vector of one row at a time: its smallest component is compared with its length.
-    for (std::size_t r = 0; r < rows; ++r) {
-      std::vector<double> stated, model;
-      std::string both;
-      std::size_t k = 0;
-      for (const auto& [name, values] : parts) {
-        const double theirs = values[r], ours = computed[k++][r];
-        if (std::isnan(theirs)) continue;
-        stated.push_back(theirs);
-        model.push_back(ours);
-        if (theirs != ours) both += (both.empty() ? "" : ", ") + quoted(name) + " " + shown(theirs) + " and " + shown(ours);
+    std::size_t different = 0, missing = 0;
+    double largest = 0;
+    std::string worst, absent;
+    std::vector<double> stated, model;
+    for (std::size_t r = 0; r < answered.rows.size(); ++r) {
+      stated.clear();
+      model.clear();
+      // These components are the same on both sides, but count towards
+      // the length of a vector whose other components the model computes.
+      for (const auto* input : inputs) {
+        const double value = input->visit([&](const auto& v) { return static_cast<double>(v[r]); });
+        stated.push_back(value);
+        model.push_back(value);
       }
-      if (same_but_rounded(stated, model)) continue;
-      names.push_back(both + " in row ID " + format_i64(answered.rows[r]));
-      break;
+      bool incomplete = false;
+      for (const auto& [part, computed, which] : columns) {
+        const double theirs = part.values[r];
+        if (std::isnan(theirs)) {
+          incomplete = true;
+          if (absent.empty()) {
+            const auto reason = part.reasons.empty() ? kUnspecified : part.reasons[r];
+            absent = which + " is " + reason_name(reason) + " in the query in row ID " + format_i64(answered.rows[r]);
+          }
+          continue;
+        }
+        stated.push_back(theirs);
+        model.push_back(computed.visit([&](const auto& v) { return static_cast<double>(v[r]); }));
+      }
+      if (incomplete) ++missing;
+      const double difference = relative_difference(stated, model);
+      if (difference <= kRounding) continue;
+      ++different;
+      if (difference > largest) {
+        largest = difference;
+        std::string both;
+        std::size_t k = inputs.size();
+        for (const auto& column : columns) {
+          if (std::isnan(column.from.values[r])) continue;
+          if (stated[k] != model[k]) {
+            both += (both.empty() ? "" : ", ") + column.which + " " + shown(stated[k]) + " and " + shown(model[k]);
+          }
+          ++k;
+        }
+        worst = both + " in row ID " + format_i64(answered.rows[r]);
+      }
     }
+    if (missing) issues.push_back(absent + " (missing in " + count(missing) + (missing == 1 ? " row)" : " rows)"));
+    if (different) issues.push_back(different == 1 ? worst : count(different) + " rows differ, largest difference at " + worst);
   }
-  if (names.empty()) return {};
-  const std::string out = "the query states other values than the model computes of what other values depend on, as axes, origins and "
-                          "reference values are: " + listed(names);
-  need(!strict_, "P2", out, "");
-  return out + "; the prediction has the model's";
+  std::string out;
+  if (!required.empty()) {
+    out = "the query states other values than the model computes or lacks values for axes, origins or reference values: " + listed(required);
+    need(!strict_, "P2", out, "");
+  }
+  if (!measured.empty()) {
+    if (!out.empty()) out += ". ";
+    out += "the query's own results depend on other values than the model computes: " + listed(measured);
+  }
+  return out.empty() ? out : out + "; the prediction has the model's";
 }
 
 const std::vector<std::int64_t>& Request::entities(std::size_t k) const {
