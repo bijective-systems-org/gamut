@@ -447,8 +447,10 @@ void unknown(const Study& layout, const Study& inputs, const Study& query,
 }
 
 // What the query and the model say in words of what the request takes from it and of where the results
-// are.  Words are not compared for meaning, so a person reads both.
-void say_words(const Study& query, const Study& layout, const Study& inputs, std::vector<std::string>& out) {
+// are.  Words are not compared for meaning, so a person reads both.  What the query says and the prediction
+// will not have goes to `out`; what the model alone says to `beside`, since a bare query is the usual one.
+void say_words(const Study& query, const Study& layout, const Study& inputs, std::vector<std::string>& out,
+               std::vector<std::string>& beside) {
   Words words;
   words.compare(query.supports, layout.supports, support_path);   // those of the results too
   words.compare(query.axes, layout.axes, axis_path);
@@ -458,8 +460,8 @@ void say_words(const Study& query, const Study& layout, const Study& inputs, std
     out.push_back(w.path + (w.what == "description" ? " is described as " : " is called ") + quoted(w.first) + " in the query and " +
                   (w.what == "description" ? "as " : "") + quoted(w.second) + " in the model");
   }
-  tell_said_by_one("the model", words.second, "the prediction says it of the query's values too", out);
-  tell_said_by_one("the query", words.first, "the prediction does not have it", out);
+  if (!words.first.empty()) out.push_back(said_by_one("the query", words.first, "the prediction does not have it"));
+  if (!words.second.empty()) beside.push_back(said_by_one("the model", words.second, "check that the query means the same"));
 }
 
 // Results of the query under the names of the model's, which do not enter the answers but will be
@@ -477,12 +479,11 @@ std::string other_results(const ContractView& model, const Study& query) {
       if (got->association != want.association || got->support != want.support || got->axes != want.axes) {
         differs(quantity_description(*got) + " and not " + quantity_description(want));
       }
-      if (!(got->component == want.component)) differs("another component of a vector");
-      if (!(got->relation == want.relation)) differs("another statistic or derivative");
+      if (!(got->component == want.component)) differs("another component of a vector, or none");
+      if (!(got->relation == want.relation)) differs("another statistic or derivative, or none");
       Words words;
-      words.compare(got->shown, want.shown, "");
+      words.compare(got->shown, want.shown, "", "");
       for (const Words::Said& w : words.other) differs("with the " + w.what + " " + quoted(w.first) + " and not " + quoted(w.second));
-      if (!words.first.empty() || !words.second.empty()) differs(std::string("described ") + (words.second.empty() ? "in the query" : words.first.empty() ? "in the model" : "in part") + " only");
       if (!how.empty()) names.push_back(quoted(want.name) + " (" + how + ")");
     }
   }
@@ -647,16 +648,22 @@ Request::Request(const ContractView& model, const Study& query,
        "");
   outside(inputs_, told);
   unknown(layout, inputs_, query, told);
-  say_words(query, layout, inputs_, told);
+  // Never refused, by strict either.
+  std::vector<std::string> beside;
+  say_words(query, layout, inputs_, told, beside);
   need(!how.strict || told.empty(), "P2",
        (told.empty() ? std::string() : told.front()) +
            (told.size() > 1 ? ", the first of " + count(told.size()) + " remarks" : ""),
        "");
   for (std::string& r : remarks_) r += "; the prediction has the model's";
   remarks_.insert(remarks_.end(), told.begin(), told.end());
-  // Never refused: the answers are what the model says they are, whatever the query holds beside them.
+  // The answers are what the model says they are, whatever the query holds beside them.
   const std::string others = other_results(model, query);
-  if (!others.empty()) remarks_.push_back(others);
+  if (!others.empty()) beside.push_back(others);
+  if (layout.metadata.note) {
+    beside.push_back("the model has the note " + shown_text(*layout.metadata.note) + "; the prediction does not have it");
+  }
+  remarks_.insert(remarks_.end(), beside.begin(), beside.end());
   told_ = remarks_.size();
   std::string computed;
   for (const Quantity& q : inputs_.quantities) {

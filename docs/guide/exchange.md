@@ -227,9 +227,11 @@ Gamut compares what the query says with what the model says, and tells you what 
 - If it states another value of a constant than the model, such as another
   reference area, the request is refused. Pass `use_model_constants=True` if you
   want the answers for the model's value.
-- If an input lies outside the model's bounds, or a long name or a description differs or only one of the two
+- If an input lies outside the model's bounds, or a long name or a description differs or only the query
   gives it, the request is made and says so on standard error. `request.remarks()` has the
   same sentences, and `strict=True` refuses such a request.
+- If only the model describes an input, that is told, and so is the model's note. `strict=True` does not refuse either.
+  Words that belong to a value go in its description, because that travels into the prediction. A note does not.
 - If the query holds a result under the name of one of the model's, in other units or described
   otherwise, that is told too. `strict=True` does not refuse it, since the answers do not depend on it.
 - If the study calls an input of the model a result, as when one model takes what another

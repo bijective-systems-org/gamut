@@ -197,7 +197,8 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
   word. `use_model_constants=True` asks for the model's.
 - Inputs outside the model's bounds are reported on standard error when the
   request is made, and by `Request.remarks`. `strict=True` refuses them. The same
-  holds for a long name or a description that differs or that only one of the two gives.
+  holds for a long name or a description that differs or that only the query gives. What
+  only the model describes is told and never refused.
 - A prediction records the version ids of its model and query. It can say in
   words what computed it (`Request.set_text`, `Request.set_notes`).
 

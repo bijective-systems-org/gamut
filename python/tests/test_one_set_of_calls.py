@@ -1398,12 +1398,12 @@ def test_what_only_one_side_describes(tmp_path, capfd):
         return gamut.open(tmp_path / f"{name}.gamut")
 
     plain, told = study("plain", 0), study("told", 0, "Gauge.")
-    with pytest.raises(gamut.GamutError, match="only the batch gives the description of quantity/cp"):
+    with pytest.raises(gamut.GamutError, match='only the batch says in words what "cp" is'):
         exchange.open_study(plain.path).create_revision(study("new", 1, "Gauge."), 2, tmp_path / "a.gamut")
     late = study("late", 0, computed_from_version_id=told.describe().version_id)
     capfd.readouterr()
     exchange.open_study(told.path).add_results(late, 2, tmp_path / "b.gamut")
-    assert "only the base gives the description of quantity/cp; this now covers the results too" in capfd.readouterr().err
+    assert 'only the base says in words what "cp" is; this now covers the results too' in capfd.readouterr().err
 
 
 def test_what_one_file_alone_says_is_told(tmp_path, capfd):
@@ -1425,18 +1425,18 @@ def test_what_one_file_alone_says_is_told(tmp_path, capfd):
     def told():
         return [line for line in capfd.readouterr().err.splitlines() if "only the" in line or "does not have" in line]
 
-    names = "the description of quantity/a, the long name of quantity/cp and the long name of quantity/cl"
+    names = 'says in words what "a", "cp" and "cl" are; this now covers'
     full, plain = study("full", 0, None, "Gauge", "All pressures are gauge."), study("plain", 0, None)
     full.create_revision(study("new", 1, 2.0), 2, tmp_path / "a")
     first, second = told()
     assert 'does not have the note "All pressures are gauge.", so the study\'s now covers what it adds too' in first and "notes=" not in first
-    assert f"only the base gives {names}; this now covers the rows of the batch too" in second
+    assert f"only the base {names} the rows of the batch too" in second
     late = {"assume_same_study": True}
     full.add_results(study("late", 0, 2.0), 2, tmp_path / "b", **late)
     first, second = told()
-    assert "the note" in first and f"only the base gives {names}; this now covers the results too" in second
+    assert "the note" in first and f"only the base {names} the results too" in second
     plain.add_results(study("late2", 0, 2.0, "Gauge"), 2, tmp_path / "c", **late)
-    assert [f"only the results file gives {names}; this now covers what the base holds too" in line for line in told()] == [True]
+    assert [f"only the results file {names} what the base holds too" in line for line in told()] == [True]
     with gamut.open(tmp_path / "c") as s:
         assert s.describe("cl").long_name == "Gauge cl"
     for other, match in ((study("late3", 0, 2.0, "Absolute"), "another"), (study("late4", 0, 2.0, note="Absolute."), "note of their own")):
@@ -1448,7 +1448,7 @@ def test_a_result_of_the_query_under_the_name_of_the_models(tmp_path):
     """It does not enter the answer, so it is told and never refused."""
     s = exchange.new_study()
     s.add_quantity("a", "1", np.empty(0)), s.declare_input("a", "condition", (0.0, 5.0)), s.add_quantity("cl", "1", np.empty(0))
-    s.set_description("cl", "Positive up.")
+    s.set_description("cl", "Positive up."), s.set_text("note", "All pressures\nare gauge.")
     s.create_contract("m", 1, [exchange.Operation("o", "t", ["a"], {"cl": "cl"}, {})], tmp_path / "m")
     m = exchange.open_contract(tmp_path / "m")
 
@@ -1457,11 +1457,11 @@ def test_a_result_of_the_query_under_the_name_of_the_models(tmp_path):
             q.add_run({"a": 1.0, "cl": 2.0})
         return m.prepare_request(exchange.open_study(tmp_path / name), np.array([0]), "r", 1, strict=True).remarks()
 
-    assert remarks("same", units="1", description="Positive up.") == []
+    note = 'the model has the note "All pressures are gauge."; the prediction does not have it'
+    assert remarks("same", units="1", description="Positive up.") == remarks("plain", units="1") == [note]
     for name, cl, how in (("units", {"units": "N", "description": "Positive up."}, 'in "N" and not "1"'),
-                          ("words", {"units": "1", "description": "Positive down."}, 'with the description "Positive down." and not "Positive up."'),
-                          ("none", {"units": "1"}, "described in the model only")):
-        assert remarks(name, **cl) == [f'the query has results under the names of the model\'s that are something else there: "cl" ({how})']
+                          ("words", {"units": "1", "description": "Positive down."}, 'with the description "Positive down." and not "Positive up."')):
+        assert remarks(name, **cl) == [f'the query has results under the names of the model\'s that are something else there: "cl" ({how})', note]
 
 
 def test_a_call_that_is_elsewhere_says_where(tmp_path):

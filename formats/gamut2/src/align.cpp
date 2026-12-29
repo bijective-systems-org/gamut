@@ -592,10 +592,10 @@ void reconcile(Study& base, Study& batch, std::vector<std::string>* told) {
   }
 }
 
-void Words::compare(const Shown& a, const Shown& b, const std::string& path) {
+void Words::compare(const Shown& a, const Shown& b, const std::string& path, const std::string& name) {
   const auto look = [&](const std::string& mine, const std::string& theirs, const char* what) {
     if (mine == theirs) return;
-    (theirs.empty() ? first : mine.empty() ? second : other).push_back({path, what, mine, theirs});
+    (theirs.empty() ? first : mine.empty() ? second : other).push_back({path, name, what, mine, theirs});
   };
   look(a.name, b.name, "long name");
   look(a.description, b.description, "description");
@@ -621,15 +621,23 @@ std::string listed(const std::vector<std::string>& all) {
   return more == 0 ? out : out + " and " + std::to_string(more) + " more";
 }
 
-std::string listed(const std::vector<Words::Said>& all) {
+std::string said_by_one(const std::string& who, const std::vector<Words::Said>& said, const std::string& so) {
   std::vector<std::string> names;
-  for (const Words::Said& w : all) names.push_back("the " + w.what + " of " + w.path);
-  return listed(names);
+  for (const Words::Said& w : said) {
+    if (names.empty() || names.back() != quoted(w.name)) names.push_back(quoted(w.name));   // the two of one object follow each other
+  }
+  return "only " + who + " says in words what " + listed(names) + (names.size() == 1 ? " is; " : " are; ") + so;
 }
 
-void tell_said_by_one(const std::string& who, const std::vector<Words::Said>& said, const std::string& so,
-                      std::vector<std::string>& told) {
-  if (!said.empty()) told.push_back("only " + who + " gives " + listed(said) + "; " + so);
+std::string shown_text(const std::string& text) {
+  std::string out = text;
+  if (out.size() > 80) {
+    std::size_t end = 77;
+    while (end > 0 && (static_cast<unsigned char>(out[end]) & 0xc0) == 0x80) --end;   // no character is cut
+    out = out.substr(0, end) + "...";
+  }
+  std::replace_if(out.begin(), out.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20; }, ' ');
+  return quoted(out);
 }
 
 void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told) {

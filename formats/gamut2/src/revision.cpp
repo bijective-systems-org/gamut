@@ -70,10 +70,12 @@ void check_words(const Study& base, const Study& batch, std::vector<std::string>
     throw Error("R2", w.path + " has another " + w.what + " in the batch than in the base, which the revision would drop", w.path);
   }
   if (!words.second.empty()) {
-    throw Error("R2", "only the batch gives " + listed(words.second) + "; the revision has the base's words and would drop this. Give both files the same words",
+    throw Error("R2", said_by_one("the batch", words.second, "the revision has the base's words and would drop this. Give both files the same words"),
                 words.second.front().path);
   }
-  if (told != nullptr) tell_said_by_one("the base", words.first, "this now covers the rows of the batch too", *told);
+  if (told != nullptr && !words.first.empty()) {
+    told->push_back(said_by_one("the base", words.first, "this now covers the rows of the batch too"));
+  }
 }
 
 void check_new_rows(const Study& base, const Study& batch) {

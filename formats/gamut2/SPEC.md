@@ -2299,8 +2299,9 @@ for the contract's. It reports, and on request refuses, what a person
 should look at: inputs outside the contract's bounds, declared inputs and
 constants of the query that the contract does not know, constants of the contract that the query
 does not state, a standard deviation, quantile or derivative that the query gives of an input, reference shapes that differ, long names and
-descriptions that differ or that only one of the two gives, those of the results' supports and axes included, and what the caller asked to pass over. It also reports, and never refuses, the status of the requested rows, inputs
-that are results in the query, since what one model computes another can take, and results that the query holds under the
+descriptions that differ or that only the query gives, those of the results' supports and axes included, and what the caller asked to pass over. It also reports, and never refuses, the status of the requested rows, inputs
+that are results in the query, since what one model computes another can take, long names and descriptions that only
+the contract gives, its note, and results that the query holds under the
 names of the contract's with other units, another place or other words.
 
 Each selected input has the contract's declaration, including a row input's

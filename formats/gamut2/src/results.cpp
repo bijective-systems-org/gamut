@@ -403,8 +403,8 @@ void Adding::check_words() {
     const Words::Said& w = words.other.front();
     throw Error("R3", w.path + " has another " + w.what + " in the results than in the base", w.path);
   }
-  tell_said_by_one("the base", words.first, "this now covers the results too", out_.told);
-  tell_said_by_one("the results file", words.second, "this now covers what the base holds too", out_.told);
+  if (!words.first.empty()) out_.told.push_back(said_by_one("the base", words.first, "this now covers the results too"));
+  if (!words.second.empty()) out_.told.push_back(said_by_one("the results file", words.second, "this now covers what the base holds too"));
 }
 
 void Adding::check_instances(const Support& mine, const Support& theirs) const {
@@ -1028,13 +1028,7 @@ AddedResults Adding::add(std::int64_t revision) {
 
 namespace {
 
-std::string shown(const std::optional<std::string>& text) {
-  if (!text) return "none";
-  if (text->size() <= 80) return "\"" + *text + "\"";
-  std::size_t end = 77;
-  while (end > 0 && (static_cast<unsigned char>((*text)[end]) & 0xc0) == 0x80) --end;   // no character is cut
-  return "\"" + text->substr(0, end) + "...\"";
-}
+std::string shown(const std::optional<std::string>& text) { return text ? shown_text(*text) : "none"; }
 
 std::string shown(const NoteValue& value) {
   if (const auto* text = std::get_if<std::string>(&value)) return shown(std::optional<std::string>(*text));

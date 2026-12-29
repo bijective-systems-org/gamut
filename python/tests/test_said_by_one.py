@@ -75,8 +75,9 @@ def model(d, first, second):
 
 
 # The request uses nothing else of a query (SPEC.md 8.1), and the prediction has none of these texts.
-IGNORED = {"title", "license", "references", "source", "note", "keyed note", "bounds", "round_bits",
-           *(f"{what} of {thing}" for what in ("long name", "description") for thing in UNUSED)}
+# What it holds under the name of a result is told where it is something else, and no words of one side make it that.
+IGNORED = {"title", "license", "references", "source", "keyed note", "bounds", "round_bits",
+           *(f"{what} of {thing}" for what in ("long name", "description") for thing in (*UNUSED, "cl", "p"))}
 
 
 @pytest.mark.parametrize("ask", [revision, results, model])
@@ -94,7 +95,7 @@ def test_what_one_file_alone_says(tmp_path, capfd, ask):
     usual = asked("usual", None, None)
     for k, (what, say) in enumerate(SAY.items()):
         for side in (0, 1):
-            if ask is model and what in IGNORED:
+            if ask is model and (what in IGNORED or (what, side) == ("note", 1)):
                 continue
             try:
                 said = asked(f"{k}-{side}", *((say, None) if side == 0 else (None, say)))
