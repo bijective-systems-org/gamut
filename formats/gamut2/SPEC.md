@@ -2082,7 +2082,7 @@ The other checks still apply. No option permits a contradiction.
   same input role, and bounds in both or in neither. **3.1** The bounds can
   differ where the two ranges meet or overlap. Those of the revision run from the
   lower of the two lower ones to the higher of the two upper ones, and this
-  library reports the change. Two ranges with a gap between them are refused
+  library reports both ranges even if one contains the other. Two ranges with a gap between them are refused
   (R3), since nobody declared the gap. Require identical result relationships, including optional attributes. Keep the same vector
   name and direction on each component in the base and batch. Both
   sides must agree on the presence and value of `gamut_round_bits` (R3).
@@ -2242,7 +2242,10 @@ cannot show it: two studies of the same design have them too.
 section 6.1 compares it, with three differences. A row of the results file has no category that
 the base's row label lacks, except of the role `status`. Every instance of a shared support is one of the base. The
 bounds of an input are the base's or narrower ones, since the base's can have
-grown. Either file can hold objects that the other lacks.
+grown. This library reports any difference in those bounds, as for new rows.
+The revision keeps the base's `generalisation_group`. The results may
+omit it. If present, it must match the base's. Either file can hold
+objects that the other lacks.
 Values of row inputs, constants and row labels, except a label of role
 `status`, are equal for the shared rows, and points and cells for the shared
 instances. On a changing or moving support each row selects the same

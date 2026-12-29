@@ -571,7 +571,7 @@ bool RowPresence::present(std::size_t row, const Quantity* where) {
   return found;
 }
 
-void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds) {
+void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds, JoinRemarks* told) {
   const std::string path = quantity_path(base.name);
   need(batch.units == base.units, "R3",
        path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
@@ -601,14 +601,26 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds) {
        path);
   need(batch.lower.has_value() == base.lower.has_value(), "R3",
        path + " has limits only in the " + (base.lower ? "base" : "batch"), path);
-  need(!base.lower || bounds == Bounds::Both ||
-           (*base.lower <= *batch.lower && *batch.upper <= *base.upper),
-       "R3",
-       base.lower ? path + " has the limits " + shown(*batch.lower) + " to " + shown(*batch.upper) +
-                        " in the batch and " + shown(*base.lower) + " to " + shown(*base.upper) +
-                        " in the base; results have the base's limits or narrower ones"
-                  : std::string(),
-       path);
+  if (base.lower && (base.lower != batch.lower || base.upper != batch.upper)) {
+    const bool extends = *batch.lower < *base.lower || *batch.upper > *base.upper;
+    const std::string mine = shown(*base.lower) + " to " + shown(*base.upper);
+    const std::string theirs = shown(*batch.lower) + " to " + shown(*batch.upper);
+    const std::string both = path + " has the limits " + theirs +
+                             (bounds == Bounds::Both ? " in the batch and " : " in the results and ") + mine + " in the base";
+    if (bounds == Bounds::Within) {
+      need(!extends, "R3", both + ". Results have the base's limits or narrower ones", path);
+    } else {
+      need(*batch.lower <= *base.upper && *base.lower <= *batch.upper, "R3",
+           both + ". Neither range covers the gap. To state one range for both, declare the batch with limits that reach the base's",
+           path);
+    }
+    if (told && extends) {
+      told->compare(path + " now has the limits " + shown(std::min(*batch.lower, *base.lower)) + " to " +
+                    shown(std::max(*batch.upper, *base.upper)) + "; the base has " + mine + " and the batch has " + theirs);
+    } else if (told) {
+      told->compare(both + ". The revision keeps the base's limits");
+    }
+  }
   // The revision keeps the base's relation whole, so the batch states the
   // same one, or none in both.
   need(batch.relation == base.relation, "R3",

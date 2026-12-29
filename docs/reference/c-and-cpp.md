@@ -350,9 +350,10 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
   carries in either format. For `gamut/2`, `gamut_append_files_with`
   also accepts `marking_from` through the exchange options. Its C++
   counterpart is `gamut::exchange::append_files_with`.
-  On this call, `gamut_exchange_create_revision_with` and
-  `gamut_exchange_add_results`, pass `NULL` for `remarks` or collect
-  a `gamut_strings*` and release it with `gamut_strings_free`.
+  The C functions `gamut_append_files_with`, `gamut_exchange_create_revision_with`
+  and `gamut_exchange_add_results` can return a report. Pass `NULL` for
+  `remarks` to omit it, or collect a `gamut_strings*` and release it
+  with `gamut_strings_free`.
   In C++ pass a pointer to `gamut::exchange::Remarks` after the options,
   then read `lines()`. Set [`strict`](../guide/09-combining-files.md#check-the-join)
   to refuse unresolved comparisons before writing.

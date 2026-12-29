@@ -1003,6 +1003,40 @@ def test_a_request_tells_other_descriptions(tmp_path):
             assert of.prepare_request(q, q.rows(), "r", 1, strict=True).remarks() == remarks
 
 
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("wide_first", [False, True])
+def test_a_join_compares_both_input_ranges(tmp_path, late, wide_first):
+    def flights(name, row, high, lift):
+        s = exchange.new_study()
+        s.set_rows(ids(row))
+        s.add_quantity("mach", "1", np.array([0.5]))
+        s.declare_input("mach", "condition", (0., high))
+        s.add_typed_quantity("cl", "1", np.array([lift]), reasons=np.array([exchange.FAILED], np.uint8) if np.isnan(lift) else None)
+        s.set_description("cl", "Positive up")
+        return saved(s, tmp_path / name)
+
+    a, b = (2., 1.) if wide_first else (1., 2.)
+    base = flights("a", 12, a, np.nan)
+    batch = flights("b", 12 if late else 18, b, 0.3)
+    join = base.add_results if late else base.create_revision
+    options = {"assume_same_study": True} if late else {}
+    out, lines = tmp_path / "joined", []
+    if late and not wide_first:
+        assert refused(join, batch, 2, out, **options) == "R3"
+        assert not out.exists()
+        return
+    assert refused(join, batch, 2, out, strict=True, remarks=lines, **options) == "R7"
+    assert not out.exists() and not lines
+    join(batch, 2, out, remarks=lines, **options)
+    if wide_first:
+        source = "results" if late else "batch"
+        ranges = f"0 to 1 in the {source} and 0 to 2 in the base"
+    else:
+        ranges = "the base has 0 to 1 and the batch has 0 to 2"
+    assert any("mach" in line and ranges in line for line in lines)
+    assert exchange.open_study(out).input("mach")[1] == (0., 2.)
+
+
 def test_a_batch_can_widen_the_bounds(tmp_path):
     def flights(row, mach, bounds):
         s = exchange.new_study()

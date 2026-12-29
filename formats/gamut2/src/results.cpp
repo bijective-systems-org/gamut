@@ -857,7 +857,7 @@ void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
   for (const auto& entry : q.reference_values) check_named(path, entry.second);
   if (mine != nullptr) {
     // A results file that was handed out before the bounds grew has the old.
-    of_results([&] { same_quantity(*mine, q, Bounds::Within); });
+    of_results([&] { same_quantity(*mine, q, Bounds::Within, &out_.told); });
     if (q.result != mine->result) only_results_ += (only_results_.empty() ? "" : ", ") + quoted(q.name);
   } else {
     need(q.role.empty(), "R5",

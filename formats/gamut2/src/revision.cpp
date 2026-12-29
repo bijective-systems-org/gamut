@@ -388,7 +388,7 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
   std::string only_base, only_batch;   // where one alone says that a quantity is a result
   for (const Quantity& q : base.quantities) {
     const Quantity& in = *batch.find_quantity(q.name);
-    same_quantity(q, in, Bounds::Both);
+    same_quantity(q, in, Bounds::Both, told);
     if (q.result != in.result) {
       std::string& names = q.result ? only_base : only_batch;
       names += (names.empty() ? "\"" : ", \"") + q.name + "\"";
@@ -453,18 +453,6 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
     const Quantity& in = *batch.find_quantity(q.name);
     q.result = q.result || in.result;
     if (q.lower) {   // the rows of each were declared within its own
-      need(*in.lower <= *q.upper && *q.lower <= *in.upper, "R3",
-           quantity_path(q.name) + " has the limits " + shown(*in.lower) + " to " +
-               shown(*in.upper) + " in the batch and " + shown(*q.lower) + " to " +
-               shown(*q.upper) + " in the base, and neither covers what lies between; to state " +
-               "one range for both, declare the batch with limits that reach the base's",
-           quantity_path(q.name));
-      if (told != nullptr && (*in.lower < *q.lower || *in.upper > *q.upper)) {
-        told->compare(quantity_path(q.name) + " now has the limits " +
-                        shown(std::min(*in.lower, *q.lower)) + " to " +
-                        shown(std::max(*in.upper, *q.upper)) + "; the base has " +
-                        shown(*q.lower) + " to " + shown(*q.upper));
-      }
       if (*in.lower < *q.lower) q.lower = in.lower;
       if (*in.upper > *q.upper) q.upper = in.upper;
     }

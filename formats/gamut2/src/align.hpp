@@ -120,7 +120,7 @@ enum class Bounds { Both, Within };
 // What to tell where the row label `base` is a category in both files and
 // only one of them says whether it was set or found; `which` is the other.
 std::string other_role(const RowLabel& base, const std::string& role, const std::string& which);
-void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds);
+void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds, JoinRemarks* told);
 
 // A row counts once if it has a value, even for a field whose mesh varies.
 // Keep only the current windows of the reason codes and row offsets.

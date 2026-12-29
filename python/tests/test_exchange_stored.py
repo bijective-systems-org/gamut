@@ -17,13 +17,13 @@ def ids(*values):
     return np.array(values, dtype=I64)
 
 
-def study(seed=0, rows=7):
+def study(seed=0, rows=7, *, row_offset=0):
     """A study with every kind of support, quantity and label."""
     rng = np.random.default_rng(seed)
     s = exchange.new_study()
     s.set_text("file_id", f"study-{seed}")
     s.set_revision(1)
-    row_ids = rng.permutation(100)[:rows].astype(I64)
+    row_ids = rng.permutation(100)[:rows].astype(I64) + row_offset
     s.set_rows(row_ids)
     s.add_row_label("status", "status", ["converged", "stopped early (limit)", "échoué"],
                     rng.integers(0, 3, rows).astype(np.int32))
