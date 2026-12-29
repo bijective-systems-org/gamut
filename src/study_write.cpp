@@ -3012,7 +3012,13 @@ int gamut_writer_mesh_data(gamut_writer* w, const char* mesh, const char* where,
   return guarded(err, [&] { piece(w, [&](Run&) {
     const std::string n = given(name);
     require(rank >= 1 && rank <= 16 && shape != nullptr, n + ": an array on a mesh has a value per node or cell", n);
+    const auto same_units = [&](const Quantity* q) {
+      require(q == nullptr || given(units).empty() || given(units) == q->units,
+              n + " is in " + given(units) + " on the mesh, and is declared in " + (q == nullptr ? "" : q->units) +
+                  ". Convert it and put the new array on the mesh, or declare it in " + given(units), n);
+    };
     if (w->vectors.count(n) != 0) {
+      for (const auto& [direction, field] : w->vectors.at(n)) same_units(quantity_named(*w, field));
       for (auto& [field, values_of] : by_field(*w, n, numbers(dtype, Shape(shape, shape + rank), values, n))) {
         new_data(*w, mesh, where, field.c_str()).values = std::move(values_of);
       }
@@ -3021,9 +3027,7 @@ int gamut_writer_mesh_data(gamut_writer* w, const char* mesh, const char* where,
     // One that is not declared is only named.
     const Quantity* q = quantity_named(*w, n);
     const bool wanted = q != nullptr || label_named(*w, n) != nullptr;
-    require(q == nullptr || given(units).empty() || given(units) == q->units,
-            n + " is in " + given(units) + " on the mesh, and is declared in " + (q == nullptr ? "" : q->units) +
-                ". Convert it and put the new array on the mesh, or declare it in " + given(units), n);
+    same_units(q);
     Numbers v;
     if (wanted) v = numbers(dtype, Shape(shape, shape + rank), values, n);
     new_data(*w, mesh, where, name).values = std::move(v);

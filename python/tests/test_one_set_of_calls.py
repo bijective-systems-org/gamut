@@ -1793,6 +1793,11 @@ def test_a_vector_whose_fields_have_names_of_their_own(tmp_path):
         s.add_run({}, mesh=quad(point_data={"ux": np.full(4, 8.0), "uy": np.full(4, 9.0)}))
         refused("ux, which is given twice", s.add_run, {"ux": np.ones(4), "velocity": np.ones((4, 2))})
         refused("a last axis of 2", s.add_run, {"velocity": np.ones((4, 3))})
+        other = tmp_path / "other.gamut"
+        with gamut.create(other, meshes={"mesh": "m"}, results={"velocity": {"units": "ft s-1", "at": "node", "vector": ["x", "y"]}}) as o:
+            o.add_run({"velocity": np.ones((4, 2))}, mesh=quad())
+        with gamut.open(other) as o:
+            refused("velocity is in ft s-1 on the mesh, and is declared in m s-1", s.add_run, {}, mesh=o.mesh(row=0))
     with gamut.open(p) as s:
         assert s.values("velocity")[1:, 0].tolist() == [[2, 3], [4, 5], [6, 7], [8, 9]] and s.values("uy", rows=1)[0] == 3.0
 
