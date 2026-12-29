@@ -1206,7 +1206,7 @@ void test_unspecified() {
   const double finite[] = {1, 2, 3};
   const double infinite[] = {1, kInf, 3};
   const int64_t ints[] = {1, 2, 3};
-  CHECK(typed(s, "q", GAMUT_FLOAT64, f64, {0, 5, 0}) == "X12");
+  CHECK(typed(s, "q", GAMUT_FLOAT64, f64, {0, 6, 0}) == "X12");
   CHECK(typed(s, "q", GAMUT_FLOAT64, f64, {0, 255, 0}) == "X12");
   CHECK(typed(s, "q", GAMUT_FLOAT64, finite, c64) == "X12");
   CHECK(typed(s, "q", GAMUT_FLOAT64, infinite, c64) == "X12");

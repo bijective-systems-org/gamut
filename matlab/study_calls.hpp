@@ -928,6 +928,9 @@ class Calls {
       add_run(w, nlhs, plhs, arg);
     } else if (cmd == "writer_begin_mesh") {
       begin_mesh(h, arg);
+    } else if (cmd == "writer_shape" && arg(2) != nullptr && is_text(arg(2))) {   // why there is none
+      const std::string why = text(arg(2), "the reason in place of a mesh");
+      call([&](gamut_error* e) { return gamut_writer_no_shape(h, why.c_str(), e); });
     } else if (cmd == "writer_shape") {   // mesh
       const MeshIn m(arg(2), "a mesh");
       call([&](gamut_error* e) {
@@ -1004,7 +1007,7 @@ class Calls {
     call([&](gamut_error* e) { return gamut_writer_note(h, t.t, e); });
   }
 
-  // names, their values, the meshes (a struct array of name, mesh and shapeId), rowId
+  // names, their values, the meshes (a struct array of name, mesh or why there is none, and shapeId), rowId
   // or []; the ID of the row and what the core remarks on.
   template <class Arg>
   void add_run(Writer& w, int nlhs, mxArray* plhs[], Arg arg) {
@@ -1042,9 +1045,16 @@ class Calls {
     const mxArray* meshes = arg(4);
     for (mwIndex i = 0; i < mxGetNumberOfElements(meshes); ++i) {
       const std::string name = text(mxGetField(meshes, i, "name"), "the name of a mesh");
-      const MeshIn m(mxGetField(meshes, i, "mesh"), name.empty() ? "mesh" : name);
-      const mxArray* shape = mxGetField(meshes, i, "shapeId");
+      const mxArray *given = mxGetField(meshes, i, "mesh"), *shape = mxGetField(meshes, i, "shapeId");
       const int64_t id = is_none(shape) ? 0 : whole_number(shape, "shapeId");
+      if (given != nullptr && is_text(given)) {   // why the run has none
+        const std::string why = text(given, (name.empty() ? "mesh" : name) + ": the reason in place of a mesh");
+        call([&](gamut_error* e) {
+          return gamut_writer_no_mesh(h, name.c_str(), why.c_str(), is_none(shape) ? 0 : 1, id, e);
+        });
+        continue;
+      }
+      const MeshIn m(given, name.empty() ? "mesh" : name);
       call([&](gamut_error* e) {
         return gamut_writer_mesh(h, name.c_str(), m.in(), m.n_points(), m.dimensions(), m.points.dtype,
                                  address(m.points.bytes), m.point_ids, m.n_cells(), address(m.types), address(m.offsets), size(m.corners),

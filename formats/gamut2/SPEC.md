@@ -136,7 +136,7 @@ release that introduced it. `format` stays `"gamut/2"` in all of them.
 | Version | What it adds |
 |---|---|
 | 3.0 | The format of this document without the parts headed **3.1**. Its files are unmarked. |
-| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), long names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), the reason "not applicable" (2.6), supports whose positions are fields (2.9.2) and results files (6.4) |
+| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), long names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), the reason "not applicable" (2.6), rows without a geometry (2.9), supports whose positions are fields (2.9.2) and results files (6.4) |
 
 Every version includes everything of the versions before it. Its meaning
 never changes, and a bug-fix release never adds one.
@@ -826,7 +826,7 @@ Four int64 vectors describe the layout of sites.
 
 Both offset vectors start at zero and count sites. Instance `i` contains
 the sites from `geometry[i]` up to but excluding `geometry[i + 1]`.
-Every instance has at least one site. The final geometry offset equals
+Every instance has at least one site, except as the end of this section says. The final geometry offset equals
 the stored site count. Catalogs can contain unused instances. Only a study
 without rows can have an empty catalog.
 
@@ -872,6 +872,14 @@ offsets. Supply space for one instance ID per requested row and one
 more offset than rows when copying values or reasons. An empty request
 has a single offset of zero. The last offset equals the first extent
 in samples. As for a dense block, the caller may ask for sizes alone.
+
+**3.1** An instance can have no sites. A row that selects it has no geometry on this support,
+as where its mesher failed. An optional array holds one reason code of
+section 2.6 per instance: 0 for an instance with sites, and otherwise why it has none
+(X12). Without the array every instance has a site, and one with zeros alone is refused, as a
+reason plane is. The fields on the support have no values in such a row, and nothing
+beside the code says why. A support whose instances all lack sites still declares its
+coordinate count and units.
 
 The dense block and whole-value calls refuse fields on changing supports.
 Use `gamut_exchange_support_selection` to inspect geometry independently,
@@ -1186,6 +1194,7 @@ place of `S`.
 | `gamut_geometry_S` | int64 `[gamut_boundary_S]` | `gamut_kind` = `"geometry"` |
 | `gamut_selector_S` | int64 `[row]` | `gamut_kind` = `"selector"` |
 | `gamut_offsets_S` | int64 `[gamut_row_boundary]` | `gamut_kind` = `"offsets"` |
+| **3.1** `gamut_reason_S` (only when an instance has no sites) | uint8 `[S]` | `gamut_kind` = `"reasons"` |
 | `Q` | numeric `[gamut_samples_S, A1, ..., Ak]` | as for a node quantity above |
 
 Each changing support defines three dimensions without variables.
@@ -1261,7 +1270,8 @@ use `[gamut_cells_S]` for every support kind.
   declaration and attachments that disagree, even in order alone, are
   refused. A reason plane is decided the same way, against its quantity's
   declaration: the same extents and the same scales in the same order.
-- A dataset `gamut_reason_X` is a reason plane only when `X` is a quantity;
+- A dataset `gamut_reason_X` is a reason plane only when `X` is a quantity,
+  or **3.1** a changing support (section 2.9);
   one beside any other name or none is unknown (X2).
 - A list attribute (`gamut_labels`, `gamut_axes`) joins legal names with
   `/`, which no name holds, so it reads back as exactly one list. A label
@@ -1499,7 +1509,7 @@ old for it. V2 says that reading takes more than the reader's budget
 | X9 | missing or invalid units, different units within one vector, or statistic units different from the target |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
-| X12 | a reason code outside 0 to 4, or **3.1** 0 to 5; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
+| X12 | a reason code outside 0 to 4, or **3.1** 0 to 5; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value; **3.1** a reason code of an instance that has sites, or none of one that has not |
 | X13 | invalid geometry offsets, instance selection or row offsets, a moving support without sites or a catalog inconsistent with its group codes (section 2.9) |
 | X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field or cell label on a support without cells, or a builder adding cells twice or attaching shared cells to a changing support (section 2.10) |
 | V1 | a file that needs a later version (section 1.2) |
@@ -1548,7 +1558,7 @@ This library checks in steps unless the caller asks for the other way.
 | **Open** | The root, every object, link, attribute, type, extent, dimension, unit, role, name and reference, how each array is stored, `gamut_labels`, and for models and predictions the bindings. No array is read | X1 to X6, X9, X10, X11, the M rules, P1, P5, P7, V1. Of X7, X8, X12, X13 and X14 what the attributes, extents and present objects decide |
 | **First use of rows** | All row IDs | X7, X8, V3 |
 | **First use of a row label** | Its categories, and its codes for all rows | X3, X7, V3 |
-| **First use of a support** | Rows as above, and the label of its group. Instance IDs, geometry offsets, selectors, row offsets and the group link, whole. Site IDs, whole for a fixed or moving support. On a changing support the site IDs of an instance with the first of its sites, points, cells or values. Points, cells and mesh labels when returned or needed, for the instances used, with all categories of a mesh label | X3, X5, X7, X8, X13, X14, V3 |
+| **First use of a support** | Rows as above, and the label of its group. Instance IDs, why instances have no sites, geometry offsets, selectors, row offsets and the group link, whole. Site IDs, whole for a fixed or moving support. On a changing support the site IDs of an instance with the first of its sites, points, cells or values. Points, cells and mesh labels when returned or needed, for the instances used, with all categories of a mesh label | X3, X5, X7, X8, X13, X14, V3 |
 | **First use of an axis or correspondence** | All of its positions, coordinates, categories or pairs, and for a correspondence the site IDs of both supports | X3, X7, X8, V3 |
 | **Read** | Every value returned and its reason code. In a model, every value of operator data returned | X7, X8, X12, V3, E18 |
 | **Validate** | Every rule for every value and every chunk, the ones no other step reaches included, such as a reason plane of zeros | All |
@@ -1758,7 +1768,10 @@ version ids of section 2.4.1.
   Both inputs must agree on the presence of cells and the group link.
   For each shared instance match cells by local ID and require identical
   types and ordered local site IDs. Keep the base's cell order there and
-  the batch's order in new instances. Recompute the cell boundaries.
+  the batch's order in new instances. Recompute the cell boundaries. **3.1** A shared
+  instance has sites in both, or the same reason why it has none. Where no
+  instance of one of the two studies has a site, that study says nothing of the coordinate count and the
+  presence of cells, and the revision has those of the other.
 - For either catalog keep each base selector and resolve each batch
   selector by instance ID in the combined catalog. On a changing support
   recompute row offsets in the combined row order.

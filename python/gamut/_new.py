@@ -140,12 +140,13 @@ def _axis(what: str, given: Any) -> dict[str, Any]:
     return out
 
 
-def _mesh(given: Any, what: str) -> Mesh:
-    if isinstance(given, Mesh):
+def _mesh(given: Any, what: str) -> Mesh | str:
+    if isinstance(given, (Mesh, str)):      # or the reason why there is none, which the core checks
         return given
     if hasattr(given, "cast_to_unstructured_grid"):
         return Mesh(given)
-    raise TypeError(f"{what}: a mesh is a gamut.Mesh or a PyVista mesh, not {type(given).__name__}")
+    raise TypeError(f"{what}: a mesh is a gamut.Mesh or a PyVista mesh, or the reason why there is none, not "
+                    f"{type(given).__name__}")
 
 
 class _Tree:
@@ -194,7 +195,8 @@ class Columns:
         `mesh` is one mesh, the same in every row. With `varies`, "points" or "mesh",
         it is one for each row in order, as a list or a generator; or one for each
         shape, where `shape_of_row` says which shape each row has, as a position from
-        0. `shape_ids` are your numbers for the shapes, those of the rows unless given. Or `group` names a label of the
+        0. Where it varies as "mesh", the reason in place of one, such as "failed", says why
+        there is none. `shape_ids` are your numbers for the shapes, those of the rows unless given. Or `group` names a label of the
         rows, of the role "group", and there is one shape for each of its
         categories, in their order.
 
@@ -214,25 +216,38 @@ class Columns:
         if not reference:
             entries["reference"] = False
         arrays: list[str] = []
+        reasons: list[str] = []      # of the shapes before the first that is there
+        first: Any = None
         if varies is None:
+            if isinstance(mesh, str):
+                raise TypeError(f"{name}: without varies it is one mesh for every row, not \"{mesh}\"")
             first, rest = _mesh(mesh, name), iter(())
             n_shapes = 1
         else:
-            if isinstance(mesh, Mesh) or hasattr(mesh, "cast_to_unstructured_grid") or not isinstance(mesh, Iterable):
+            if isinstance(mesh, Mesh) or hasattr(mesh, "cast_to_unstructured_grid") or \
+                    isinstance(mesh, str) or not isinstance(mesh, Iterable):
                 raise TypeError(f"{name}: it varies, so give a mesh for each row, as a list or a generator")
             if varies == "mesh" and counts is None:
                 # A generator can give one mesh each time, which it moved, so each is kept as it is now.
                 kept = []
                 for m in mesh:
                     m = _mesh(m, name)
-                    arrays = arrays or [*m.point_data, *m.cell_data]
-                    kept.append(m.outline())
+                    if not isinstance(m, str):
+                        arrays = arrays or [*m.point_data, *m.cell_data]
+                        m = m.outline()
+                    kept.append(m)
                 mesh = kept
-                counts = [m.n_points for m in mesh], [m.n_cells for m in mesh], sum(m.cell_connectivity.size for m in mesh)
+                real = [m for m in mesh if not isinstance(m, str)]
+                counts = ([0 if isinstance(m, str) else m.n_points for m in mesh],
+                          [0 if isinstance(m, str) else m.n_cells for m in mesh], sum(m.cell_connectivity.size for m in real))
             each = iter(mesh)
-            first = next(each, None)
-            if first is not None:
-                first = _mesh(first, name)
+            # The first that is there says how many coordinates a point has.
+            for m in each:
+                m = _mesh(m, name)
+                if not isinstance(m, str):
+                    first = m
+                    break
+                reasons.append(m)
             rest = each
         rows = None if shape_of_row is None else _whole("shape_of_row", shape_of_row)
         ids = None if shape_ids is None else _whole("shape_ids", shape_ids)
@@ -261,7 +276,14 @@ class Columns:
                            n_shapes, _pointer(ids), _pointer(rows), 0 if rows is None else rows.size, _pointer(sizes[0]),
                            _pointer(sizes[1]), sizes[2])
             begun = True
+            for why in reasons:
+                self._call("gamut_writer_no_shape", b(why))
             while first is not None:
+                if isinstance(first, str):
+                    self._call("gamut_writer_no_shape", b(first))
+                    following = next(rest, None)
+                    first = None if following is None else _mesh(following, name)
+                    continue
                 points, own = _points(first)
                 self._call("gamut_writer_shape", b(first.units), first.n_points, points.shape[1], _lib.dtype_code(points),
                            _pointer(points), own[0], *_cells(first), own[1])
@@ -431,6 +453,8 @@ class Runs:
         each by name where the study has several. A declared result that is an
         array on it is taken from there; other arrays are left out, with a
         warning the first time. A mesh that is the same in every run is needed once.
+        Where every run has a mesh of its own in gamut/2, a run without one says why in its
+        place, as mesh="failed", and leaves out the results on it.
 
         In gamut/2, `row_id` numbers the run, 0, 1, 2 and so on unless given, and
         `shape_id` names the shape that several runs have, so that it is stored once:
@@ -457,8 +481,13 @@ class Runs:
         try:
             for name, value in (values or {}).items():
                 self._value(name, value)
-            for name, m in given.items():
-                self._mesh(name, _mesh(m, name or "mesh"), ids.get(name, ids.get(None)))
+            for name, given_mesh in given.items():
+                m, number = _mesh(given_mesh, name or "mesh"), ids.get(name, ids.get(None))
+                if isinstance(m, str):
+                    self._call("gamut_writer_no_mesh", b(name), b(m), number is not None,
+                               0 if number is None else _lib.int64_value(number, "shape_id"))
+                else:
+                    self._mesh(name, m, number)
             remark = self._call("gamut_writer_add", row_id is not None,
                                 0 if row_id is None else _lib.int64_value(row_id, "row_id"), ctypes.byref(got))
             if remark:

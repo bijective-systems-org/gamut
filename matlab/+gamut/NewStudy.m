@@ -56,7 +56,9 @@ classdef NewStudy < gamut.internal.Columns
             %   result that is an array on it is taken from there; other arrays
             %   are left out, with a warning the first time. A mesh that is the
             %   same in every run is needed once. Where the mesh says the units of
-            %   its points, they must be those declared.
+            %   its points, they must be those declared. Where every run has a mesh
+            %   of its own in gamut/2, a run without one says why in its place, as
+            %   mesh="failed", and leaves out the results on it.
             %
             %   In gamut/2, rowId numbers the run, 0, 1, 2 and so on unless given,
             %   and shapeId names the shape that several runs have, so that it is

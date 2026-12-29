@@ -456,7 +456,8 @@ const REASON_WORDS = ["", "not observed", "failed", "withheld", "unspecified", "
 
 Why values are missing, in words and in the shape `values` gives: "" where one is
 there, or "not observed", "failed", "withheld", "unspecified" or "not applicable".
-`gamut/1` stores no reason, so there it is "unspecified".
+`gamut/1` stores no reason, so there it is "unspecified". For the name of a mesh, why
+each row has none, or "".
 """
 function reasons(s::Readable, name; rows=nothing, row_ids=nothing, nodes=nothing, cells=nothing)
     return core(s) do h
@@ -847,8 +848,8 @@ function mesh_arrays(m::Mesh)
     return (units=m.units === nothing ? C_NULL : m.units, points=c_order(m.points), point_ids=own(:point_ids, m.n_points),
             cell_ids=own(:cell_ids, m.n_cells))
 end
-as_mesh(m::Mesh, what) = m
-as_mesh(m, what) = throw(GamutError("", "$what: a mesh is a GamutFile.Mesh, not $(typeof(m))"))
+as_mesh(m::Union{Mesh,AbstractString,Symbol}, what) = m      # or the reason why there is none, which the core checks
+as_mesh(m, what) = throw(GamutError("", "$what: a mesh is a GamutFile.Mesh, or the reason why there is none, not $(typeof(m))"))
 
 # One text per value: a category, "true" or "false" for a Bool.
 is_category(x) = is_word(x) || x isa Bool
@@ -875,7 +876,10 @@ could have a value.
 `mesh` is the mesh of the run, a `GamutFile.Mesh`, or `meshes` gives each by name where the
 study has several. A declared result that is an array on it is taken from there; other
 arrays are left out, with a warning the first time. A mesh that is the same in every
-run is needed once. In `gamut/2`, `row_id` numbers the run, 0, 1, 2 and so on unless given,
+run is needed once. Where every run has a mesh of its own in `gamut/2`, a run without one
+says why in its place, as `mesh="failed"`, and leaves out the results on it.
+
+In `gamut/2`, `row_id` numbers the run, 0, 1, 2 and so on unless given,
 and `shape_id` names the shape that several runs have, so that it is stored once: a
 number, or one by mesh name. A run that is refused leaves nothing behind.
 
@@ -933,8 +937,10 @@ function give_value(w::Writer, format, declared, name, v)
 end
 
 function give_mesh(w::Writer, format, declared, name, m, shape_id)
+    numbered, number = shape_id === nothing ? (0, 0) : (1, as_int64(shape_id, "shape_id"))
+    is_word(m) && return @put w gamut_writer_no_mesh (Cstring, Cstring, Cint, Int64) cs(name) cs(m) numbered number
     g = mesh_arrays(m)
-    @put w gamut_writer_mesh (Cstring, Ptr{UInt8}, Int64, Cint, Cint, Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}, Cint, Int64) cs(name) g.units m.n_points size(m.points, 2) DTYPE[eltype(g.points)] g.points g.point_ids m.n_cells m.celltypes m.cell_offsets length(m.cell_connectivity) m.cell_connectivity g.cell_ids (shape_id === nothing ? 0 : 1) (shape_id === nothing ? 0 : as_int64(shape_id, "shape_id"))
+    @put w gamut_writer_mesh (Cstring, Ptr{UInt8}, Int64, Cint, Cint, Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}, Cint, Int64) cs(name) g.units m.n_points size(m.points, 2) DTYPE[eltype(g.points)] g.points g.point_ids m.n_cells m.celltypes m.cell_offsets length(m.cell_connectivity) m.cell_connectivity g.cell_ids numbered number
     for (place, data) in (("node", m.point_data), ("cell", m.cell_data)), (field, v) in data
         haskey(declared, field) || (v = [0.0])            # named, for the core to say that it is left out
         v isa AbstractArray && ndims(v) > 0 || throw(GamutError("", "$field: an array on a mesh has a value per point or cell, not $(repr(v))"))
@@ -1032,8 +1038,9 @@ Adds a mesh to a study written by column, or to one being built with
 
 `mesh` is one `GamutFile.Mesh`, the same in every row. With `varies`, "points" or "mesh", it
 is a vector or an iterator of one for each row in order; or of one for each shape,
-where `shape_of_row` says which shape each row has, as a position from 1. `shape_ids` are
-your numbers for the shapes. Or `group` names a label of the rows, of the role "group",
+where `shape_of_row` says which shape each row has, as a position from 1. Where it varies
+as "mesh", the reason in place of one, such as "failed", says why there is none.
+`shape_ids` are your numbers for the shapes. Or `group` names a label of the rows, of the role "group",
 and there is one shape for each of its categories, in their order.
 
 Meshes that differ in their cells are stored one after the other, and their sizes must
@@ -1056,13 +1063,15 @@ function add_mesh!(s::Columned, name, mesh; units, varies=nothing, shape_ids=not
                              "their connectivity together"))
     if varies === nothing
         mesh isa Union{AbstractVector,Tuple} && throw(GamutError("", "$name: one mesh is the same in every row. To give several, say what varies, \"points\" or \"mesh\""))
+        is_word(mesh) && throw(GamutError("", "$name: without varies it is one mesh for every row, not $(repr(mesh))"))
         shapes = [as_mesh(mesh, name)]
     else
-        mesh isa Mesh && throw(GamutError("", "$name: it varies, so give a mesh for each row, as a vector or an iterator"))
+        mesh isa Union{Mesh,AbstractString,Symbol} && throw(GamutError("", "$name: it varies, so give a mesh for each row, as a vector or an iterator"))
         shapes = mesh
         if each_own && counts === nothing
-            shapes = Mesh[copy(as_mesh(m, name)) for m in mesh]     # an iterator can give one mesh that it moves
-            counts = ([m.n_points for m in shapes], [m.n_cells for m in shapes], sum(m -> length(m.cell_connectivity), shapes; init=0))
+            shapes = Any[is_word(as_mesh(m, name)) ? m : copy(m) for m in mesh]     # an iterator can give one mesh that it moves
+            sizes(f) = Int64[is_word(m) ? 0 : f(m) for m in shapes]
+            counts = (sizes(m -> m.n_points), sizes(m -> m.n_cells), sum(sizes(m -> length(m.cell_connectivity))))
         end
     end
     rows = shape_of_row === nothing ? nothing : one_list(shape_of_row, "shape_of_row")
@@ -1075,20 +1084,29 @@ function add_mesh!(s::Columned, name, mesh; units, varies=nothing, shape_ids=not
             rows !== nothing ? maximum(rows; init=0) : w.rows
         points === nothing || length(points) == length(cells) == n ||
             throw(GamutError("", "$name: counts has $(length(points)) numbers of points and $(length(cells)) of cells for $n shapes"))
-        next = iterate(shapes)
+        # The first mesh that is there says how many coordinates a point has.
+        next, before = iterate(shapes), String[]
+        while next !== nothing && is_word(as_mesh(next[1], name))
+            push!(before, cs(next[1]))
+            next = iterate(shapes, next[2])
+        end
         width, left = 3, String[]
         if next !== nothing
-            first = as_mesh(next[1], name)
+            first = next[1]
             width, left = size(first.points, 2), String[string(k) for d in (first.point_data, first.cell_data) for k in keys(d)]
         end
         with_tree(entries) do t
             @put w gamut_writer_begin_mesh (Cstring, Ptr{Cvoid}, Cint, Int64, Ptr{Int64}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}, Int64) cs(name) t width n orn(ids) orn(rows) len(rows) orn(points) orn(cells) corners
         end
+        function shape(m)
+            is_word(m) && return @put w gamut_writer_no_shape (Cstring,) cs(m)
+            g = mesh_arrays(m)
+            @put w gamut_writer_shape (Ptr{UInt8}, Int64, Cint, Cint, Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}) g.units m.n_points size(m.points, 2) DTYPE[eltype(g.points)] g.points g.point_ids m.n_cells m.celltypes m.cell_offsets length(m.cell_connectivity) m.cell_connectivity g.cell_ids
+        end
         end_or_drop(w) do
+            foreach(shape, before)
             while next !== nothing
-                m = as_mesh(next[1], name)
-                g = mesh_arrays(m)
-                @put w gamut_writer_shape (Ptr{UInt8}, Int64, Cint, Cint, Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{UInt8}, Ptr{Int64}, Int64, Ptr{Int64}, Ptr{Int64}) g.units m.n_points size(m.points, 2) DTYPE[eltype(g.points)] g.points g.point_ids m.n_cells m.celltypes m.cell_offsets length(m.cell_connectivity) m.cell_connectivity g.cell_ids
+                shape(as_mesh(next[1], name))
                 next = iterate(shapes, next[2])
             end
         end

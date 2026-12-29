@@ -1,5 +1,6 @@
 #include "geometry_supply.hpp"
 
+#include <algorithm>
 #include <utility>
 
 #include "names.hpp"
@@ -98,8 +99,11 @@ GeometrySupply::GeometrySupply(const Study& study, Support s, std::uint64_t refs
   }
   check_offsets(s_.geometry, instances, "geometry", path_);
   const auto sites = static_cast<hsize_t>(s_.geometry[instances]);
+  // An instance counted without sites comes with a reason later.
+  const bool reasons = study.version != Version::V3_0 &&
+                       std::adjacent_find(s_.geometry.begin(), s_.geometry.end()) != s_.geometry.end();
   check_catalog_bytes_with(study, {instances, s_.geometry.size(), sites, s_.selectors.size(),
-                                   s_.dimensions}, path_);
+                                   s_.dimensions, reasons}, path_);
   arrays_.reset(new Arrays{{spool, "gamut_points_" + s_.name, DType::Float64, {sites, width}},
                            Part<std::int64_t>(spool, "gamut_ids_" + s_.name, DType::Int64, {sites}),
                            {}, {}, {}, {}});
@@ -117,7 +121,7 @@ GeometrySupply::GeometrySupply(const Study& study, Support s, std::uint64_t refs
   a.offsets->append(&zero, 1);
 }
 
-void GeometrySupply::append(std::int64_t instance, const InstancePart& part) {
+void GeometrySupply::need_next(std::int64_t instance) const {
   const std::size_t instances = s_.instance_ids.size();
   need(next_ < instances, "X13",
        path_ + " has its " + std::to_string(instances) + " instances already", path_);
@@ -125,6 +129,24 @@ void GeometrySupply::append(std::int64_t instance, const InstancePart& part) {
        path_ + ": instance ID " + format_i64(instance) + " is given and instance ID " +
            format_i64(s_.instance_ids[next_]) + " is next; they come in catalog order",
        path_);
+}
+
+void GeometrySupply::append_none(std::int64_t instance, std::uint8_t reason) {
+  need_next(instance);
+  const std::string where = path_ + ", instance ID " + format_i64(instance);
+  need(!s_.moving(), "X13", where + " has positions; an instance of a moving support has every site", path_);
+  need(reason != kPresent && reason <= kMaxReason, "X12",
+       where + " has no sites and the reason code " + std::to_string(reason) +
+           "; the code says why, from 1 (not observed) to 5 (not applicable)", path_);
+  need(part_of(s_.geometry, next_) == 0 && (!s_.cells || part_of(s_.cells->instance_offsets, next_) == 0), "X13",
+       where + " is given without sites and was counted with some", path_);
+  reasons_.resize(next_, kPresent);
+  reasons_.push_back(reason);
+  ++next_;
+}
+
+void GeometrySupply::append(std::int64_t instance, const InstancePart& part) {
+  need_next(instance);
   const std::string where = path_ + ", instance ID " + format_i64(instance);
   const std::size_t sites =
       s_.moving() ? s_.site_ids.size() : part_of(s_.geometry, next_);
@@ -132,6 +154,7 @@ void GeometrySupply::append(std::int64_t instance, const InstancePart& part) {
        where + " is given " + std::to_string(part.sites) + " site IDs and " +
            (s_.moving() ? "takes none; the support has them" : "has " + std::to_string(sites)),
        path_);
+  need(s_.moving() || sites > 0, "X13", where + " has no sites; give the reason why in their place", path_);
   need(part.coordinates == sites * s_.dimensions, "X5",
        where + " is given " + std::to_string(part.coordinates) + " coordinates and has " +
            std::to_string(sites) + " sites of " + std::to_string(s_.dimensions),
@@ -192,6 +215,11 @@ void GeometrySupply::add_to(Study& study) {
     add_moving_support(study, std::move(s));
   } else {
     s.site_ids = a.sites->array();
+    if (!reasons_.empty()) {
+      std::vector<std::uint8_t> reasons = reasons_;
+      reasons.resize(instances, kPresent);
+      s.reasons = Array<std::uint8_t>(std::move(reasons));
+    }
     if (s.cells) {
       s.cells->ids = a.cells->array();
       s.cells->types = a.types->array();

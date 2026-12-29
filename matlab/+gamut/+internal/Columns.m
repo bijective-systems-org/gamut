@@ -20,9 +20,11 @@ classdef (Abstract) Columns < handle
             %   or a cell array, or a function that gives the mesh of row k when
             %   it is called with k, for meshes larger than memory. With
             %   shapeOfRow, which says which shape each row has as a position from
-            %   1, it is one for each shape. shapeIds are your numbers for the
-            %   shapes. Or group names a label of the rows, of the role "group",
-            %   and there is one shape for each of its categories, in their order.
+            %   1, it is one for each shape. Where it varies as "mesh", the reason
+            %   in place of one, such as "failed", says why there is none; give
+            %   them in a cell array. shapeIds are your numbers for the shapes. Or
+            %   group names a label of the rows, of the role "group", and there is
+            %   one shape for each of its categories, in their order.
             %
             %   Meshes that differ in their cells are stored one after the
             %   other, and their sizes must be known first: counts is
@@ -63,8 +65,8 @@ classdef (Abstract) Columns < handle
                 shapes = mesh;
                 if strcmp(varies, 'mesh') && isempty(counts)
                     cellfun(@(m) gamut.internal.asMesh(m, what), shapes, 'UniformOutput', false);   % each is one
-                    counts = {cellfun(@(m) m.nPoints, shapes), cellfun(@(m) m.nCells, shapes), ...
-                        sum(cellfun(@(m) numel(m.cellConnectivity), shapes))};
+                    count = @(of) cellfun(@(m) sizeOf(m, of), shapes);
+                    counts = {count(@(m) m.nPoints), count(@(m) m.nCells), sum(count(@(m) numel(m.cellConnectivity)))};
                 end
                 mesh = @(k) shapes{k};
             elseif ~isa(mesh, 'function_handle')
@@ -74,16 +76,24 @@ classdef (Abstract) Columns < handle
             if isempty(counts), counts = {[], [], 0}; end
             width = 3;
             left = {};
-            if n > 0
-                first = gamut.internal.asMesh(mesh(1), what);
-                width = size(first.points, 2);
-                left = [fieldnames(first.pointData); fieldnames(first.cellData)];
+            ready = {};       % up to the first mesh that is there, which says how many coordinates a point has
+            while numel(ready) < n && (isempty(ready) || ~isstruct(ready{end}))
+                ready{end + 1} = gamut.internal.asMesh(mesh(numel(ready) + 1), what); %#ok<AGROW>
+            end
+            if ~isempty(ready) && isstruct(ready{end})
+                width = size(ready{end}.points, 2);
+                left = [fieldnames(ready{end}.pointData); fieldnames(ready{end}.cellData)];
             end
             run('writer_begin_mesh', name, o, width, n, ids, ofRow, counts{:});
             undo = onCleanup(@() run('writer_drop'));    % nothing, once it is ended
             for k = 1:n
-                if k > 1, first = gamut.internal.asMesh(mesh(k), what); end
-                run('writer_shape', first);
+                if k <= numel(ready)
+                    m = ready{k};
+                    ready{k} = [];
+                else
+                    m = gamut.internal.asMesh(mesh(k), what);
+                end
+                run('writer_shape', m);
             end
             run('writer_end');
             if ~isempty(left)
@@ -185,6 +195,11 @@ function [v, o] = taken(o, name)
 % A setting that is no word of the declaration, [] where it is not given.
 v = gamut.internal.field(o, name, []);
 if isfield(o, name), o = rmfield(o, name); end
+end
+
+function n = sizeOf(m, of)
+% A size of a mesh, 0 for the reason why there is none.
+if isa(m, 'gamut.Mesh'), n = of(m); else, n = 0; end
 end
 
 function n = howMany(what, rows, ids, ofRow, counts, o)

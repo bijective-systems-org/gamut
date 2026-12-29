@@ -102,3 +102,194 @@ def test_late_results_do_not_contradict_it(tmp_path):
         study.add_quantity("hinge_moment", "N m", [7.0], role="result")
     first.add_results(gamut.open(tmp_path / "hinge.gamut"), 2, tmp_path / "with.gamut", missing="not applicable")
     assert gamut.open(tmp_path / "with.gamut").reasons("hinge_moment").tolist() == ["not applicable", ""]
+
+
+# --- a run without a mesh -------------------------------------------------------------------
+
+
+def square(n, **data):
+    """n x n points and their triangles."""
+    x, y = np.meshgrid(np.arange(n, dtype=float), np.arange(n, dtype=float))
+    corners = [j * n + i + c for j in range(n - 1) for i in range(n - 1) for c in (0, 1, n, 1, n + 1, n)]
+    count = len(corners) // 3
+    return gamut.Mesh(np.stack([x.ravel(), y.ravel(), 0 * x.ravel()], axis=1),
+                      ([5] * count, range(0, 3 * count + 1, 3), corners), **data)
+
+
+def designs(path, *, cells=True, **more):
+    results = {"mass": "kg", "stress": {"units": "Pa", "mesh": "part", "at": "node"}}
+    if cells:
+        results["strain"] = {"units": "1", "mesh": "part", "at": "cell"}
+    return gamut.create(path, format="gamut/2", inputs={"width": {"units": "m", "role": "design"}}, results=results,
+                        meshes={"part": {"units": "m", "varies": "mesh"}},
+                        labels={"status": {"role": "status"}},
+                        mesh_labels={"patch": {"mesh": "part", "at": "node", "categories": ["wall", "hole"]}},
+                        **more)
+
+
+def solved(n):
+    m = square(n)
+    m.point_data["stress"] = n + np.arange(n * n, dtype=float)
+    m.point_data["patch"] = ["wall"] * (n * n - 1) + ["hole"]
+    m.cell_data["strain"] = 0.5 * np.arange(m.n_cells, dtype=float)
+    return m
+
+
+def test_a_run_whose_mesher_failed(tmp_path):
+    path = tmp_path / "s.gamut"
+    # The first run is one of them: nothing is known of the mesh yet.
+    with designs(path) as study:
+        study.add_run({"width": 1.0, "mass": "failed", "status": "no mesh"}, mesh="failed")
+        study.add_run({"width": 2.0, "mass": 5.0, "status": "converged"}, mesh=solved(3))
+        study.add_run({"width": 3.0, "mass": 6.0, "status": "no mesh"}, meshes={"part": "not observed"})
+        study.add_run({"width": 4.0, "mass": 7.0, "status": "converged"}, mesh=solved(2))
+    for how in ("as_read", "whole"):
+        study = gamut.open(path) if how == "as_read" else exchange.open_study(path)
+        assert study.reasons("part").tolist() == ["failed", "", "not observed", ""]
+        assert study.reasons("part", rows=[3, 2, 2]).tolist() == ["", "not observed", "not observed"]
+        assert study.reasons("part", rows=2) == "not observed"
+        assert study.values("stress", rows=0).shape == (0,) and study.reasons("strain", rows=2).shape == (0,)
+        assert study.values("stress", rows=3).tolist() == [2, 3, 4, 5] and study.values("strain", rows=1).shape == (8,)
+        assert study.values("patch", rows=3).tolist() == ["wall", "wall", "wall", "hole"]
+    study = gamut.open(path)
+    assert study.mesh(row=1).n_points == 9
+    refused('row 0 has no part, for the reason "failed"', study.mesh, row=0)
+    refused("points and cells and no values", study.values, "part")
+    assert "rows without part" in str(study)
+
+
+def test_the_reason_is_what_the_file_says(tmp_path):
+    path = tmp_path / "s.gamut"
+    with designs(path) as study:
+        given = {"width": 1.0, "mass": "failed", "status": "no mesh"}
+        refused("not \"meshing failed\"", study.add_run, given, mesh="meshing failed")
+        refused("stress is given, and the run has no part", study.add_run, {**given, "stress": np.ones(4)}, mesh="failed")
+        refused('stress is "withheld", and the part that it is on is "failed"', study.add_run, {**given, "stress": "withheld"}, mesh="failed")
+        study.add_run({**given, "stress": "failed"}, mesh="failed")
+        refused("part is missing", study.add_run, given)      # a mesh that is forgotten is no failed one
+        refused("has no points", study.add_run, given, mesh=gamut.Mesh(np.zeros((0, 3))))
+    assert gamut.open(path).reasons("part").tolist() == ["failed"]
+    # Nothing says how many coordinates its points would have had.
+    assert gamut.open(path).describe("part").dimensions == 3
+
+
+def test_where_every_run_has_the_points(tmp_path):
+    for varies, words in ((None, "the same in every run"), ("points", 'Declare varies as "mesh"')):
+        with gamut.create(tmp_path / f"{varies}.gamut", format="gamut/2", inputs={"a": {"units": "1", "role": "design"}},
+                          results={"p": {"units": "Pa", "at": "node"}}, meshes={"part": {"units": "m", "varies": varies}}) as study:
+            refused(words, study.add_run, {"a": 1.0}, mesh="failed")
+            study.add_run({"a": 1.0, "p": np.ones(4)}, mesh=square(2))
+    with gamut.create(tmp_path / "one.gamut", inputs={"a": {"units": "1", "role": "design"}}, results={"p": {"units": "Pa", "at": "node"}},
+                      meshes={"mesh": {"units": "m", "varies": "mesh"}}) as study:
+        refused("gamut/1 has no place for a run without a mesh", study.add_run, {"a": 1.0}, mesh="failed")
+        study.add_run({"a": 1.0, "p": np.ones(4)}, mesh=square(2))
+
+
+def test_a_shape_is_missing_before_and_after_the_first_that_is_there(tmp_path):
+    with gamut.create(tmp_path / "s", format="gamut/2", results={"y": "1"}, meshes={"part": {"units": "m", "varies": "mesh"}}) as study:
+        for k, m in enumerate(("failed", gamut.Mesh(np.eye(2)), "failed")):      # of two coordinates
+            study.add_run({"y": 1.0}, mesh=m, shape_id=k % 2)
+    study = gamut.open(tmp_path / "s")
+    assert study.reasons("part").tolist() == ["failed", "", "failed"] and study.describe("part").n_shapes == 2
+
+
+def test_shapes_that_several_runs_share_can_be_missing_too(tmp_path):
+    path = tmp_path / "s.gamut"
+    with designs(path) as study:
+        for k in range(4):
+            study.add_run({"width": 1.0 + k // 2, "mass": 1.0, "status": "x"}, mesh="failed" if k < 2 else solved(3), shape_id=k // 2)
+        refused('the shape 0 has points in this run, and is "failed" in an earlier one', study.add_run,
+                {"width": 1.0, "mass": 1.0, "status": "x"}, mesh=solved(3), shape_id=0)
+        refused('is "withheld" in this run', study.add_run, {"width": 1.0, "mass": 1.0, "status": "x"}, mesh="withheld", shape_id=0)
+    study = gamut.open(path)
+    assert study.reasons("part").tolist() == ["failed", "failed", "", ""] and study.describe("part").n_shapes == 2
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_by_column(tmp_path, stream):
+    path = tmp_path / "s.gamut"
+    meshes = ["failed", square(3), "withheld", square(2)]
+    counts = ([0, 9, 0, 4], [0, 8, 0, 2], 30) if stream else None
+    with gamut.create(path, format="gamut/2", n_rows=4) as study:
+        study.add_mesh("part", (m for m in meshes) if stream else meshes, units="m", varies="mesh", counts=counts)
+        study.add_quantity("stress", "Pa", [np.zeros((1, 0)), np.ones((1, 9)), np.zeros((1, 0)), np.ones((1, 4))], mesh="part", role="result")
+    study = gamut.open(path)
+    assert study.reasons("part").tolist() == ["failed", "", "withheld", ""] and study.mesh(row=3).n_cells == 2
+    with gamut.create(tmp_path / "t.gamut", format="gamut/2", n_rows=2) as study:
+        with pytest.raises(TypeError, match="one mesh for every row"):
+            study.add_mesh("part", "failed", units="m")
+        refused("have the same points", study.add_mesh, "part", ["failed", square(2)], units="m", varies="points")
+        refused("was counted with some", study.add_mesh, "part", iter(["failed", square(2)]), units="m", varies="mesh",
+                counts=([1, 4], [0, 2], 6))
+        study.add_mesh("part", ["failed", "failed"], units="m", varies="mesh")
+    assert gamut.open(tmp_path / "t.gamut").reasons("part").tolist() == ["failed", "failed"]
+
+
+def test_runs_that_are_added_later(tmp_path):
+    def study(name, first, meshes):
+        with designs(tmp_path / name) as s:
+            for k, m in enumerate(meshes):
+                s.add_run({"width": first + k, "mass": 1.0, "status": "x"}, mesh=m, row_id=first + k)
+        return gamut.open(tmp_path / name)
+
+    whole, some, none = study("a", 0, [solved(3), solved(2)]), study("b", 2, [solved(2), "failed"]), study("c", 4, ["withheld"])
+    # In any order, and also where one of them has no mesh at all.
+    for k, order in enumerate(([whole, some, none], [none, whole, some], [some, none, whole])):
+        first, *rest = order
+        for i, more in enumerate(rest):
+            path = tmp_path / f"{k}{i}.gamut"
+            first.create_revision(more, 2 + i, path)
+            first = gamut.open(path)
+        why = dict(zip(first.row_ids.tolist(), first.reasons("part").tolist()))
+        assert why == {0: "", 1: "", 2: "", 3: "failed", 4: "withheld"}
+        assert first.values("stress", row_ids=1).tolist() == [2, 3, 4, 5] and first.mesh(row_id=2).n_cells == 2
+    # The same shape cannot have points in one file and none in the other.
+    a = tmp_path / "x"
+    with designs(a) as s:
+        s.add_run({"width": 1.0, "mass": 1.0, "status": "x"}, mesh="failed", row_id=9, shape_id=0)
+    whole = gamut.open(tmp_path / "a")
+    e = refused("has sites in the base and none (failed) in the batch", whole.create_revision, gamut.open(a), 2, tmp_path / "no")
+    assert e.rule == "R3"
+
+
+def test_late_results_beside_it(tmp_path):
+    base = tmp_path / "base"
+    with designs(base) as s:
+        s.add_run({"width": 1.0, "mass": "not observed", "status": "x"}, mesh=solved(3))
+        s.add_run({"width": 2.0, "mass": "not observed", "status": "x"}, mesh="failed")
+    base = gamut.open(base)
+    with gamut.create(tmp_path / "late", format="gamut/2", row_ids=[1, 0], computed_from_version_id=base.describe().version_id) as s:
+        s.add_quantity("width", "m", [2.0, 1.0], role="design")
+        s.add_quantity("mass", "kg", [4.0, 3.0], role="result")
+    base.add_results(gamut.open(tmp_path / "late"), 2, tmp_path / "two")
+    out = gamut.open(tmp_path / "two")
+    assert out.values("mass").tolist() == [3.0, 4.0] and out.reasons("part").tolist() == ["", "failed"]
+
+
+def test_what_a_damaged_file_could_say(tmp_path):
+    path = tmp_path / "s.gamut"
+    with designs(path, cells=False) as s:
+        s.add_run({"width": 1.0, "mass": 1.0, "status": "x"}, mesh="failed")
+        s.add_run({"width": 2.0, "mass": 1.0, "status": "x", "stress": np.ones(4)}, mesh=square(2, point_data={"patch": ["wall"] * 4}))
+    with h5py.File(path) as f:
+        assert f["gamut_reason_part"][:].tolist() == [2, 0] and f["gamut_geometry_part"][:].tolist() == [0, 0, 4]
+    for k, (codes, rule) in enumerate((([0, 0], "X12"), ([2, 2], "X12"), ([6, 0], "X12"), (None, "X13"))):
+        bad = tmp_path / f"{k}.gamut"
+        bad.write_bytes(path.read_bytes())
+        with h5py.File(bad, "r+") as f:
+            if codes is None:
+                del f["gamut_reason_part"]
+            else:
+                f["gamut_reason_part"][...] = codes
+        for call in (lambda: exchange.open_study(bad, check="all"), lambda: gamut.open(bad).reasons("part"),
+                     lambda: gamut.open(bad).values("stress", rows=1)):
+            assert refused("", call).rule == rule
+
+
+def test_a_file_for_gamut_30_has_a_mesh_in_every_run(tmp_path):
+    path = tmp_path / "s.gamut"
+    with designs(path) as s:
+        s.add_run({"width": 1.0, "mass": 1.0, "status": "x"}, mesh="failed")
+    refused("instances without sites", exchange.repack, path, tmp_path / "old", for_reader="3.0")
+    exchange.repack(path, tmp_path / "copy")
+    assert gamut.open(tmp_path / "copy").reasons("part").tolist() == ["failed"]

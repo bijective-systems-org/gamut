@@ -96,6 +96,11 @@ int gamut_exchange_write_instance(
     int64_t n_cells, const int64_t* offsets, int64_t n_offsets, const int64_t* node_ids,
     int64_t n_node_ids, gamut_error* err);
 
+/* The next instance of a changing support where it has no sites, with the
+ * reason code that says why, in the place of gamut_exchange_write_instance. */
+int gamut_exchange_write_no_instance(gamut_exchange* s, int64_t instance_id, int reason,
+                                     gamut_error* err);
+
 int gamut_exchange_finish_support(gamut_exchange* s, gamut_error* err);
 
 int gamut_exchange_discard_support(gamut_exchange* s, gamut_error* err);

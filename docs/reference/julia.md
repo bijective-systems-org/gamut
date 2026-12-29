@@ -19,6 +19,7 @@ These read and write studies of both formats.
 |---|---|
 | `with gamut.create(path, inputs=..., results=..., meshes=...) as study:` | `GamutFile.create(path; inputs=..., results=..., meshes=...) do study` |
 | `study.add_run(values, mesh=m)` | `GamutFile.add_run!(study, values; mesh=m)` |
+| `study.add_run(values, mesh="failed")`, for `gamut/2` | `GamutFile.add_run!(study, values; mesh="failed")` |
 | `with gamut.open(path, "a") as study:`, for `gamut/1` | `GamutFile.open(path; mode="a") do study`, then the same `add_run!` |
 | `study.add_mesh`, `add_quantity`, `add_label`, for a study written by column | `GamutFile.add_mesh!`, `add_quantity!`, `add_label!` |
 | `gamut.Mesh(points, cells, point_data=...)` | `GamutFile.Mesh(points, cells; point_data=...)` |

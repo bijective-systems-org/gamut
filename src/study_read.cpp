@@ -663,7 +663,8 @@ std::vector<std::pair<std::size_t, std::size_t>> segments(const Chosen& c, std::
 
 // How the values of one name lie: rows, the nodes or cells of a mesh, the rest.
 struct Layout {
-  enum class What { Quantity, Label, MeshLabel, Axis, Constant } what = What::Quantity;
+  // A mesh has no values; what can be asked is why a row has none.
+  enum class What { Quantity, Label, MeshLabel, Axis, Constant, Mesh } what = What::Quantity;
   std::string name;
   std::string place = "row";      // or "node" or "cell"
   std::string mesh;
@@ -748,10 +749,10 @@ Layout layout(const gamut_study& s, const std::string& name, std::optional<std::
         return std::string();
       }();
       if (kind.empty()) {
-        if (name == kOneMesh && !m.mesh.kind.empty()) {
-          throw Error("", "\"mesh\" is the mesh, which has points and cells and no values", name);
-        }
-        no_name(s, name);
+        if (name != kOneMesh || m.mesh.kind.empty()) no_name(s, name);
+        out.what = Layout::What::Mesh;
+        out.own_mesh = false;
+        return out;
       }
     }
     if (out.place != "row") {
@@ -795,8 +796,11 @@ Layout layout(const gamut_study& s, const std::string& name, std::optional<std::
     out.length = a->size();
     return out;
   } else {
-    if (m.find_support(name) != nullptr) {
-      throw Error("", "\"" + name + "\" is a mesh, which has points and cells and no values", name);
+    if (const ex::Support* mesh = m.find_support(name)) {
+      require(!mesh->position_fields(), "\"" + name + "\" is a mesh whose points are the values of " + mesh->position_vector +
+                                            "; ask for those, or for the reasons why some are missing", name);
+      out.what = Layout::What::Mesh;
+      return out;
     }
     if (m.find_correspondence(name) != nullptr) {
       throw Error("", "\"" + name + "\" is a correspondence between two meshes, which has pairs of points and "
@@ -866,7 +870,7 @@ Request request(const gamut_study& s, const std::string& name, const Asked& a) {
   r.l = layout(s, name, row, a.rows != nullptr, r.rows.count);
   const Layout& l = r.l;
   const auto what = l.what;
-  r.has_rows = what == Layout::What::Quantity || what == Layout::What::Label;
+  r.has_rows = what == Layout::What::Quantity || what == Layout::What::Label || what == Layout::What::Mesh;
   r.has_sites = l.place != "row" || what == Layout::What::Axis;
   if (what == Layout::What::Constant) r.has_sites = false;
   if (l.place != "row" && s.one != nullptr) {
@@ -906,6 +910,15 @@ std::size_t values_in(const std::vector<std::int64_t>& shape) {
     n *= x;
   }
   return static_cast<std::size_t>(n);
+}
+
+// The reason code of the shape that row `row` has: 0 where it has points.
+std::uint8_t why_none(const ex::Support& m, std::size_t row) {
+  std::uint8_t code = ex::kPresent;
+  if (!m.changing()) return code;
+  const std::size_t k = instance_at(m, row);   // which checks the shapes, those without a reason too
+  if (!m.reasons.empty()) m.reasons.read(k, 1, &code);
+  return code;
 }
 
 // The values at `rows` and `sites` as they are read, rising, into `out`; and
@@ -1114,6 +1127,15 @@ void read_values(const gamut_study& s, const Request& r, void* out, std::uint8_t
       return gamut_exchange_axis(s.two, index, nullptr, 0, nullptr, nullptr, 0, &length, e);
     });
     std::iota(static_cast<std::int64_t*>(out), static_cast<std::int64_t*>(out) + n, s.first);
+    return;
+  }
+  if (l.what == Layout::What::Mesh) {
+    require(out == nullptr, "\"" + l.name + "\" is a mesh, which has points and cells and no values", l.name);
+    const ex::Support* m = s.one != nullptr ? nullptr : s.study().find_support(l.name);
+    for (std::size_t i = 0; why != nullptr && i < n; ++i) {
+      const std::size_t at = r.rows.order.empty() ? i : r.rows.order[i];
+      why[i] = m == nullptr ? ex::kPresent : why_none(*m, r.rows.all ? i : static_cast<std::size_t>(r.rows.at[at]));
+    }
     return;
   }
   if (l.what == Layout::What::MeshLabel) {
@@ -1362,6 +1384,9 @@ Found find_mesh(const gamut_study& s, const char* asked, int which, std::int64_t
     std::int64_t id = 0;
     m.instance_ids.read(instance_at(m, static_cast<std::size_t>(f.row)), 1, &id);
     f.shape_id = id;
+    const std::uint8_t why = why_none(m, static_cast<std::size_t>(f.row));
+    require(why == ex::kPresent, "row " + std::to_string(f.row + s.first) + " has no " + f.name + ", for the reason \"" +
+                                     ex::reason_name(why) + "\". The reasons of " + f.name + " say it for every row", f.name);
   }
   call([&](gamut_error* e) {
     return gamut_exchange_instance_info(s.two, f.index, f.shape_id.value_or(0), &f.n_points, &f.n_cells, &f.n_corners, e);
@@ -1649,6 +1674,13 @@ Names summary(const gamut_study& s) {
       if (!q.reasons.empty()) missing.push_back(q.name);
     }
   }
+  Names without;
+  if (!one) {
+    for (const ex::Support& m : s.study().supports) {
+      if (!m.reasons.empty()) without.push_back(m.name);
+    }
+  }
+  if (!without.empty()) also.push_back("rows without " + listed(without, "or"));
   if (!missing.empty()) {
     const std::size_t n = missing.size();
     if (n > 6) missing.resize(5);

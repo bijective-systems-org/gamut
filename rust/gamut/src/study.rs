@@ -353,7 +353,9 @@ impl From<bool> for Data {
 
 // --- the mesh ------------------------------------------------------------------------
 
-/// Points, the cells that join them, and values on either.
+/// Points, the cells that join them, and values on either. A run or a row that has
+/// none, where the mesh varies as "mesh", takes the reason in its place, as
+/// `"failed".into()`, in the words of a missing result (gamut/2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mesh {
     /// points x dimensions, in C order.
@@ -380,6 +382,8 @@ pub struct Mesh {
     pub units: String,
     /// Of a mesh from a study: the stored shape it is.
     pub shape_id: Option<i64>,
+    /// Why there is no mesh, and then nothing else; empty where there is one.
+    pub missing: String,
 }
 
 impl Default for Mesh {
@@ -398,7 +402,14 @@ impl Default for Mesh {
             name: String::new(),
             units: String::new(),
             shape_id: None,
+            missing: String::new(),
         }
+    }
+}
+
+impl From<&str> for Mesh {
+    fn from(reason: &str) -> Mesh {
+        Mesh { missing: reason.into(), ..Mesh::default() }
     }
 }
 
@@ -408,6 +419,17 @@ impl Mesh {
     }
     pub fn n_cells(&self) -> usize {
         self.celltypes.len()
+    }
+    // Why there is no mesh, where that is what this says.
+    fn reason(&self, name: &str) -> Result<Option<CString>> {
+        if self.missing.is_empty() {
+            return Ok(None);
+        }
+        if self.points.is_empty() && self.celltypes.is_empty() && self.point_data.is_empty() && self.cell_data.is_empty() {
+            return c(&self.missing).map(Some);
+        }
+        let name = if name.is_empty() { "the mesh" } else { name };
+        refuse(format!("{name} is {:?} and has points, cells or values too; give one of the two", self.missing))
     }
     // C reads as many as the counts say. Returns the offsets, those of no cells
     // where there are none.
@@ -842,7 +864,8 @@ impl<'a> OpenStudy<'a> {
     }
 
     /// Why values are missing, one reason for each: [`Reason::Present`] where it is
-    /// there. gamut/1 keeps no reason, so there it is [`Reason::Unspecified`].
+    /// there. gamut/1 keeps no reason, so there it is [`Reason::Unspecified`]. For the
+    /// name of a mesh, why each row has none.
     pub fn reasons(&self, name: &str, at: impl Into<At>) -> Result<Array<Reason>> {
         let a = Asked::new(self, name, at.into())?;
         let (_, whole) = a.shape()?;
@@ -1312,7 +1335,9 @@ impl<'a> NewStudy<'a> {
     /// and in gamut/2 its reason, such as "failed". `meshes` has those of the run by name, or by "" where the
     /// study has one. A declared result that is an array on a mesh is taken from
     /// there; others are left out, and [`NewStudy::remarks`] names them. A mesh that is the
-    /// same in every run is needed once. A run that is refused leaves nothing behind.
+    /// same in every run is needed once. Where every run has a mesh of its own in gamut/2, a
+    /// run without one says why in its place, as `&[("", &"failed".into())]`, and leaves out
+    /// the results on it. A run that is refused leaves nothing behind.
     pub fn add_run(&mut self, values: &[(&str, Data)], meshes: &[(&str, &Mesh)]) -> Result<i64> {
         self.add_run_as(values, meshes, &RunIds::default())
     }
@@ -1348,9 +1373,15 @@ impl<'a> NewStudy<'a> {
             }
         }
         for (name, m) in meshes {
-            let offsets = m.checked(name)?;
-            let (n, units) = (c(name)?, c(&m.units)?);
+            let n = c(name)?;
             let shape = ids.shape_ids.iter().find(|(of, _)| of == name).map(|(_, id)| *id);
+            if let Some(why) = m.reason(name)? {
+                call(|e| unsafe {
+                    y::gamut_writer_no_mesh(w, n.as_ptr(), why.as_ptr(), c_int::from(shape.is_some()), shape.unwrap_or(0), e)
+                })?;
+                continue;
+            }
+            let (offsets, units) = (m.checked(name)?, c(&m.units)?);
             let width = int(m.dimensions, "the coordinates per point")?;
             call(|e| unsafe {
                 y::gamut_writer_mesh(w, n.as_ptr(), units.as_ptr(), count(m.n_points()), width, sys::GAMUT_FLOAT64,
@@ -1425,7 +1456,8 @@ impl<'a> NewStudy<'a> {
     pub fn add_mesh<'e>(&mut self, name: &str, mesh: &Mesh, entries: impl Into<Entries<'e>>) -> Result<()> {
         self.shapes(name, 1, |_, give| give(mesh), &entries.into(), &Shapes::default(), &Counts::default())
     }
-    /// A mesh that varies from row to row, by its shapes.
+    /// A mesh that varies from row to row, by its shapes. Where it varies as "mesh", the
+    /// reason in place of a shape, as `"failed".into()`, says why there is none.
     pub fn add_meshes<'e>(
         &mut self,
         name: &str,
@@ -1445,7 +1477,7 @@ impl<'a> NewStudy<'a> {
         self.shapes(name, shapes.len(), |k, give| give(&shapes[k]), &entries, which, &counts)
     }
     /// The same with `n` shapes, each made by `next(k)` when it is written, for one
-    /// larger than memory.
+    /// larger than memory. `counts` has 0 points and 0 cells for a shape that is not there.
     pub fn add_meshes_from<'e>(
         &mut self,
         name: &str,
@@ -1472,22 +1504,33 @@ impl<'a> NewStudy<'a> {
         if !fits(&which.shape_ids) || !fits(&counts.n_points) || counts.n_cells.len() != counts.n_points.len() {
             return refuse(format!("{name}: give a shape ID and the counts for each of the {n} shapes"));
         }
-        let begin = |dimensions: usize| -> Result<Begun> {
+        let no_shape = |why: &CStr| call(|e| unsafe { y::gamut_writer_no_shape(w, why.as_ptr(), e) });
+        // Begins the mesh, with the reasons of the shapes before the first that is there.
+        let begin = |dimensions: usize, none: &[CString]| -> Result<Begun> {
             let width = int(dimensions, "the coordinates per point")?;
             call(|e| unsafe {
                 y::gamut_writer_begin_mesh(w, called.as_ptr(), t.0, width, count(n), or_null(&which.shape_ids),
                                            or_null(&which.shape_of_row), count(which.shape_of_row.len()),
                                            or_null(&counts.n_points), or_null(&counts.n_cells), counts.n_corners, e)
             })?;
-            Ok(Begun(w))
+            let begun = Begun(w);
+            none.iter().try_for_each(|why| no_shape(why))?;
+            Ok(begun)
         };
-        // The first shape says how many coordinates a point has.
-        let (mut begun, mut left) = (None, Vec::new());
+        // That one says how many coordinates a point has.
+        let (mut begun, mut none, mut left) = (None, Vec::new(), Vec::new());
         for k in 0..n {
             each(k, &mut |m: &Mesh| {
+                if let Some(why) = m.reason(name)? {
+                    if begun.is_some() {
+                        return no_shape(&why);
+                    }
+                    none.push(why);
+                    return Ok(());
+                }
                 let (offsets, units) = (m.checked(name)?, c(&m.units)?);
                 if begun.is_none() {
-                    begun = Some(begin(m.dimensions)?);
+                    begun = Some(begin(m.dimensions, &none)?);
                     left = m.point_data.keys().chain(m.cell_data.keys()).cloned().collect();
                 }
                 let width = int(m.dimensions, "the coordinates per point")?;
@@ -1501,7 +1544,7 @@ impl<'a> NewStudy<'a> {
         }
         match begun {
             Some(begun) => begun.end()?,
-            None => begin(3)?.end()?,
+            None => begin(3, &none)?.end()?,
         }
         if !left.is_empty() {
             self.remember(format!("{name}: a mesh added by itself is stored without the arrays on it, which are {}. Add those \

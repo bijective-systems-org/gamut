@@ -1207,6 +1207,18 @@ int gamut_exchange_write_instance(gamut_exchange* s, int64_t instance_id, const 
   }
 }
 
+int gamut_exchange_write_no_instance(gamut_exchange* s, int64_t instance_id, int reason,
+                                     gamut_error* err) {
+  try {
+    clear(err);
+    need(reason >= 0 && reason <= 255, "reason " + std::to_string(reason) + " is no reason code");
+    geometry_of(s).append_none(instance_id, static_cast<std::uint8_t>(reason));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_finish_support(gamut_exchange* s, gamut_error* err) {
   try {
     const Lock lock(hdf5_mutex());

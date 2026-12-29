@@ -135,6 +135,8 @@ const std::uint8_t kUnspecified = 4;
 const std::uint8_t kNotApplicable = 5;   // from version 3.1 on
 const std::uint8_t kMaxReason = kNotApplicable;
 const std::uint8_t kMaxUnmarkedReason = kUnspecified;
+// In words, such as "not observed".
+const char* reason_name(std::uint8_t code);
 
 // Independent of the file's marking and single free-text note. The
 // key belongs to the producer. The stored type is part of the value.
@@ -248,9 +250,11 @@ struct Cells {
 // A changing support is a catalog of point sets, its instances, and a
 // choice of one per row. Instance k has the ID instance_ids[k], unique and
 // nonnegative, and the sites [geometry[k], geometry[k + 1]) of site_ids and
-// points in catalog order: at least one, their IDs unique within the
-// instance and free to recur in another. `geometry` has instances + 1
-// entries, 0 first, strictly increasing, the site count last. Row r selects
+// points in catalog order, their IDs unique within the instance and free to
+// recur in another. An instance without sites says why in `reasons`, which
+// holds one code per instance, 0 for each that has sites, and is empty where
+// all have. `geometry` has instances + 1 entries, 0 first, the site count
+// last, and only an instance without sites repeats one. Row r selects
 // the instance at the zero-based position selectors[r]; an instance may be
 // selected by many rows or by none. `row_offsets` has rows + 1 entries, 0
 // then the cumulative site counts of the selected instances: the one row
@@ -304,6 +308,7 @@ struct Support {
   // are the sites' positions, and whether `points` holds a reference shape.
   std::string position_vector = {};
   bool reference = false;
+  Array<std::uint8_t> reasons = {};   // changing only: why an instance has no sites
 
   bool position_fields() const { return kind == SupportKind::PositionFields; }
   // Its rows select instances of a catalog.
@@ -794,6 +799,7 @@ struct ChangingCounts {
   std::uint64_t cells = 0;
   std::uint64_t cell_refs = 0;
   std::uint64_t cell_samples = 0;
+  bool reasons = false;   // some instances have no sites
 };
 
 // Prospective counts of changing or moving supports by name, in place of
@@ -830,7 +836,7 @@ void check_moving_counts(const MovingCounts& c, const std::string& path);
 ChangingCounts changing_counts(const Support& s);
 // Counts any valid changing support can have, decided from the counts
 // alone: at most kMaxSites sites and so instances, at least one site per
-// instance, at most kMaxRows rows and kMaxValues sampled sites (X11); a
+// instance unless reasons say why some have none, at most kMaxRows rows and kMaxValues sampled sites (X11); a
 // width of 1 to 3 (X5); an empty catalog only without rows, no sampled site
 // without rows, and per row from one sampled site to the most one instance
 // can hold (X13). With cells: at most kMaxSites cells, kMaxValues site
@@ -852,6 +858,7 @@ struct CatalogCounts {
   std::uint64_t sites = 0;
   std::uint64_t selectors = 0;
   std::size_t dimensions = 2;
+  bool reasons = false;   // some instances have no sites
 };
 
 // Lengths any valid changing support can have, decided from the lengths

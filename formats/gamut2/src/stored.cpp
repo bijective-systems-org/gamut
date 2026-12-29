@@ -674,6 +674,7 @@ Study StoredStudy::study() {
     const auto cells = [this, i] { use_cells(i); };
     out.instance_ids = guarded<std::int64_t>(in.instance_ids, index, {}, &steps.own);
     out.geometry = guarded<std::int64_t>(in.geometry, index, {}, &steps.own);
+    out.reasons = guarded<std::uint8_t>(in.reasons, index, {}, &steps.own);
     out.selectors = guarded<std::int64_t>(in.selectors, index, {}, &steps.own);
     out.row_offsets = guarded<std::int64_t>(in.row_offsets, index, {}, &steps.own);
     out.site_ids = guarded<std::int64_t>(in.site_ids, catalog, {}, &steps.own);

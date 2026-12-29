@@ -44,16 +44,20 @@ class GeometrySupply {
   const std::string& name() const { return s_.name; }
   // The next instance, which has the ID `instance`.
   void append(std::int64_t instance, const InstancePart& part);
+  // The same for one that has no sites, with the reason code that says why.
+  void append_none(std::int64_t instance, std::uint8_t reason);
   // Once every instance is supplied: checks the support and adds it.
   void add_to(Study& study);
 
  private:
   struct Arrays;
+  void need_next(std::int64_t instance) const;
   Support s_;
   std::uint64_t refs_;
   std::string path_;
   std::size_t next_ = 0;
   std::uint64_t refs_given_ = 0;
+  std::vector<std::uint8_t> reasons_;   // from the first instance without sites on
   std::unique_ptr<Arrays> arrays_;
 };
 

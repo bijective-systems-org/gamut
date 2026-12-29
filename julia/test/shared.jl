@@ -658,6 +658,81 @@ mktempdir() do folder
         X.release(built)
     end
 
+    # --- what a run does not have, and why --------------------------------------------------
+
+    # n triangles in a row, which have n + 2 points.
+    strip(n; more...) = G.Mesh([Float64(c == 1 ? k ÷ 2 : c == 2 ? k % 2 : 0) for k in 0:n+1, c in 1:2],
+                               (fill(5, n), 1:3:3n+1, [k + c for k in 1:n for c in 0:2]); more...)
+
+    @testset "a run without a mesh" begin
+        path = joinpath(folder, "failed.gamut")
+        solved(n) = strip(n; point_data=(p=n .+ (0.0:n+1), patch=[fill("wall", n + 1); "hole"]), cell_data=(q=0.5 .* (1:n),))
+        G.create(path; format="gamut/2", results=(mass="kg", p=(units="Pa", at="node"), q=(units="1", at="cell"), flap=(units="degree",)),
+                 meshes=(part=(units="m", varies="mesh"),), mesh_labels=(patch=(at="node", categories=["wall", "hole"]),)) do study
+            run = (mass=1.0, flap="not applicable")
+            # The first run is one of them: nothing is known of the mesh yet.
+            G.add_run!(study, (mass="failed", flap=5.0); mesh="failed")
+            G.add_run!(study, run; mesh=solved(3))
+            G.add_run!(study, run; meshes=(part=:withheld,))
+            for (words, given) in (("not \"meshing failed\"", (mesh="meshing failed",)), ("part is missing", (;)), ("or the reason why there is none, not Int64", (mesh=3,)))
+                @test refused(() -> G.add_run!(study, run; given...), words)
+            end
+            @test refused(() -> G.add_run!(study, (; run..., p=ones(4)); mesh="failed"), "p is given, and the run has no part")
+            G.add_run!(study, run; mesh=solved(1))
+        end
+        G.open(path; check="all") do study
+            @test G.reasons(study, "part") == ["failed", "", "withheld", ""] && G.reasons(study, "part"; rows=3) == "withheld"
+            @test isempty(values(study, "p"; rows=1)) && isempty(G.reasons(study, "q"; rows=3)) && values(study, "p"; rows=4) == [1, 2, 3]
+            @test values(study, "patch"; rows=4) == ["wall", "wall", "hole"] && G.mesh(study; row=2).n_cells == 3
+            @test G.reasons(study, "flap") == ["", "not applicable", "not applicable", "not applicable"] && isnan(values(study, "flap"; rows=2))
+            @test refused(() -> G.mesh(study; row=1), "row 1 has no part, for the reason \"failed\"")
+        end
+        # Several runs can share a shape that is missing.
+        shared = (results=(y="1",), meshes=(part=(units="m", varies="mesh"),))
+        G.create(path * "2"; format="gamut/2", shared...) do study
+            foreach(k -> G.add_run!(study, (y=k,); mesh=k < 3 ? "failed" : strip(2), shape_id=k ÷ 3), 1:4)
+            @test refused(() -> G.add_run!(study, (y=5,); mesh=strip(2), shape_id=0), "the shape 0 has points in this run")
+        end
+        G.open(s -> (@test G.reasons(s, "part") == ["failed", "failed", "", ""] && G.describe(s, "part").n_shapes == 2), path * "2")
+        # Where each run has the same mesh, or the file no place for the reason, the core says so.
+        for (format, varies, words) in (("gamut/2", nothing, "the same in every run"), ("gamut/2", "points", "Declare varies as \"mesh\""),
+                                        ("gamut/1", "mesh", "gamut/1 has no place for a run without a mesh"))
+            one = joinpath(folder, "unmeshed.gamut")
+            declared = (results=(y="1",), meshes=(mesh=(units="m", varies),))
+            G.create(one; format, declared...) do study
+                @test refused(() -> G.add_run!(study, (y=1,); mesh="failed"), words)
+                G.add_run!(study, (y=1,); mesh=strip(2))
+            end
+            format == "gamut/1" && G.open(s -> (@test refused(() -> G.add_run!(s, (y=1,); mesh="failed"), words)), one; mode="a")
+            rm(one)
+        end
+    end
+
+    @testset "a mesh by column that some rows lack" begin
+        path = joinpath(folder, "shapes.gamut")
+        meshes = ["failed", strip(3), :withheld, strip(1)]
+        for given in ((mesh=meshes,), (mesh=(m for m in meshes), counts=([0, 5, 0, 3], [0, 3, 0, 1], 12)))
+            G.create(path; format="gamut/2", n_rows=4) do study
+                G.add_mesh!(study, "part", given.mesh; units="m", varies="mesh", counts=get(given, :counts, nothing))
+                G.add_quantity!(study, "p", "Pa", [zeros(1, 0), ones(1, 5), zeros(1, 0), ones(1, 3)]; mesh="part", role="result")
+            end
+            G.open(path; check="all") do study
+                @test G.reasons(study, "part") == ["failed", "", "withheld", ""] && G.mesh(study; row=4).n_cells == 1
+                @test G.describe(study, "part").dimensions == 2
+            end
+            rm(path)
+        end
+        G.create(path; format="gamut/2", n_rows=2) do study
+            @test refused(() -> G.add_mesh!(study, "part", "failed"; units="m"), "one mesh for every row")
+            @test refused(() -> G.add_mesh!(study, "part", "failed"; units="m", varies="mesh"), "a mesh for each row")
+            @test refused(() -> G.add_mesh!(study, "part", ["failed", strip(1)]; units="m", varies="points"), "have the same points")
+            @test refused(() -> G.add_mesh!(study, "part", ["lost", strip(1)]; units="m", varies="mesh"), "lost")
+            G.add_mesh!(study, "part", ["failed", "failed"]; units="m", varies="mesh")
+        end
+        G.open(s -> (@test G.reasons(s, "part") == ["failed", "failed"] && G.describe(s, "part").dimensions == 3), path)
+        rm(path)
+    end
+
     @testset "tasks share a study, and one may close it" begin
         path = joinpath(folder, "tasks.gamut")
         G.create(path; format="gamut/2", results=(y="1", p=(units="Pa", at="node")), meshes=(w="m",)) do study

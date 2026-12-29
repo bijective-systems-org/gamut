@@ -128,6 +128,7 @@ ChangingCounts planned_counts(const Support& base, const Support& batch, const S
   ChangingCounts c = changing_counts(base);
   c.instances += plan.added.size();
   c.sites += plan.added_sites;
+  c.reasons = c.reasons || in.reasons;
   c.rows = rows;
   c.samples += in.samples;
   c.cells += plan.added_cells;
@@ -199,6 +200,13 @@ void extend_support(Support& s, const Support& batch, const SupportPlan& plan) {
   std::vector<std::int64_t>& geometry = s.geometry.edit();
   std::vector<Group> added;
   std::size_t sites = s.site_ids.size();
+  if (!s.reasons.empty() || !batch.reasons.empty()) {
+    std::vector<std::uint8_t> reasons(s.reasons.begin(), s.reasons.end());
+    reasons.resize(ids.size(), kPresent);
+    for (const std::size_t k : plan.added) reasons.push_back(batch.reasons.empty() ? kPresent : batch.reasons[k]);
+    // One that no row of the batch brings is in the base, which then has a code too.
+    s.reasons = Array<std::uint8_t>(std::move(reasons));
+  }
   for (const std::size_t k : plan.added) {
     const Segment r = instance_sites(batch, k);
     ids.push_back(batch.instance_ids[k]);

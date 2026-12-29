@@ -268,6 +268,92 @@ void test_ids_and_shapes() {
   CHECK(refused("wing and duct", [&] { r.mesh("", gamut::row(0)); }));
 }
 
+// A mesh of its own in every run, or why there is none.
+void test_runs_without_a_mesh() {
+  const std::string path = fresh("failed.gamut");
+  const auto declared = [](const std::string& where, const char* varies) {
+    gamut::NewStudy s = gamut::create_study(fresh(where), "gamut/2");
+    s.result("mass", "kg");
+    s.result("pressure", {{"units", "Pa"}, {"mesh", "part"}, {"at", "cell"}});
+    s.mesh("part", varies == nullptr ? gamut::Entries("m") : gamut::Entries{{"units", "m"}, {"varies", varies}});
+    return s;
+  };
+  const auto solved = [](double p) {
+    gamut::Mesh m = wing(0, p);
+    m.point_data.clear();
+    return m;
+  };
+  gamut::NewStudy s = declared(path, "mesh");
+  const std::string why = "withheld";
+  CHECK(s.add_run({{"mass", "failed"}}, "failed", {10, {{"", 1}}}) == 10);     // nothing is known of the mesh yet
+  CHECK(s.add_run({{"mass", 2.0}}, solved(5), {11, {{"", 2}}}) == 11);
+  CHECK(s.add_run({{"mass", 3.0}}, {{"part", "not observed"}}, {12, {{"part", 3}}}) == 12);
+  CHECK(s.add_run({{"mass", 4.0}}, {{"part", why}}, {13, {{"part", 4}}}) == 13);
+  CHECK(s.add_run({{"mass", "failed"}}, "failed", {14, {{"", 1}}}) == 14);
+  const gamut::Run run{{"mass", 1.0}};
+  CHECK(refused("not \"meshing failed\"", [&] { s.add_run(run, "meshing failed", {15, {{"", 5}}}); }));
+  CHECK(refused("the shape 1 has points in this run, and is \"failed\"", [&] { s.add_run(run, solved(0), {15, {{"", 1}}}); }));
+  CHECK(refused("pressure is given, and the run has no part", [&] {
+    s.add_run({{"mass", 1.0}, {"pressure", Reals{1, 2}}}, "failed", {15, {{"", 5}}});
+  }));
+  CHECK(refused("has no points", [&] { s.add_run(run, "", {15, {{"", 5}}}); }));
+  CHECK(refused("give one of the two", [&] {
+    gamut::Mesh both = solved(0);
+    both.missing = "failed";
+    s.add_run(run, both, {15, {{"", 5}}});
+  }));
+  CHECK(refused("NULL", [&] { s.add_run(run, static_cast<const char*>(nullptr)); }));
+  s.close();
+  const gamut::OpenStudy r = gamut::open_study(path);
+  const auto words = [](const gamut::OpenStudy& of) {
+    Texts out;
+    for (const uint8_t code : of.reasons("part")) out.push_back(gamut::reason_word(code));
+    return out;
+  };
+  CHECK(words(r) == (Texts{"failed", "", "not observed", "withheld", "failed"}) && r.describe("part").n_shapes == 4);
+  CHECK(r.reasons("part", gamut::row(2)).shape.empty() && r.reasons("part", gamut::row_id(12))[0] == GAMUT_EXCHANGE_NOT_OBSERVED);
+  CHECK(r.values("pressure", gamut::row(0)).shape == Ints{0} && r.values("pressure", gamut::row(1)).values == (Reals{5, 6}));
+  CHECK(r.mesh("part", gamut::row(1)).missing.empty());
+  CHECK(refused("row 0 has no part, for the reason \"failed\"", [&] { r.mesh("part", gamut::row(0)); }));
+
+  CHECK(refused("the same in every run", [&] { declared("x.gamut", nullptr).add_run(run, "failed"); }));
+  CHECK(refused("Declare varies as \"mesh\"", [&] { declared("x.gamut", "points").add_run(run, "failed"); }));
+  gamut::NewStudy one = gamut::create_study("x.gamut");
+  one.mesh("mesh", {{"units", "m"}, {"varies", "mesh"}});
+  CHECK(refused("gamut/1 has no place for a run without a mesh", [&] { one.add_run({}, "failed"); }));
+
+  // By column, in a list or as they are made, also of points with two coordinates.
+  gamut::Mesh flat = solved(0);
+  flat.dimensions = 2;
+  flat.points = {0, 0, 1, 0, 0, 1, 1, 1};
+  flat.cell_data.clear();
+  const gamut::Entries varies{{"units", "m"}, {"varies", "mesh"}};
+  for (const bool made : {false, true}) {
+    gamut::NewStudy c = gamut::create_study(fresh(path), "gamut/2");
+    c.n_rows(4);
+    if (made) {
+      c.add_mesh("part", 4, [&](int64_t k) -> gamut::Mesh {
+        if (k == 1) return flat;
+        return k == 0 ? "failed" : "withheld";
+      }, varies, {}, {{0, 4, 0, 0}, {0, 2, 0, 0}, 6});
+    } else {
+      c.add_mesh("part", {"failed", flat, "withheld", why}, varies);
+    }
+    c.close();
+    const gamut::OpenStudy q = gamut::open_study(path);
+    CHECK(words(q) == (Texts{"failed", "", "withheld", "withheld"}) && q.mesh("part", gamut::row(1)).points == flat.points);
+    CHECK(q.describe("part").dimensions == 2);
+  }
+  gamut::NewStudy c = gamut::create_study(fresh(path), "gamut/2");
+  c.n_rows(2);
+  CHECK(refused("all its shapes have the same points", [&] { c.add_mesh("part", "failed", "m"); }));
+  CHECK(refused("have the same points", [&] { c.add_mesh("part", {"failed", flat}, {{"units", "m"}, {"varies", "points"}}); }));
+  CHECK(refused("not \"lost\"", [&] { c.add_mesh("part", {flat, "lost"}, varies); }));
+  c.add_mesh("part", {"failed", "failed"}, varies);
+  c.close();
+  CHECK(words(gamut::open_study(path)) == (Texts{"failed", "failed"}) && gamut::open_study(path).describe("part").dimensions == 3);
+}
+
 void test_columns() {
   const std::string path = fresh("columns.gamut");
   const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -296,7 +382,7 @@ void test_columns() {
                  gamut::Array<double>{{3, 4, 3}, Reals(36, 0.25)});
   s.add_label("case", Texts{"a", "a", "b"}, {{"role", "group"}});
   s.add_label("patch", Ints{4, 5}, {{"mesh", "wing"}, {"at", "cell"}});
-  CHECK(refused("Give reasons", [&] { s.add_quantity("x", {{"units", "1"}}, Reals{1, nan, 3}); }));
+  CHECK(refused("infinity in row 1", [&] { s.add_quantity("x", {{"units", "1"}}, Reals{1, HUGE_VAL, 3}); }));
   CHECK(refused("rows", [&] { s.add_quantity("x", {{"units", "1"}}, Reals{1, 2}); }));
   CHECK(refused("shape", [&] { s.add_quantity("x", {{"units", "1"}}, gamut::Array<double>{{3}, {1}}); }));
   CHECK(refused("add it first", [&] { s.add_quantity("x", {{"units", "1"}, {"of", "cd"}, {"statistic", "std"}}, Reals{1, 2, 3}); }));
@@ -795,6 +881,7 @@ int main() {
     test_refused_runs(format);
   }
   test_ids_and_shapes();
+  test_runs_without_a_mesh();
   test_columns();
   test_c();
   test_opening();

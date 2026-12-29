@@ -181,8 +181,27 @@ class Data {
   }
 };
 
-// Points, the cells that join them, and values on either.
+namespace detail {
+
+inline std::string words(const char* text) {
+  if (text == nullptr) throw Error("", "a text is NULL");
+  return text;
+}
+template <class T>
+using if_text = std::enable_if_t<std::is_same_v<T, std::string>, int>;
+
+}  // namespace detail
+
+// Points, the cells that join them, and values on either.  A run or a row that has
+// none, where the mesh varies as "mesh", takes the reason in its place, such as
+// "failed", in the words of a missing result (gamut/2).
 struct Mesh {
+  Mesh() = default;
+  Mesh(const char* reason) : missing(detail::words(reason)) {}
+  // A template, so that two texts in braces, a name and a reason, do not make one std::string.
+  template <class T, detail::if_text<T> = 0>
+  Mesh(const T& reason) : missing(reason) {}
+
   std::vector<double> points;                  // n_points x dimensions, in C order
   int dimensions = 3;
   std::vector<uint8_t> celltypes;              // a VTK type per cell
@@ -194,6 +213,7 @@ struct Mesh {
   // others refuses the mesh.
   std::string name, units;
   std::optional<int64_t> shape_id;
+  std::string missing;                         // why there is no mesh, and then nothing else
 
   int64_t n_points() const { return dimensions > 0 ? static_cast<int64_t>(points.size()) / dimensions : 0; }
   int64_t n_cells() const { return static_cast<int64_t>(celltypes.size()); }
@@ -302,10 +322,6 @@ int64_t whole(T v) {
     if (v > static_cast<T>(INT64_MAX)) throw Error("", std::to_string(v) + " is above the largest int64");
   }
   return static_cast<int64_t>(v);
-}
-inline std::string words(const char* text) {
-  if (text == nullptr) throw Error("", "a text is NULL");
-  return text;
 }
 
 }  // namespace detail
@@ -460,7 +476,8 @@ class OpenStudy {
     return a.read<double>(dtype, whole);
   }
   // Why values are missing: a GAMUT_EXCHANGE_* reason code for each, 0 where it is
-  // there; reason_word has the words.  gamut/1 keeps no reason.
+  // there; reason_word has the words.  gamut/1 keeps no reason.  For the name of a
+  // mesh, why each row has none.
   Array<uint8_t> reasons(const std::string& name, const At& at = {}) const {
     const Asked a(*this, name, at);
     const std::vector<int64_t> whole = a.shape().second;
@@ -792,8 +809,10 @@ class NewStudy {
 
   // One run: every input, result and label by name.  A declared result that is an
   // array on the mesh is taken from there; others are left out, and remarks()
-  // names them.  A mesh that is the same in every run is needed once.  Returns the
-  // ID of its row.  A run that is refused leaves nothing behind.
+  // names them.  A mesh that is the same in every run is needed once.  Where every
+  // run has a mesh of its own in gamut/2, a run without one says why in its place, as
+  // add_run(values, "failed"), and leaves out the results on it.  Returns the ID of
+  // its row.  A run that is refused leaves nothing behind.
   int64_t add_run(const Run& values, const RunIds& ids = {}) { return add(values, {}, ids); }
   int64_t add_run(const Run& values, const Mesh& mesh, const RunIds& ids = {}) {
     return add(values, {{std::string(), &mesh}}, ids);
@@ -822,7 +841,8 @@ class NewStudy {
   void add_mesh(const std::string& name, const Mesh& mesh, const Entries& entries) {
     add_shapes(name, 1, [&](int64_t) -> const Mesh& { return mesh; }, entries, {}, {});
   }
-  // One that varies from row to row, by its shapes.
+  // One that varies from row to row, by its shapes.  Where it varies as "mesh", the
+  // reason in place of a shape, such as "failed", says why there is none.
   void add_mesh(const std::string& name, const std::vector<Mesh>& shapes, const Entries& entries,
                 const Shapes& which = {}) {
     Counts counts;
@@ -837,7 +857,7 @@ class NewStudy {
                [&](int64_t k) -> const Mesh& { return shapes[static_cast<size_t>(k)]; }, entries, which, counts);
   }
   // The same with n shapes, each made by next(k) when it is written, for one larger
-  // than memory.
+  // than memory.  counts has 0 points and 0 cells for a shape that is not there.
   void add_mesh(const std::string& name, int64_t n, const std::function<Mesh(int64_t)>& next, const Entries& entries,
                 const Shapes& which = {}, const Counts& counts = {}) {
     Mesh held;
@@ -1022,6 +1042,13 @@ class NewStudy {
     }
     for (const auto& [name, m] : meshes) {
       const auto id = ids.shape_ids.find(name);
+      if (missing(name, *m)) {
+        call([&, &called = name, &why = m->missing](gamut_error* e) {
+          return gamut_writer_no_mesh(w_, detail::text(called), detail::text(why), id != ids.shape_ids.end() ? 1 : 0,
+                                      id != ids.shape_ids.end() ? id->second : 0, e);
+        });
+        continue;
+      }
       const std::vector<int64_t> offsets = checked(name, *m);
       call([&, &called = name, &g = *m](gamut_error* e) {
         return gamut_writer_mesh(w_, detail::text(called), detail::text(g.units), g.n_points(), g.dimensions,
@@ -1078,6 +1105,14 @@ class NewStudy {
   static void need_shape(const std::string& name, const std::vector<int64_t>& shape, size_t n) {
     if (!detail::holds(shape, n)) throw Error("", name + ": its shape does not hold its " + std::to_string(n) + " values");
   }
+  // Whether m is the reason why there is no mesh.
+  static bool missing(const std::string& name, const Mesh& m) {
+    if (m.missing.empty()) return false;
+    if (!m.points.empty() || !m.celltypes.empty() || !m.point_data.empty() || !m.cell_data.empty())
+      throw Error("", (name.empty() ? "the mesh" : name) + " is \"" + m.missing + "\" and has points, cells or values too; "
+                      "give one of the two");
+    return true;
+  }
   // C reads as many as the counts say, so the arrays of a mesh are measured here.
   // Returns its offsets, those of no cells where it has none.
   static std::vector<int64_t> checked(const std::string& name, const Mesh& m) {
@@ -1099,7 +1134,14 @@ class NewStudy {
                   const Counts& counts) {
     const Turn turn(turn_);
     const detail::Tree t = tree(entries);
-    const Mesh* first = n > 0 ? &next(0) : nullptr;
+    // The first that is there says how many coordinates a point has.
+    const Mesh* first = nullptr;
+    std::vector<std::string> none;                     // why those before it are not
+    while (first == nullptr && static_cast<int64_t>(none.size()) < n) {
+      const Mesh& g = next(static_cast<int64_t>(none.size()));
+      if (missing(name, g)) none.push_back(g.missing);
+      else first = &g;
+    }
     std::string left;                                  // the arrays on the first, which are not stored
     if (first != nullptr) {
       for (const auto* on : {&first->point_data, &first->cell_data}) {
@@ -1117,8 +1159,17 @@ class NewStudy {
                                      detail::or_null(counts.n_cells), counts.n_corners, e);
     });
     or_drop([&] {
-      for (int64_t k = 0; k < n; ++k) {
-        const Mesh& g = k == 0 ? *first : next(k);
+      const auto no_shape = [&](const std::string& why) {
+        call([&](gamut_error* e) { return gamut_writer_no_shape(w_, detail::text(why), e); });
+      };
+      for (const std::string& why : none) no_shape(why);
+      const auto from = static_cast<int64_t>(none.size());
+      for (int64_t k = from; k < n; ++k) {
+        const Mesh& g = k == from ? *first : next(k);
+        if (missing(name, g)) {
+          no_shape(g.missing);
+          continue;
+        }
         const std::vector<int64_t> offsets = checked(name, g);
         call([&](gamut_error* e) {
           return gamut_writer_shape(w_, detail::text(g.units), g.n_points(), g.dimensions, GAMUT_FLOAT64,

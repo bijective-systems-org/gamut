@@ -98,6 +98,9 @@ For a result that the run does not have, give the reason: `"not observed"`,
 | `rowId` | `gamut/2`: your number for the run. Give it for every run or for none |
 | `shapeId` | `gamut/2`: the number of a shape that several runs have, which is then stored once, or a struct with one for each mesh name |
 
+Where every run has a mesh of its own in `gamut/2`, a run without one says why in its place, as
+`mesh="failed"`, and leaves out the results on it.
+
 A run that is refused leaves nothing behind, and the study takes the next one. The points
 of a mesh from another study have units, and other units than those declared are
 refused.
@@ -118,7 +121,8 @@ to another.
 `study.addMesh(name, mesh, units="m")` adds a mesh to a study created with `nRows` or
 `rowIds`. `mesh` is one `gamut.Mesh`, the same in every row. With `varies`, `"points"` or
 `"mesh"`, it is one for each row in order: an array, a cell array, or a function that
-gives the mesh of row `k`, for meshes larger than memory.
+gives the mesh of row `k`, for meshes larger than memory. With `varies="mesh"`, a reason such as
+`"failed"` in the cell array, or from the function, says why there is none.
 
 | Setting | Meaning |
 |---|---|
@@ -206,7 +210,8 @@ Where each row has a mesh of its own, a field is read one row at a time.
 
 `study.reasons(name)` says why values are missing, with the settings of `values`: a string array
 of the size that `values` gives, `""` where there is a value. `gamut/1` stores no reason, so there
-it is `"unspecified"`. The second output has the same as `uint8` codes, 0 where there is a value.
+it is `"unspecified"`. For the name of a mesh it says why each row has none, or `""`. The second
+output has the same as `uint8` codes, 0 where there is a value.
 
 ### mesh
 

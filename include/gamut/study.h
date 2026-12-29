@@ -249,6 +249,11 @@ GAMUT_API int gamut_writer_mesh(gamut_writer* w, const char* mesh, const char* u
                                 const int64_t* cell_offsets, int64_t n_corners,
                                 const int64_t* cell_connectivity, const int64_t* cell_ids,
                                 int has_shape_id, int64_t shape_id, gamut_error* err);
+/* Or why the run has no such mesh, in the words of gamut_writer_text, where varies
+ * is "mesh" (gamut/2).  The results on it are then left out, and gamut_study_values
+ * gives the reason under the name of the mesh, one per row. */
+GAMUT_API int gamut_writer_no_mesh(gamut_writer* w, const char* mesh, const char* reason,
+                                   int has_shape_id, int64_t shape_id, gamut_error* err);
 /* An array on that mesh, at "node" or "cell".  One that is declared is the
  * run's value; others are left out, and the first time each is remarked on.
  * units, where the caller knows them and else NULL, have to be those declared. */
@@ -294,6 +299,9 @@ GAMUT_API int gamut_writer_shape(gamut_writer* w, const char* units, int64_t n_p
                                  const uint8_t* cell_types, const int64_t* cell_offsets,
                                  int64_t n_corners, const int64_t* cell_connectivity,
                                  const int64_t* cell_ids, gamut_error* err);
+/* Or why there is no such shape, where varies is "mesh" and it was counted with 0
+ * points and cells. */
+GAMUT_API int gamut_writer_no_shape(gamut_writer* w, const char* reason, gamut_error* err);
 /* A quantity, in parts: entries as for an input or result to declare, and role,
  * which is "result" for a result; without it the study does not say which it is.
  * dtype is the type of the values given, and what is stored unless entries say.

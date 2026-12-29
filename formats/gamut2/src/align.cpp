@@ -333,6 +333,17 @@ SupportPlan plan_support(const Support& base, const Support& batch, std::size_t 
     const std::optional<std::size_t> found = find_instance(at, id);
     if (found) {
       const std::string where = ", instance ID " + format_i64(id);
+      const std::uint8_t mine = base.reasons.empty() ? kPresent : base.reasons[*found];
+      const std::uint8_t other = batch.reasons.empty() ? kPresent : batch.reasons[k];
+      if (mine != other) {
+        const auto has = [](std::uint8_t code) {
+          return code == kPresent ? std::string("sites") : "none (" + std::string(reason_name(code)) + ")";
+        };
+        throw Error("R3",
+                    support_path(base.name) + where + " has " + has(mine) + " in the base and " + has(other) +
+                        " in the batch. A shape of its own needs an ID that the base does not have",
+                    support_path(base.name));
+      }
       match_sites(base, a, instance_sites(base, *found), b, theirs, true, where, index, out);
       if (cells) {
         match_cells(base, a, instance_cells(base, *found), b, their_cells, where, index,
@@ -490,6 +501,20 @@ void retype(Quantity& q, DType t) {
   q.values = t == DType::Float32 ? no_values<float>(q.values.size()) : no_values<double>(q.values.size());
 }
 
+// Whether all instances of a changing support say why they have no sites, so
+// that nothing shows how many coordinates its points have or whether it has cells.
+bool without_sites(const Support& s) { return s.site_ids.empty() && !s.reasons.empty(); }
+
+// Gives `s`, which has no sites, the width of `as` and its collection of cells, empty.
+void shape_as(const Support& as, Support& s) {
+  s.dimensions = as.dimensions;
+  if (!as.cells || s.cells) return;
+  s.cells.emplace();
+  s.cells->offsets = {0};
+  s.cells->instance_offsets = std::vector<std::int64_t>(s.instance_ids.size() + 1, 0);
+  s.cells->row_offsets = std::vector<std::int64_t>(s.selectors.size() + 1, 0);
+}
+
 template <class T>
 T* named_in(std::vector<T>& items, const std::string& name) {
   for (T& item : items) {
@@ -523,6 +548,12 @@ void reconcile(Study& base, Study& batch, std::vector<std::string>* told) {
       }
       s.instance_ids = Array<std::int64_t>(std::move(ids));
     }
+  }
+  for (Support& s : batch.supports) {
+    Support* mine = named_in(base.supports, s.name);
+    if (mine == nullptr || !s.changing() || !mine->changing()) continue;
+    if (without_sites(s)) shape_as(*mine, s);
+    else if (without_sites(*mine)) shape_as(s, *mine);
   }
   for (MeshLabel& l : batch.mesh_labels) {
     MeshLabel* mine = named_in(base.mesh_labels, l.name);

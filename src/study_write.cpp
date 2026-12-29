@@ -364,6 +364,7 @@ struct Shaped {
   std::optional<std::int64_t> shape_id;
   bool with_units = false;         // it says them, as one from a study does
   std::optional<DType> stored;     // of its points, where it was read from a file that runs are added to
+  std::uint8_t none = ex::kPresent;   // or why the run has no mesh, and this no points
 
   std::int64_t sites(const std::string& place) const { return place == "cell" ? n_cells : n_points; }
   std::vector<std::int64_t> node_ids() const {
@@ -1156,6 +1157,10 @@ void add_fixed(gamut_exchange* x, const DeclaredMesh& d, const Shaped& m, const 
 }
 
 void write_shape(gamut_exchange* x, std::int64_t id, const Shaped& m, bool whole) {
+  if (m.none != ex::kPresent) {
+    with(x, [&](auto* s, auto* e) { return gamut_exchange_write_no_instance(s, id, m.none, e); });
+    return;
+  }
   const auto bytes = as(m.points, DType::Float64);
   std::vector<double> points(bytes.size() / 8);
   if (!points.empty()) std::memcpy(points.data(), bytes.data(), bytes.size());
@@ -1220,6 +1225,7 @@ const OnMesh* on_mesh(const Shaped& m, const std::string& place, const std::stri
 // The codes a mesh label has on one mesh, by its categories.
 std::vector<std::int64_t> mesh_label_codes(const LabelGiven& l, const Shaped& m, Names& categories,
                                            std::map<std::string, std::int64_t>& at) {
+  if (m.none != ex::kPresent) return {};
   const OnMesh& o = *on_mesh(m, l.place, l.name);
   std::vector<std::int64_t> out;
   if (o.texts) {
@@ -1243,6 +1249,13 @@ std::size_t values_in(const gamut_writer& w, const Quantity& q, const Run& r,
   const auto own = r.meshes.find(q.mesh);
   const Shaped& m = own != r.meshes.end() ? *own->second : *known.at(q.mesh);
   return n * static_cast<std::size_t>(m.sites(q.place));
+}
+
+// Whether something is declared in the cells of this mesh.
+bool in_cells(const gamut_writer& w, const std::string& mesh) {
+  return std::any_of(w.quantities.begin(), w.quantities.end(),
+                     [&](const Quantity& q) { return q.mesh == mesh && q.place == "cell"; }) ||
+         std::any_of(w.labels.begin(), w.labels.end(), [&](const LabelGiven& l) { return l.mesh == mesh && l.place == "cell"; });
 }
 
 // The runs of a gamut/2 study as columns. Without runs it only checks the
@@ -1271,9 +1284,10 @@ void assemble(const gamut_writer& w, gamut_exchange* x, const std::vector<Run>& 
       continue;
     }
     const auto known = all_known.find(m.name);
-    require(known != all_known.end(),
+    // Where no run has the mesh, nothing says how many coordinates its points would have.
+    require(known != all_known.end() || (m.varies == "mesh" && !runs.empty()),
             m.name + " is declared and was never given" + (runs.empty() ? "; the study has no runs" : ""), m.name);
-    const Shaped& first = *known->second;
+    const Shaped& first = known != all_known.end() ? *known->second : point;
     if (m.varies.empty()) {
       add_fixed(x, m, first);
       show(x, m.name, m.shown);
@@ -1307,7 +1321,7 @@ void assemble(const gamut_writer& w, gamut_exchange* x, const std::vector<Run>& 
         cells.push_back(cells.back() + s->n_cells);
         corners += n64(s->connectivity.size());
       }
-      const bool any = cells.back() > 0;
+      const bool any = cells.back() > 0 || in_cells(w, m.name);
       with(x, [&](auto* s, auto* e) {
         return gamut_exchange_begin_changing_support(s, m.name.c_str(), m.units.c_str(), first.dimensions,
                                                      shape_ids.data(), n, sites.data(), n + 1,
@@ -1921,6 +1935,14 @@ std::string by_column(const gamut_writer& w) {
                          "role, with the reason where it is missing";
 }
 
+// The code of a reason that the caller gives, where `else_what` is what else could stand there.
+std::uint8_t reason_in(const std::string& word, const std::string& else_what, const std::string& path) {
+  const auto at = std::find(std::begin(kReasonWords) + 1, std::end(kReasonWords), word);
+  require(at != std::end(kReasonWords),
+          else_what + ": " + quoted(Names(std::begin(kReasonWords) + 1, std::end(kReasonWords)), "or") + ", not \"" + word + "\"", path);
+  return static_cast<std::uint8_t>(at - std::begin(kReasonWords));
+}
+
 // What to say where a label got a word that says of a result why it is missing, or "".  It can be a category as
 // any other, so it is stored.  "failed" is one of most statuses, and one that was declared is meant.
 std::string no_reason(const LabelGiven& l, const std::string& given_text) {
@@ -1999,14 +2021,16 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
     const DeclaredMesh& d = *w.mesh(name);
     Shaped& m = *given_mesh;
     const auto known = w.known.find(name);
+    const bool none = m.none != ex::kPresent;
+    if (none && known != w.known.end()) m.dimensions = known->second->dimensions;
     if (known != w.known.end() && d.varies != "mesh") {
       const Shaped& f = *known->second;
       require(m.same_cells(f), name + " has other points or cells than before. If every run has a mesh of its own, "
                                       "declare varies as \"mesh\"", name);
       require(!d.varies.empty() || m.same_points(f), [&, &called = name] { return moved(m, f, called, w.first); }, name);
     }
-    require(w.gamut1 || m.n_points > 0, name + " has no points. Every run of this study has a mesh, so one without cannot be "
-                                        "added; name it in a note, or keep such runs in a study without meshes", name);
+    require(w.gamut1 || none || m.n_points > 0, name + " has no points. For a run that has no mesh, give the reason in its "
+                                                       "place, such as \"failed\"", name);
     if (w.gamut1 && d.varies == "mesh" && w.file->writer->schema().rows > 0) {
       const bool cells = w.file->writer->schema().mesh.has_cells == 1;
       require(cells == (m.n_cells > 0), name + (cells ? " has no cells, and those of the runs before have"
@@ -2026,8 +2050,13 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
       const auto before = all.find(*m.shape_id);
       if (before != all.end()) {
         const Shaped& b = *before->second;
+        const auto is = [](const Shaped& s) {
+          return s.none == ex::kPresent ? std::string("has points") : "is \"" + std::string(kReasonWords[s.none]) + "\"";
+        };
+        require(m.none == b.none, name + ": the shape " + std::to_string(*m.shape_id) + " " + is(m) + " in this run, and " + is(b) +
+                                      " in an earlier one", name);
         // Where only the points vary, the cells and labels were compared with the first mesh's.
-        bool same = (d.varies == "points" || m.same_cells(b)) && m.same_points(b);
+        bool same = none || ((d.varies == "points" || m.same_cells(b)) && m.same_points(b));
         for (const LabelGiven& l : w.labels) {
           if (l.mesh != name || d.varies == "points") continue;
           const OnMesh *now = on_mesh(m, l.place, l.name), *then = on_mesh(b, l.place, l.name);
@@ -2046,7 +2075,7 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
     }
     // Its labels, and the arrays that are the run's values.
     for (const LabelGiven& l : w.labels) {
-      if (l.mesh != name) continue;
+      if (l.mesh != name || none) continue;
       const OnMesh* o = on_mesh(m, l.place, l.name);
       const bool first = known == w.known.end() || d.varies == "mesh";
       if (o == nullptr) {
@@ -2102,6 +2131,21 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
   }
   for (const Quantity& q : w.quantities) {
     const auto at = r.values.find(q.name);
+    const auto on = q.mesh.empty() ? r.meshes.end() : r.meshes.find(q.mesh);
+    if (on != r.meshes.end() && on->second->none != ex::kPresent) {
+      // No points and so no values: the reason stands with the shape, once.
+      const std::uint8_t why = on->second->none;
+      require(at == r.values.end() || at->second->reason != ex::kPresent,
+              q.name + " is given, and the run has no " + q.mesh + ", which is \"" + kReasonWords[why] + "\"", q.name);
+      require(at == r.values.end() || at->second->reason == why,
+              q.name + (at == r.values.end() ? "" : std::string(" is \"") + kReasonWords[at->second->reason]) + "\", and the " + q.mesh +
+                  " that it is on is \"" + kReasonWords[why] + "\". Without points there is no place for a reason of its own; "
+                  "leave it out, or say it in a label", q.name);
+      auto v = std::make_shared<Given>();
+      v->reason = why;
+      r.values[q.name] = std::move(v);
+      continue;
+    }
     if (at == r.values.end()) {
       const std::string found = elsewhere(w, r, q);
       throw Error("", q.name + (!found.empty() ? " is not where it was declared" + found
@@ -2195,39 +2239,24 @@ std::string not_stored(const std::set<std::string>& left) {
          (rest == 0 ? listed(shown) : listed(shown, ",") + " and " + std::to_string(rest) + " more");
 }
 
-// Whether something is declared in the cells of this mesh.
-bool in_cells(const gamut_writer& w, const std::string& mesh) {
-  return std::any_of(w.quantities.begin(), w.quantities.end(),
-                     [&](const Quantity& q) { return q.mesh == mesh && q.place == "cell"; }) ||
-         std::any_of(w.labels.begin(), w.labels.end(), [&](const LabelGiven& l) { return l.mesh == mesh && l.place == "cell"; });
-}
-
 // Writes a study of this run in memory, by all the rules of its file: what is accepted
 // now is not refused once every run is there.  The first run is tried so, and each that brings
 // a mesh of its own; of the others only the values are new, and those were checked.
 void rehearse(const gamut_writer& w, const Run& r) {
   auto known = w.known;
-  std::set<std::size_t> earlier;      // that this run needs beside it
   bool other = false;
   Run mine = r;
   for (const auto& [name, m] : r.meshes) {
     // The labels of a mesh that has the same cells in every run came with its first.
-    if (w.mesh(name)->varies == "mesh" || known.count(name) == 0) known[name] = m;
+    if (m->none == ex::kPresent && (w.mesh(name)->varies == "mesh" || known.count(name) == 0)) known[name] = m;
     const auto shapes = w.shapes.find(name);
     const bool again = m->shape_id && shapes != w.shapes.end() && shapes->second.count(*m->shape_id) != 0;
     if (again) mine.meshes[name] = shapes->second.at(*m->shape_id);   // stored once
     other = other || (w.mesh(name)->varies == "mesh" && !again);
-    if (w.mesh(name)->varies != "mesh" || m->n_cells > 0 || !in_cells(w, name)) continue;
-    // Some run has cells, or there is nothing that what is in them could be stored on.
-    const auto with = std::find_if(w.runs.begin(), w.runs.end(), [&, &n = name](const Run& x) { return x.meshes.at(n)->n_cells > 0; });
-    require(with != w.runs.end(), name + " has no cells, nor had that of an earlier run, and values are declared in them. "
-                                         "Add a run whose mesh has cells first", name);
-    earlier.insert(static_cast<std::size_t>(with - w.runs.begin()));
   }
   if (w.added > 0 && !other) return;
   std::vector<Run> runs{mine};
-  for (const std::size_t i : earlier) runs.push_back(w.runs[i]);
-  for (Run& x : runs) x.id.reset();   // the IDs were checked against all others
+  runs.front().id.reset();   // it was checked against all others
   Builder b;
   begin(w, b, false);
   assemble(w, b.x, runs, known, false);
@@ -2322,7 +2351,7 @@ std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::strin
   // What stays of its meshes: the first whole, and of others what differs.
   for (auto& [name, m] : r.meshes) {
     const DeclaredMesh& d = *w.mesh(name);
-    const bool first = w.known.emplace(name, m).second;
+    const bool first = m->none == ex::kPresent && w.known.emplace(name, m).second;
     if (m->shape_id && !w.gamut1) {
       const auto before = w.shapes[name].emplace(*m->shape_id, m);
       if (!before.second) {
@@ -2804,12 +2833,7 @@ int gamut_writer_text(gamut_writer* w, const char* name, const char* text, gamut
     require(q != nullptr, which + n + " is not declared; " + known_names(*w), n);
     require(!q->input(), which + n + " is an input, a number that is never missing, not \"" + t + "\"" + by_column(*w), n);
     auto v = std::make_shared<Given>();
-    for (std::uint8_t code = 1; code <= ex::kMaxReason; ++code) {
-      if (t == kReasonWords[code]) v->reason = code;
-    }
-    require(v->reason != ex::kPresent,
-            which + n + " is a number, or why there is none: \"not observed\", \"failed\", \"withheld\", "
-                        "\"unspecified\" or \"not applicable\", not \"" + t + "\"", n);
+    v->reason = reason_in(t, which + n + " is a number, or why there is none", n);
     r.values[n] = std::move(v);
   }); });
 }
@@ -2837,6 +2861,29 @@ int gamut_writer_mesh(gamut_writer* w, const char* mesh, const char* units, std:
     } catch (const Error& e) {
       throw Error(e.rule(), which + e.what(), e.path());
     }
+  }); });
+}
+
+int gamut_writer_no_mesh(gamut_writer* w, const char* mesh, const char* reason, int has_shape_id, std::int64_t shape_id,
+                         gamut_error* err) {
+  return guarded(err, [&] { piece(w, [&](Run& r) {
+    const std::string which = "run " + std::to_string(w->added + w->first) + ": ";
+    const std::string name = mesh_in(*w, given(mesh), "a mesh of the run");
+    auto m = std::make_shared<Shaped>();
+    m->none = reason_in(given(reason), which + name + " is a mesh, or why the run has none", name);
+    require(r.meshes.count(name) == 0, which + name + " is given twice", name);
+    require(!w->gamut1, which + "gamut/1 has no place for a run without a mesh. Leave the run out and say so in a note, or use "
+                                "format gamut/2", name);
+    const std::string& varies = w->mesh(name)->varies;
+    require(varies == "mesh", which + name + (varies.empty() ? " is the same in every run, so this run has it too; give the reason for "
+                                                               "each result on it"
+                                                             : " has the same points in every run, which move, so a run cannot be without "
+                                                               "them. Declare varies as \"mesh\" for runs that have none"), name);
+    m->dimensions = 3;
+    m->points = numbers(GAMUT_FLOAT64, {0, 3}, nullptr, name);
+    m->offsets = {0};
+    if (has_shape_id != 0) m->shape_id = shape_id;
+    r.meshes[name] = std::move(m);
   }); });
 }
 
@@ -3012,6 +3059,21 @@ int gamut_writer_shape(gamut_writer* w, const char* units, std::int64_t n_points
     const auto& c = column_of(of(w), gamut_writer::Column::What::Mesh, "gamut_writer_begin_mesh");
     add_shape(*w, shaped(w->first, c.mesh, units, n_points, dimensions, dtype, points, point_ids, n_cells, cell_types,
                          cell_offsets, n_corners, cell_connectivity, cell_ids));
+  });
+}
+
+int gamut_writer_no_shape(gamut_writer* w, const char* reason, gamut_error* err) {
+  return guarded(err, [&] {
+    auto& c = column_of(of(w), gamut_writer::Column::What::Mesh, "gamut_writer_begin_mesh");
+    const std::string& name = c.mesh.name;
+    const std::string shape = name + ": shape " + std::to_string(c.given + w->first);
+    const std::uint8_t why = reason_in(given(reason), shape + " is a mesh, or why there is none", name);
+    require(c.mesh.varies == "mesh", shape + " is \"" + given(reason) + "\", and all its shapes have the same points; only a mesh that varies "
+                                             "as \"mesh\" can be without them", name);
+    const auto k = static_cast<std::size_t>(c.given);
+    require(k < c.shape_ids.size(), name + " has " + std::to_string(c.shape_ids.size()) + " shapes, and another is given", name);
+    with(w->columns, [&](auto* s, auto* e) { return gamut_exchange_write_no_instance(s, c.shape_ids[k], why, e); });
+    ++c.given;
   });
 }
 

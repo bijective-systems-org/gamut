@@ -353,17 +353,6 @@ void check_reason_count(std::size_t n_codes, std::size_t n, const std::string& p
 
 bool has_reasons(const Quantity& q) { return !q.reasons.empty(); }
 
-const char* reason_name(std::uint8_t code) {
-  switch (code) {
-    case kNotObserved: return "not observed";
-    case kFailed: return "failed";
-    case kWithheld: return "withheld";
-    case kUnspecified: return "unspecified";
-    case kNotApplicable: return "not applicable";
-    default: return "unknown";
-  }
-}
-
 // --- present values of each element type -------------------------------------
 // A present value of a floating type is finite and not netCDF's default
 // fill value of that type; an int64 one is not NC_FILL_INT64. Each compares
@@ -473,7 +462,8 @@ void check_catalog_offsets(const std::vector<std::int64_t>& g, std::size_t insta
                     (strict ? "; the offsets increase strictly to the "
                             : "; the offsets do not decrease and end at the ") +
                     counted + " count " + format_i64(most) +
-                    (strict ? std::string(", each instance holding at least one ") + counted
+                    (strict ? std::string(", each instance holding at least one ") + counted +
+                                  " or a reason why it has none"
                             : std::string()),
                 path);
   }
@@ -483,10 +473,32 @@ void check_catalog_offsets(const std::vector<std::int64_t>& g, std::size_t insta
        path);
 }
 
-// The geometry of the changing support `s`: every instance holds a site.
+// The geometry of the changing support `s`: every instance holds a site, or
+// says why it has none (X12).
 void check_geometry(const Support& s, const std::string& path) {
-  check_catalog_offsets(s.geometry, s.instance_ids.size(), s.site_ids.size(), true, "geometry",
+  const std::size_t instances = s.instance_ids.size();
+  check_catalog_offsets(s.geometry, instances, s.site_ids.size(), s.reasons.empty(), "geometry",
                         "site", path);
+  if (s.reasons.empty()) return;
+  check_reason_count(s.reasons.size(), instances, path);
+  bool any = false;
+  for (std::size_t k = 0; k < instances; ++k) {
+    const std::uint8_t code = s.reasons[k];
+    const bool none = s.geometry[k + 1] == s.geometry[k];
+    any = any || none;
+    if (none ? code != kPresent && code <= kMaxReason : code == kPresent) continue;
+    throw Error("X12",
+                path + ": instance ID " + format_i64(s.instance_ids[k]) +
+                    (none ? " has no sites and the reason code " : " has sites and the reason code ") +
+                    std::to_string(code) +
+                    (none ? "; the code says why, from 1 (not observed) to 5 (not applicable)"
+                          : "; a code other than 0 says why an instance has none"),
+                path);
+  }
+  need(any, "X12",
+       path + " has reasons why instances have no sites, and every instance has sites; it then "
+              "has no reasons",
+       path);
 }
 
 // The IDs [first, last) of one instance, sorted into `out`: nonnegative and
@@ -639,12 +651,13 @@ Segment row_segment(const Support& s, const Segmentation& g, std::size_t r) {
 }
 
 // The counts of a changing support apart from its sampled sites: at least
-// one site per instance, and an empty catalog only without rows.
+// one site per instance, unless there are `reasons` why some have none, and
+// an empty catalog only without rows.
 void check_catalog_size(std::uint64_t instances, std::uint64_t sites, std::uint64_t rows,
-                        const std::string& path) {
-  need(instances <= sites, "X13",
+                        bool reasons, const std::string& path) {
+  need(reasons || instances <= sites, "X13",
        path + " has " + count_text(instances) + " instances and " + count_text(sites) +
-           " sites; each instance holds at least one",
+           " sites; each instance holds at least one, or a reason why it has none",
        path);
   need(rows == 0 || instances > 0, "X13",
        path + " has an empty catalog and " + count_text(rows) +
@@ -1254,6 +1267,17 @@ ExtentProduct QuantityShape::trailing(std::size_t from) const {
   return p;
 }
 
+const char* reason_name(std::uint8_t code) {
+  switch (code) {
+    case kNotObserved: return "not observed";
+    case kFailed: return "failed";
+    case kWithheld: return "withheld";
+    case kUnspecified: return "unspecified";
+    case kNotApplicable: return "not applicable";
+    default: return "unknown";
+  }
+}
+
 const char* support_kind_name(const Support& s) {
   switch (s.kind) {
     case SupportKind::Changing: return "changing";
@@ -1279,6 +1303,7 @@ ChangingCounts changing_counts(const Support& s) {
   c.samples = last(s.declared_samples, s.row_offsets,
                    "row offset, the count of the sites its rows select");
   c.dimensions = s.dimensions;
+  c.reasons = !s.reasons.empty();
   if (!s.cells) return c;
   c.has_cells = true;
   c.cells = s.cells->ids.size();
@@ -1289,12 +1314,13 @@ ChangingCounts changing_counts(const Support& s) {
 }
 
 void check_changing_counts(const ChangingCounts& c, const std::string& path) {
-  check_catalog_size(c.instances, c.sites, c.rows, path);
+  check_catalog_size(c.instances, c.sites, c.rows, c.reasons, path);
   check_dimensions(c.dimensions, path);
   // Each row selects one instance, of at least one site and at most the
-  // sites the others leave.
-  const std::uint64_t largest = c.instances == 0 ? 0 : c.sites - c.instances + 1;
-  need(c.samples >= c.rows && c.samples <= product(c.rows, largest), "X13",
+  // sites the others leave, or with reasons of none to all.
+  const std::uint64_t largest =
+      c.instances == 0 ? 0 : c.reasons ? c.sites : c.sites - c.instances + 1;
+  need((c.reasons || c.samples >= c.rows) && c.samples <= product(c.rows, largest), "X13",
        path + ": " + count_text(c.rows) + " rows cannot select " + count_text(c.samples) +
            " sites from " + count_text(c.instances) + " instances of " + count_text(c.sites) +
            " sites",
@@ -2168,6 +2194,10 @@ void check_support_declared(const Support& s) {
   const std::string path = support_path(s.name);
   check_name(s.name, path);
   check_units(s.units, path);
+  need(s.changing() || s.reasons.empty(), "X2",
+       path + " is a " + support_kind_name(s) + " support, whose shapes all have the same sites; "
+              "it has no reasons why they have none",
+       path);
   if (s.group) {
     need(s.selecting(), "X2",
          path + " names a group but only a moving or changing support, whose rows select "
@@ -3250,6 +3280,10 @@ void check_unmarked_counts(const MovingCounts& c, const std::string& path) {
 }
 
 void check_unmarked_kind(const Support& s) {
+  need(s.reasons.empty(), "X2",
+       support_path(s.name) + " has instances without sites and says why, which gamut/2 has from "
+                              "version 3.1 on",
+       support_path(s.name));
   need(!s.position_fields(), "X2",
        support_path(s.name) + " takes its positions from fields, which gamut/2 has from version 3.1 "
                               "on",
@@ -3530,7 +3564,7 @@ void add_changing_support(Study& study, Support s) {
 }
 
 void check_catalog_counts(const CatalogCounts& c, const std::string& path) {
-  check_catalog_size(c.instances, c.sites, c.selectors, path);
+  check_catalog_size(c.instances, c.sites, c.selectors, c.reasons, path);
   check_dimensions(c.dimensions, path);
   need(c.geometry == c.instances + 1, "X13",
        path + " has " + count_text(c.geometry) + " geometry offsets for " +

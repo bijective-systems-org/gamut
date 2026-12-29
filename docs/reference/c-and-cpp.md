@@ -40,6 +40,7 @@ does not find a 2.x core by that name.
 | `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")`, `study.set("title", "Polar")` |
 | `study.add_run(values, mesh=m)` | `study.add_run({{"gamma", 0.5}, {"cp", cp}}, m)` |
 | `study.add_run(values, meshes={"wing": m}, row_id=7)` | `study.add_run(values, std::map<std::string, gamut::Mesh>{{"wing", m}}, gamut::RunIds{7, {}})` |
+| `study.add_run(values, mesh="failed")`, `meshes={"wing": "failed"}` | `study.add_run(values, "failed")`, `study.add_run(values, {{"wing", "failed"}})` |
 | `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)`, or `study.row_ids(ids)`, then `study.add_mesh`, `add_quantity`, `add_label` |
 | `gamut.open(path, "a")`, then `add_run` | `auto study = gamut::add_to_study(path)`, then `study.add_run` |
 | `gamut.open(path)` | `gamut::open_study(path)` |
@@ -52,6 +53,7 @@ does not find a 2.x core by that name.
 | `study.values("p", rows=1, nodes=[0, 4])` | `study.values("p", gamut::row(1).nodes({0, 4}))` |
 | `study.values("status")` | `study.values<std::string>("status")` |
 | `study.reasons("cl")` | `study.reasons("cl")`: codes, whose words `gamut::reason_word` gives |
+| `study.reasons("wing")`, why rows have no such mesh | the same |
 | `study.mesh("wing", row=1)` | `study.mesh("wing", gamut::row(1))`, or `""` for the one mesh of a study |
 | `gamut.Mesh(points, cells)` | a `gamut::Mesh`, whose fields have the names of the Python ones, and `dimensions` |
 | `gamut.validate(path)` | `gamut::validate(path)`, in `gamut.hpp` |
@@ -237,7 +239,8 @@ static gamut_error err;
 [`study.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/study.h)
 declares a new study with `gamut_writer_new` and `gamut_writer_declare`, takes
 runs with `gamut_writer_run`, `_value`, `_text`, `_mesh` and `_add`, and finishes
-with `gamut_writer_finish`. `gamut_writer_add_to` adds runs to a `gamut/1` file
+with `gamut_writer_finish`. For a run without a mesh, `gamut_writer_no_mesh` takes
+the reason in place of `gamut_writer_mesh`. `gamut_writer_add_to` adds runs to a `gamut/1` file
 with the same calls. A piece of a run that is refused ends that run. Where your
 own code fails between `gamut_writer_run` and `gamut_writer_add`, call
 `gamut_writer_drop`, since a study with a run begun cannot be finished. The header

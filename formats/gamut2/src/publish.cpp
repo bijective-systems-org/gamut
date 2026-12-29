@@ -103,7 +103,8 @@ bool same_support(const Support& a, const Support& b) {
          a.instance_ids == b.instance_ids && a.geometry == b.geometry &&
          a.selectors == b.selectors && a.row_offsets == b.row_offsets &&
          same_cells(a.cells, b.cells) && a.group == b.group && a.shown == b.shown &&
-         a.position_vector == b.position_vector && a.reference == b.reference;
+         a.position_vector == b.position_vector && a.reference == b.reference &&
+         a.reasons == b.reasons;
 }
 
 bool same_axis(const Axis& a, const Axis& b) {

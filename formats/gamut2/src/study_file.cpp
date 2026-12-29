@@ -521,7 +521,8 @@ void write_part(File& f, const std::string& name, const char* kind, DType dtype,
 
 // A changing support: its instance IDs as its coordinate variable; its
 // catalog's site IDs and points on its sites dimension and its geometry on
-// its boundary dimension; a selector per row; the row offsets on the shared
+// its boundary dimension; why an instance has no sites beside its ID, where
+// some have none; a selector per row; the row offsets on the shared
 // row boundary dimension. Its quantities lie on its samples dimension.
 void write_changing(File& f, const Support& s) {
   write_coordinate(f, s.name, s.instance_ids);
@@ -544,6 +545,9 @@ void write_changing(File& f, const Support& s) {
              s.selectors, {kRow});
   write_part(f, offsets_of(s.name), kOffsetsKind, DType::Int64, {extent(s.row_offsets.size())},
              s.row_offsets, {kRowBoundaryDim});
+  if (s.reasons.empty()) return;
+  write_part(f, reasons_of(s.name), kReasonsKind, DType::UInt8, {extent(s.reasons.size())},
+             s.reasons, {s.name});
 }
 
 // The cells of a support, in the order held: their IDs as their own
@@ -2075,7 +2079,10 @@ Support Reader::read_changing_support(const std::string& name, const std::vector
   const std::string offsets = offsets_of(name);
   const DsetInfo offsets_info = layout_part(offsets, kOffsetsKind, H5T_STD_I64LE,
                                             {kRowBoundaryDim}, {n_rows + 1}, subject);
-  check_catalog_counts({instances, n_geometry, n_sites, n_rows, s.dimensions}, subject);
+  // An unmarked file has no such part, and then it is refused as unknown.
+  const bool reasons = is_marked() && unclaimed_.count(reasons_of(name)) == 1;
+  check_catalog_counts({instances, n_geometry, n_sites, n_rows, s.dimensions, reasons}, subject);
+  if (reasons) s.reasons = read_reasons(name, {name}, {instances}, subject);
 
   s.instance_ids = array<std::int64_t>(name, info, DType::Int64, subject);
   s.site_ids = array<std::int64_t>(ids, ids_info, DType::Int64, subject);

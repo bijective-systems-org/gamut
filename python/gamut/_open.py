@@ -353,7 +353,8 @@ class OpenStudy:
                 cells: Any = None) -> Any:
         """Why values are missing, in words and in the shape `values` gives: ""
         where one is there, or "not observed", "failed", "withheld", "unspecified"
-        or "not applicable". gamut/1 stores no reason, so there it is "unspecified"."""
+        or "not applicable". gamut/1 stores no reason, so there it is "unspecified".
+        For the name of a mesh, why each row has none, or ""."""
         args, drop, keep = self._asked(name, rows, row_ids, nodes, cells)
         _, shape = _shape(args)
         codes = np.empty(shape, dtype=np.uint8)

@@ -23,6 +23,7 @@ The module `gamut::study` reads and writes studies of both formats.
 | `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")?`, `study.set("title", "Polar")?` |
 | `study.add_run(values, mesh=m)` | `study.add_run(&[("gamma", 0.5.into()), ("cp", cp.into())], &[("", &m)])?` |
 | `study.add_run(values, row_id=7)` | `study.add_run_as(&values, &meshes, &RunIds { row_id: Some(7), ..Default::default() })?` |
+| `study.add_run(values, mesh="failed")`, `meshes={"wing": "failed"}` | `study.add_run(&values, &[("", &"failed".into())])?`, `&[("wing", &"failed".into())]` |
 | `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)?`, or `study.row_ids(&ids)?`, then `add_mesh`, `add_meshes`, `add_quantity`, `add_label`; `add_quantity_from` takes parts |
 | `gamut.open(path, "a")`, then `add_run` | `add_to(path)?`, then `study.add_run` |
 | `gamut.open(path)` | `open(path)?` |
@@ -33,7 +34,8 @@ The module `gamut::study` reads and writes studies of both formats.
 | `study.values("cl")` | `study.values::<f64>("cl", ..)?`: a `gamut::Array` with its `shape` |
 | `study.values("p", rows=1, nodes=[0, 4])` | `study.values::<f64>("p", row(1).nodes(&[0, 4]))?` |
 | `study.values("status")` | `study.values::<String>("status", ..)?` |
-| `study.reasons("cl")` | `study.reasons("cl", ..)?` |
+| `study.reasons("cl")` | `study.reasons("cl", ..)?`: a `Reason` for each value, whose `word()` is the text |
+| `study.reasons("wing")`, why rows have no such mesh | `study.reasons("wing", ..)?` |
 | `study.mesh("wing", row=1)` | `study.mesh("wing", row(1))?`, or `""` for the one mesh of a study |
 | `gamut.Mesh(points, cells)` | `Mesh { points, dimensions, celltypes, cell_offsets, cell_connectivity, ..Default::default() }` |
 

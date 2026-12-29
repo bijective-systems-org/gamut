@@ -6,7 +6,7 @@ tmp = fullfile(tmp, 'shared calls');
 mkdir(tmp);
 for check = {@runs, @refused_declarations, @older_create, @several_meshes, @columns, @small, @odd_names, @versions, @opening, @meshes, ...
         @nothing_of_a_refused_run, @whole_labels, @units_of_a_mesh, @runs_added, @both_ways_to_add, @vectors_by_column, @types_of_points, ...
-        @what_matlab_would_change, @ended_studies}
+        @what_matlab_would_change, @ended_studies, @runs_without_a_mesh, @meshes_that_some_rows_lack}
     check{1}(tmp, ok);
 end
 end
@@ -961,6 +961,98 @@ again = study;
 study.close();
 refused(ok, 'closed', @() again.values('y'));
 end
+
+% n triangles in a row, which have n + 2 points.
+function m = strip(n)
+k = (0:n + 1)';
+m = gamut.Mesh([floor(k / 2) mod(k, 2)], {5 * ones(1, n), 1:3:3 * n + 1, reshape([1; 2; 3] + (0:n - 1), 1, [])});
+end
+
+function runs_without_a_mesh(tmp, ok)
+path = fullfile(tmp, 'failed.gamut');
+no = @(words, f) refused(ok, words, f);
+study = gamut.create(path, format="gamut/2", results=struct('mass', 'kg', 'p', struct('units', 'Pa', 'at', 'node'), ...
+    'q', struct('units', '1', 'at', 'cell'), 'flap', 'degree'), meshes=struct('part', struct('units', 'm', 'varies', 'mesh')), ...
+    meshLabels=struct('patch', struct('at', 'node', 'categories', ["wall" "hole"])));
+% The first run is one of them: nothing is known of the mesh yet.
+study.addRun(struct('mass', 'failed', 'flap', 5), mesh='failed');
+run = struct('mass', 1, 'flap', "not applicable");
+study.addRun(run, mesh=solved(3));
+study.addRun(run, meshes=struct('part', "withheld"));
+no('not "meshing failed"', @() study.addRun(run, mesh="meshing failed"));
+no('part is missing', @() study.addRun(run));
+no('or as text the reason why there is none, not a double', @() study.addRun(run, mesh=3));
+no('p is given, and the run has no part', @() study.addRun(setfield(run, 'p', ones(4, 1)), mesh='failed')); %#ok<SFLD>
+study.addRun(run, mesh=solved(1));
+study.close();
+study = gamut.open(path, check="all");
+ok(isequal(study.reasons('part'), ["failed"; ""; "withheld"; ""]) && isequal(study.reasons('part', rows=3), "withheld"), 'why a run has no mesh');
+ok(isempty(study.values('p', rows=1)) && isempty(study.reasons('q', rows=3)) && isequal(study.values('p', rows=4), [1; 2; 3]) && ...
+    isequal(study.values('patch', rows=4), ["wall"; "wall"; "hole"]) && study.mesh(row=2).nCells == 3, 'and the runs that have one');
+[why, codes] = study.reasons('flap');
+ok(isequal(why, [""; "not applicable"; "not applicable"; "not applicable"]) && same(codes, uint8([0; 5; 5; 5])) && ...
+    isnan(study.values('flap', rows=2)), 'what does not apply to a run');
+no('row 1 has no part, for the reason "failed"', @() study.mesh(row=1));
+study.close();
+
+% Several runs can share a shape that is missing.
+path = fullfile(tmp, 'shared failures.gamut');
+study = gamut.create(path, format="gamut/2", results=struct('y', '1'), meshes=struct('part', struct('units', 'm', 'varies', 'mesh')));
+study.addRun(struct('y', 1), mesh='failed', shapeId=0);
+study.addRun(struct('y', 2), mesh='failed', shapeId=0);
+study.addRun(struct('y', 3), mesh=strip(2), shapeId=1);
+no('the shape 0 has points in this run', @() study.addRun(struct('y', 4), mesh=strip(2), shapeId=0));
+study.close();
+study = gamut.open(path);
+ok(isequal(study.reasons('part'), ["failed"; "failed"; ""]) && study.describe('part').nShapes == 2, 'a shape that is missing, once');
+study.close();
+
+% Where each run has the same mesh, or the file no place for the reason, the core says so.
+for c = {{'gamut/2', [], 'the same in every run'}, {'gamut/2', 'points', 'Declare varies as "mesh"'}, ...
+        {'gamut/1', 'mesh', 'gamut/1 has no place for a run without a mesh'}}
+    path = [tempname(tmp) '.gamut'];
+    study = gamut.create(path, format=c{1}{1}, results=struct('y', '1'), meshes=struct('mesh', struct('units', 'm', 'varies', c{1}{2})));
+    no(c{1}{3}, @() study.addRun(struct('y', 1), mesh='failed'));
+    study.addRun(struct('y', 1), mesh=strip(2));
+    study.close();
+end
+study = gamut.open(path, mode="a");
+no('gamut/1 has no place for a run without a mesh', @() study.addRun(struct('y', 1), mesh='failed'));
+study.close();
+end
+function m = solved(n)
+m = strip(n);
+m.pointData = struct('p', n + (0:n + 1)', 'patch', [repmat("wall", n + 1, 1); "hole"]);
+m.cellData = struct('q', 0.5 * (1:n));
+end
+
+function meshes_that_some_rows_lack(tmp, ok)
+no = @(words, f) refused(ok, words, f);
+meshes = {'failed', strip(3), "withheld", strip(1)};
+for given = {{meshes}, {@(k) meshes{k}}, {@(k) meshes{k}, 'counts', {[0 5 0 3], [0 3 0 1], 12}}}
+    path = [tempname(tmp) '.gamut'];
+    study = gamut.create(path, format="gamut/2", nRows=4);
+    study.addMesh('part', given{1}{1}, 'units', 'm', 'varies', 'mesh', given{1}{2:end});
+    study.addQuantity('p', 'Pa', {zeros(0, 1), ones(5, 1), zeros(0, 1), ones(3, 1)}, mesh='part', role='result');
+    study.close();
+    study = gamut.open(path, check="all");
+    ok(isequal(study.reasons('part'), ["failed"; ""; "withheld"; ""]) && study.mesh(row=4).nCells == 1 && ...
+        study.describe('part').dimensions == 2, 'why some rows have no mesh, by column');
+    study.close();
+end
+path = fullfile(tmp, 'none.gamut');
+study = gamut.create(path, format="gamut/2", nRows=2);
+no('give one gamut.Mesh', @() study.addMesh('part', 'failed', units='m'));
+no('a gamut.Mesh for each row', @() study.addMesh('part', 'failed', units='m', varies='mesh'));
+no('have the same points', @() study.addMesh('part', {'failed', strip(1)}, units='m', varies='points'));
+no('lost', @() study.addMesh('part', {'lost', strip(1)}, units='m', varies='mesh'));
+study.addMesh('part', {'failed', 'failed'}, units='m', varies='mesh');
+study.close();
+study = gamut.open(path);
+ok(isequal(study.reasons('part'), ["failed"; "failed"]) && study.describe('part').dimensions == 3, 'no row has the mesh');
+study.close();
+end
+
 function v = closes(study, k)
 v = k;
 if k == 2, delete(study); end

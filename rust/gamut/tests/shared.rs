@@ -213,6 +213,108 @@ fn ids_shapes_and_studies_given_up() {
     assert_eq!((zone.shape, zone.values), (vec![], vec!["out".to_string()]));
 }
 
+// Why each row has no such mesh, in words.
+fn why(s: &study::OpenStudy, name: &str) -> Vec<&'static str> {
+    s.reasons(name, ..).unwrap().values.into_iter().map(Reason::word).collect()
+}
+
+#[test]
+fn a_run_without_a_mesh_says_why() {
+    let folder = Folder::new("no-mesh");
+    let path = folder.path("runs");
+    let varies = |what: &str| [("units", "m".into()), ("varies", what.into())];
+    let declared = |path: &str, varies: Option<&str>| {
+        let mut s = study::create(path, "gamut/2").unwrap();
+        s.result("mass", "kg").unwrap();
+        s.result("pressure", &[("units", "Pa".into()), ("mesh", "part".into()), ("at", "cell".into())]).unwrap();
+        let mut entries = vec![("units", "m".into())];
+        entries.extend(varies.map(|v| ("varies", v.into())));
+        s.mesh("part", &entries).unwrap();
+        s
+    };
+    let solved = |p: f64| {
+        let mut m = wing(0.0, p);
+        m.point_data.clear();
+        m
+    };
+    let mass = |kg: f64| [("mass", Data::from(kg))];
+    let mut s = declared(&path, Some("mesh"));
+    // Nothing is known of the mesh yet.
+    assert_eq!(s.add_run(&[("mass", "failed".into())], &[("", &"failed".into())]).unwrap(), 0);
+    assert_eq!(s.add_run(&mass(2.0), &[("", &solved(5.0))]).unwrap(), 1);
+    assert_eq!(s.add_run(&mass(3.0), &[("part", &"not observed".into())]).unwrap(), 2);
+    assert_eq!(s.add_run(&mass(4.0), &[("", &"not applicable".into())]).unwrap(), 3);
+    let both = Mesh { missing: "failed".into(), ..solved(0.0) };
+    for (what, m) in [("not \"meshing failed\"", "meshing failed".into()), ("has no points", "".into()), ("give one of the two", both)] {
+        let said = refused(s.add_run(&mass(1.0), &[("", &m)]));
+        assert!(said.contains(what), "{said}");
+    }
+    let given = [("mass", 1.0.into()), ("pressure", vec![1.0, 2.0].into())];
+    assert!(refused(s.add_run(&given, &[("", &"failed".into())])).contains("pressure is given, and the run has no part"));
+    s.close().unwrap();
+    let r = study::open(&path).unwrap();
+    assert_eq!(why(&r, "part"), ["failed", "", "not observed", "not applicable"]);
+    assert_eq!(r.reasons("part", row(2)).unwrap(), Array { shape: vec![], values: vec![Reason::NotObserved] });
+    assert_eq!(r.values::<f64>("pressure", row(0)).unwrap().shape, [0]);
+    assert_eq!(r.values::<f64>("pressure", row(1)).unwrap().values, [5.0, 6.0]);
+    assert!(refused(r.mesh("part", row(0))).contains("row 0 has no part, for the reason \"failed\""));
+
+    // Runs that share a shape share its reason.
+    let mut s = declared(&folder.path("shared"), Some("mesh"));
+    for (m, id) in [("failed".into(), 7), ("failed".into(), 7), (solved(1.0), 8)] {
+        let ids = RunIds { shape_ids: &[("", id)], ..Default::default() };
+        s.add_run_as(&mass(1.0), &[("", &m)], &ids).unwrap();
+    }
+    let ids = RunIds { shape_ids: &[("", 7)], ..Default::default() };
+    let said = refused(s.add_run_as(&mass(1.0), &[("", &solved(1.0))], &ids));
+    assert!(said.contains("the shape 7 has points in this run, and is \"failed\""), "{said}");
+    s.close().unwrap();
+    let r = study::open(&folder.path("shared")).unwrap();
+    assert_eq!((why(&r, "part"), r.describe("part").unwrap().n_shapes), (vec!["failed", "failed", ""], Some(2)));
+
+    for (varies, what) in [(None, "the same in every run"), (Some("points"), "Declare varies as \"mesh\"")] {
+        let mut s = declared(&folder.path("same"), varies);
+        assert!(refused(s.add_run(&mass(1.0), &[("", &"failed".into())])).contains(what));
+    }
+    let mut one = study::create(&folder.path("one"), "gamut/1").unwrap();
+    one.mesh("mesh", &varies("mesh")).unwrap();
+    assert!(refused(one.add_run(&[], &[("", &"failed".into())])).contains("gamut/1 has no place for a run without a mesh"));
+
+    // By column, in a list or as they are made, also of points with two coordinates.
+    let flat = Mesh {
+        points: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        dimensions: 2,
+        celltypes: vec![5],
+        cell_offsets: vec![0, 3],
+        cell_connectivity: vec![0, 1, 2],
+        ..Mesh::default()
+    };
+    let all = ["failed".into(), flat.clone(), "withheld".into()];
+    let which = Shapes::default();
+    for made in [false, true] {
+        let path = folder.path(&format!("columns-{made}"));
+        let mut s = study::create(&path, "gamut/2").unwrap();
+        s.n_rows(3).unwrap();
+        if made {
+            let counts = study::Counts { n_points: vec![0, 3, 0], n_cells: vec![0, 1, 0], n_corners: 3 };
+            s.add_meshes_from("part", 3, |k| all[k].clone(), &varies("mesh"), &which, &counts).unwrap();
+        } else {
+            s.add_meshes("part", &all, &varies("mesh"), &which).unwrap();
+        }
+        assert!(refused(s.add_mesh("x", &"failed".into(), "m")).contains("all its shapes have the same points"));
+        let moving = s.add_meshes("x", &["failed".into(), flat.clone(), flat.clone()], &varies("points"), &which);
+        assert!(refused(moving).contains("have the same points"));
+        let lost = s.add_meshes("x", &[flat.clone(), "lost".into(), flat.clone()], &varies("mesh"), &which);
+        assert!(refused(lost).contains("not \"lost\""));
+        s.add_meshes("none", &["failed".into(), "failed".into(), "failed".into()], &varies("mesh"), &which).unwrap();
+        s.close().unwrap();
+        let r = study::open(&path).unwrap();
+        assert_eq!((why(&r, "part"), why(&r, "none")), (vec!["failed", "", "withheld"], vec!["failed"; 3]));
+        assert_eq!((r.mesh("part", row(1)).unwrap().points, r.describe("part").unwrap().dimensions), (flat.points.clone(), Some(2)));
+        assert_eq!(r.describe("none").unwrap().dimensions, Some(3));
+    }
+}
+
 #[test]
 fn columns() {
     let folder = Folder::new("columns");
@@ -238,9 +340,9 @@ fn columns() {
     s.add_label("case", &["a", "a", "b"], &[("role", "group".into())]).unwrap();
     s.add_label_numbers("patch", &[4, 5], &[("mesh", "wing".into()), ("at", "cell".into())]).unwrap();
     let three: Array<f64> = vec![1.0, 2.0, 3.0].into();
-    let missing: Array<f64> = vec![1.0, f64::NAN, 3.0].into();
+    let infinite: Array<f64> = vec![1.0, f64::INFINITY, 3.0].into();
     for (what, result) in [
-        ("Give reasons", s.add_quantity("x", &[units("1")], &missing, &[])),
+        ("infinity in row 1", s.add_quantity("x", &[units("1")], &infinite, &[])),
         ("rows", s.add_quantity::<f64>("x", &[units("1")], &vec![1.0, 2.0].into(), &[])),
         ("shape", s.add_quantity("x", &[units("1")], &Array { shape: vec![3], values: vec![1.0] }, &[])),
         ("a reason for each", s.add_quantity("x", &[units("1")], &three, &[Reason::Present])),

@@ -40,7 +40,8 @@ classdef (Abstract) Reads < handle
             %   values gives and with its settings: "" where one is there, or
             %   "not observed", "failed", "withheld", "unspecified" or "not
             %   applicable". gamut/1 stores no reason, so there it is
-            %   "unspecified". codes are the same as the uint8 codes of
+            %   "unspecified". For the name of a mesh, why each row has none, or
+            %   "". codes are the same as the uint8 codes of
             %   gamutexchange, 0 where a value is there.
             [v, codes] = s.ask('study_reasons', name, part(varargin, 'reasons'));
         end
