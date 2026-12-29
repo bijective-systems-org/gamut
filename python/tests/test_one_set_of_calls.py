@@ -839,7 +839,7 @@ def test_what_numpy_and_python_would_change(tmp_path):
     with gamut.create(tmp_path / "s", format="gamut/2", n_rows=3, axes={"f": ([1, 2], "Hz")}) as study:
         study.add_mesh("w", gamut.Mesh(np.zeros((3, 2))), units="m")
         for what, name, values, words in (("masked", "x", masked, {}), ("reason", "x", [1.0, NAN, 2.0], {"reasons": [None, "failed", None]}),
-                                          ("0 to 4", "x", [1.0, 2.0, 3.0], {"reasons": [0, -1, 0]}),
+                                          ("0 to 5", "x", [1.0, 2.0, 3.0], {"reasons": [0, -1, 0]}),
                                           ("in row 2, node 1 .*reason why", "x", iter([np.zeros((2, 3)), (np.ones((1, 3)), [["", "failed", ""]])]),
                                            {"mesh": "w"})):
             with pytest.raises(gamut.GamutError, match=what):

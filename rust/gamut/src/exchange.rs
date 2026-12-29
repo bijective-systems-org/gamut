@@ -267,10 +267,12 @@ pub enum Reason {
     Failed = x::GAMUT_EXCHANGE_FAILED as u8,
     Withheld = x::GAMUT_EXCHANGE_WITHHELD as u8,
     Unspecified = x::GAMUT_EXCHANGE_UNSPECIFIED as u8,
+    /// The run has nothing there that could have a value.
+    NotApplicable = x::GAMUT_EXCHANGE_NOT_APPLICABLE as u8,
 }
 
 impl Reason {
-    /// "not observed", "failed", "withheld" or "unspecified"; "" for `Present`.
+    /// "not observed", "failed", "withheld", "unspecified" or "not applicable"; "" for `Present`.
     pub fn word(self) -> &'static str {
         match self {
             Reason::Present => "",
@@ -278,6 +280,7 @@ impl Reason {
             Reason::Failed => "failed",
             Reason::Withheld => "withheld",
             Reason::Unspecified => "unspecified",
+            Reason::NotApplicable => "not applicable",
         }
     }
     pub(crate) fn of(code: u8) -> Result<Reason> {
@@ -287,6 +290,7 @@ impl Reason {
             Reason::Failed,
             Reason::Withheld,
             Reason::Unspecified,
+            Reason::NotApplicable,
         ]
         .into_iter()
         .find(|&r| r as u8 == code)

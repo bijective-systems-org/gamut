@@ -559,7 +559,7 @@ mktempdir() do folder
         @test refused(() -> G.open(joinpath(folder, "added.gamut"); mode="w"), "mode is")
         study = two(; n_rows=2)
         @test refused(() -> G.add_quantity!(study, "x", "1", "failed"), "array of numbers") && refused(() -> G.add_quantity!(study, "x", "1", (a=1,)), "x")
-        @test refused(() -> G.add_quantity!(study, "x", "1", [1.0, NaN]; reasons=["", 9]), "0 to 4") && refused(() -> G.add_quantity!(study, "x", "1", [1.0, NaN]; reasons="failed"), "size")
+        @test refused(() -> G.add_quantity!(study, "x", "1", [1.0, NaN]; reasons=["", 9]), "0 to 5") && refused(() -> G.add_quantity!(study, "x", "1", [1.0, NaN]; reasons="failed"), "size")
         @test refused(() -> G.add_quantity!(study, "x", "1", [(1.0, 2.0), (3.0, 4.0)]), "as a matrix")
         for lost in 1:15                                # none of these was closed, and none has a run
             GC.gc(false)

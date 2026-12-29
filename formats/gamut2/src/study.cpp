@@ -359,6 +359,7 @@ const char* reason_name(std::uint8_t code) {
     case kFailed: return "failed";
     case kWithheld: return "withheld";
     case kUnspecified: return "unspecified";
+    case kNotApplicable: return "not applicable";
     default: return "unknown";
   }
 }
@@ -401,8 +402,8 @@ void check_typed_value(T v, std::uint8_t code, std::uint64_t index, const std::s
     throw Error("X12",
                 path + ": value " + std::to_string(index) + " has the reason code " +
                     std::to_string(code) +
-                    "; a code is 0 (present), 1 (not observed), 2 (failed), 3 (withheld) or "
-                    "4 (unspecified)",
+                    "; a code is 0 (present), 1 (not observed), 2 (failed), 3 (withheld), "
+                    "4 (unspecified) or 5 (not applicable)",
                 path);
   }
   if constexpr (std::is_integral<T>::value) {
@@ -3326,6 +3327,12 @@ void check_unmarked(const Study& study) {
              " bytes. In a file for 3.0 it has at most " + std::to_string(kMaxUnmarkedMethodBytes) +
              "; more needs version 3.1 of gamut/2",
          quantity_path(q.name));
+    q.reasons.each_block([&](std::size_t, const std::uint8_t* codes, std::size_t n) {
+      need(std::none_of(codes, codes + n, [](std::uint8_t c) { return c > kMaxUnmarkedReason; }), "X12",
+           quantity_path(q.name) + " has values that are missing because they are not applicable, a reason that "
+                                   "gamut/2 has from version 3.1 on",
+           quantity_path(q.name));
+    });
   }
   if (study.attribution) {
     need(!study.metadata.note && !study.metadata.has_description() &&

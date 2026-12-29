@@ -36,7 +36,7 @@ namespace {
 using Names = std::vector<std::string>;
 using Shape = std::vector<std::int64_t>;
 
-const char* const kReasonWords[] = {"", "not observed", "failed", "withheld", "unspecified"};
+const char* const kReasonWords[] = {"", "not observed", "failed", "withheld", "unspecified", "not applicable"};
 
 std::string quoted(const Names& items, const char* last = "and") {
   Names out;
@@ -2113,12 +2113,12 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
     Given& v = *at->second;
     // In gamut/1 one NaN is how a run says that it has no value of a result, also of a field.
     if (w.gamut1 && !q.input() && v.reason == ex::kPresent && v.values.shape.empty() && std::isnan(v.values.real(0))) {
-      v.reason = ex::kMaxReason;
+      v.reason = ex::kUnspecified;
     }
     if (v.reason != ex::kPresent) {
       require(!q.input(), q.name + " is an input, which is never missing" + by_column(w), q.name);
       require(q.dtype != DType::Int64, q.name + " is int64, which has no missing values; declare it as float64", q.name);
-      require(!w.gamut1 || v.reason == ex::kMaxReason,
+      require(!w.gamut1 || v.reason == ex::kUnspecified,
               q.name + ": gamut/1 has no place for why a value is missing, \"" + kReasonWords[v.reason] +
                   "\". Give NaN, and say it in a label; or use format gamut/2, which keeps the reason", q.name);
       continue;
@@ -2808,8 +2808,8 @@ int gamut_writer_text(gamut_writer* w, const char* name, const char* text, gamut
       if (t == kReasonWords[code]) v->reason = code;
     }
     require(v->reason != ex::kPresent,
-            which + n + " is a number, or why there is none: \"not observed\", \"failed\", \"withheld\" or "
-                        "\"unspecified\", not \"" + t + "\"", n);
+            which + n + " is a number, or why there is none: \"not observed\", \"failed\", \"withheld\", "
+                        "\"unspecified\" or \"not applicable\", not \"" + t + "\"", n);
     r.values[n] = std::move(v);
   }); });
 }

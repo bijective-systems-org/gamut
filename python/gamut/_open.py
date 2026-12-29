@@ -16,7 +16,7 @@ from ._lib import GamutError, b, call
 from ._mesh import Mesh, _Data
 
 # Why a value is missing, by the code the core gives; "" where it is there.
-REASONS = np.array(["", "not observed", "failed", "withheld", "unspecified"])
+REASONS = np.array(["", "not observed", "failed", "withheld", "unspecified", "not applicable"])
 _DTYPES = {_lib.GAMUT_FLOAT64: np.float64, _lib.GAMUT_FLOAT32: np.float32, _lib.GAMUT_INT64: np.int64}
 _TEXT = 0
 _OF_ALL, _OF_ROW, _OF_SHAPE, _REFERENCE = range(4)
@@ -352,8 +352,8 @@ class OpenStudy:
     def reasons(self, name: str, *, rows: Any = None, row_ids: Any = None, nodes: Any = None,
                 cells: Any = None) -> Any:
         """Why values are missing, in words and in the shape `values` gives: ""
-        where one is there, or "not observed", "failed", "withheld" or
-        "unspecified". gamut/1 stores no reason, so there it is "unspecified"."""
+        where one is there, or "not observed", "failed", "withheld", "unspecified"
+        or "not applicable". gamut/1 stores no reason, so there it is "unspecified"."""
         args, drop, keep = self._asked(name, rows, row_ids, nodes, cells)
         _, shape = _shape(args)
         codes = np.empty(shape, dtype=np.uint8)

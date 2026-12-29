@@ -57,10 +57,10 @@ NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
 LONG_NAME_SIZE = 1025  # GAMUT_EXCHANGE_LONG_NAME_SIZE
 TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
 SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 3, 4, 5, 6
-# GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD, _UNSPECIFIED
-PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0, 1, 2, 3, 4
+# GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD, _UNSPECIFIED, _NOT_APPLICABLE
+PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED, NOT_APPLICABLE = 0, 1, 2, 3, 4, 5
 REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
-                WITHHELD: "withheld", UNSPECIFIED: "unspecified"}
+                WITHHELD: "withheld", UNSPECIFIED: "unspecified", NOT_APPLICABLE: "not applicable"}
 _AXIS_KINDS = {1: "coordinates", 2: "labels", 3: "index"}
 _ROW_VALUES, _SITE_VALUES, _CELL_VALUES = 1, 2, 3
 _ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples", 5: "cells", 6: "cell_samples"}
@@ -1187,7 +1187,7 @@ class Study(_Handle):
         """Supply native float32, int64 or float64 values per row or per node.
         reasons, when given, is uint8 of the same shape: 0 where the value is
         present, and beside a missing float, which is NaN, 1 (not observed),
-        2 (failed), 3 (withheld) or 4 (unspecified)."""
+        2 (failed), 3 (withheld), 4 (unspecified) or 5 (not applicable)."""
         self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values))
 
     def add_cell_quantity(self, name: str, units: str, values: np.ndarray, support: str,

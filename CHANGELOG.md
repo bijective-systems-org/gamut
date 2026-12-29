@@ -24,6 +24,8 @@ can hardly want, they now say so; the list is under "What changed for existing p
   `format="gamut/2"` for the second. `add_run` takes the values by name and
   the mesh as a `gamut.Mesh` or a PyVista mesh. For a result that a run does not
   have, `gamut/1` takes NaN, and `gamut/2` the reason, such as `"failed"`.
+- A missing value of `gamut/2` has one more reason, `"not applicable"`: the run has nothing there that
+  could have a value, such as the flap angle of a wing without a flap.
 - `study.create_revision` and `study.add_results` are there on a `gamut/2` study from
   `gamut.open`, and take such studies. `gamut.create` takes the `file_id`, `revision`
   and origin of a `gamut/2` study.

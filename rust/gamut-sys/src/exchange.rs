@@ -37,6 +37,7 @@ pub const GAMUT_EXCHANGE_NOT_OBSERVED: c_int = 1;
 pub const GAMUT_EXCHANGE_FAILED: c_int = 2;
 pub const GAMUT_EXCHANGE_WITHHELD: c_int = 3;
 pub const GAMUT_EXCHANGE_UNSPECIFIED: c_int = 4;
+pub const GAMUT_EXCHANGE_NOT_APPLICABLE: c_int = 5;
 pub const GAMUT_EXCHANGE_V1_DATA: c_int = 1;
 pub const GAMUT_EXCHANGE_V1_MODEL: c_int = 2;
 pub const GAMUT_EXCHANGE_STUDY: c_int = 3;

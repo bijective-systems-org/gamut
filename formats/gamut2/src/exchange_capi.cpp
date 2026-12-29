@@ -2034,9 +2034,9 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
     need(!target.empty(), "the path is empty");
     ex::ResultsOptions how;
     how.belong = assume_same_study != 0;
-    need(missing_reason >= 0 && missing_reason <= GAMUT_EXCHANGE_UNSPECIFIED,
+    need(missing_reason >= 0 && missing_reason <= GAMUT_EXCHANGE_NOT_APPLICABLE,
          "missing_reason " + std::to_string(missing_reason) +
-             " is not 0 or a reason code GAMUT_EXCHANGE_NOT_OBSERVED to _UNSPECIFIED");
+             " is not 0 or a reason code GAMUT_EXCHANGE_NOT_OBSERVED to _NOT_APPLICABLE");
     if (missing_reason != 0) how.missing = static_cast<std::uint8_t>(missing_reason);
     const std::vector<std::int64_t> rows = rows_in(study_of(results), status_rows, n_status, "R5");
     const std::vector<std::string> categories =

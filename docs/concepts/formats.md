@@ -14,7 +14,7 @@ Start with `gamut/1`, unless a study needs something in the `gamut/2` column.
 |---|---|---|
 | Meshes in one run | one, or none | several, such as a wing and a set of probes |
 | Inputs and results over named axes, such as frequency | an input with a fixed number of values | any quantity, over one or more axes |
-| Why a value is missing | not recorded; say it in a label | recorded: not observed, failed, withheld or unspecified |
+| Why a value is missing | not recorded; say it in a label | recorded: not observed, failed, withheld, unspecified or not applicable |
 | Your own numbers for runs, points and cells | runs are numbered 0, 1, 2 and so on | recorded |
 | Long names and descriptions | no | yes |
 | One shape shared by several runs | per member of a group, with [the earlier calls](../guide/03-geometry-families.md) | any runs, with `shape_id` or `group` |

@@ -234,8 +234,8 @@ GAMUT_API int gamut_writer_run(gamut_writer* w, gamut_error* err);
 GAMUT_API int gamut_writer_value(gamut_writer* w, const char* name, int dtype, int rank,
                                  const int64_t* shape, const void* values, gamut_error* err);
 /* The category of a label, or why the run has no value of a result: "not
- * observed", "failed", "withheld" or "unspecified".  gamut/1 keeps no reason, so
- * it takes the last alone, or NaN. */
+ * observed", "failed", "withheld", "unspecified" or "not applicable".  gamut/1
+ * keeps no reason, so it takes "unspecified" alone, or NaN. */
 GAMUT_API int gamut_writer_text(gamut_writer* w, const char* name, const char* text,
                                 gamut_error* err);
 /* A mesh of the run; mesh NULL or "" is the one declared.  units are those of its

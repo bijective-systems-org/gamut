@@ -38,9 +38,10 @@ classdef (Abstract) Reads < handle
         function [v, codes] = reasons(s, name, varargin)
             %REASONS Why values are missing, a string array of the size that
             %   values gives and with its settings: "" where one is there, or
-            %   "not observed", "failed", "withheld" or "unspecified". gamut/1
-            %   stores no reason, so there it is "unspecified". codes are the same
-            %   as the uint8 codes of gamutexchange, 0 where a value is there.
+            %   "not observed", "failed", "withheld", "unspecified" or "not
+            %   applicable". gamut/1 stores no reason, so there it is
+            %   "unspecified". codes are the same as the uint8 codes of
+            %   gamutexchange, 0 where a value is there.
             [v, codes] = s.ask('study_reasons', name, part(varargin, 'reasons'));
         end
 

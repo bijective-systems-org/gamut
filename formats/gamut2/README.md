@@ -336,8 +336,8 @@ row 11: no value, withheld
 
 Look at `study.reasons(name)` before using a number that is NaN. The reason
 is empty where a value is there. The exchange interface gives a code: 0 means
-present, 1 not observed, 2 failed, 3 withheld and 4 missing for an unspecified
-reason. A present value can come from a measurement,
+present, 1 not observed, 2 failed, 3 withheld, 4 missing for an unspecified
+reason and 5 not applicable, where the run has nothing that could have a value. A present value can come from a measurement,
 a simulation or another source. The example also tries a response with one
 frequency missing from its shape, which is refused.
 

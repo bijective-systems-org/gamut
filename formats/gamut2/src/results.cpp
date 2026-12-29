@@ -628,6 +628,12 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
           continue;
         }
         if (!have) {
+          need(a_codes == nullptr || a_codes[k] != kNotApplicable, "R6",
+               path + ": row ID " + format_i64(base_.rows[r]) + " has " + shown(b[k]) +
+                   " in the results, at value " + std::to_string(at + k) +
+                   " of the row, and the base says that it is not applicable there; results replace nothing that "
+                   "the base states",
+               path);
           ++out_.added;
           fills = true;
           continue;
@@ -988,7 +994,7 @@ Metadata continued(const Study& from, const Study& added, std::int64_t revision,
 AddedResults add_results(const Study& base, const Study& results, std::int64_t revision,
                          const ResultsOptions& options) {
   need(!options.missing || (*options.missing > kPresent && *options.missing <= kMaxReason), "X12",
-       "the reason for missing rows is a reason code of 1 to 4", "missing");
+       "the reason for missing rows is a reason code of 1 to 5", "missing");
   validate(base);
   validate(results);
   Study mine = base, theirs = results;

@@ -47,7 +47,9 @@ classdef NewStudy < gamut.internal.Columns
             %   per node or cell first, or for one with axes; and for a label its
             %   category as text, true or false. For a result that the run does not
             %   have, give NaN in gamut/1, and in gamut/2 the reason: "not
-            %   observed", "failed", "withheld" or "unspecified". A vector can be a row or a column.
+            %   observed", "failed", "withheld", "unspecified", or "not applicable"
+            %   where the run has nothing that could have a value. A vector can be a
+            %   row or a column.
             %
             %   mesh is the mesh of the run, a gamut.Mesh, or meshes is a struct
             %   that gives each by name where the study has several. A declared

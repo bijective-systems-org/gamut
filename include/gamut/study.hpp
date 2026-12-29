@@ -241,8 +241,8 @@ struct Info {
 
 // The word for a reason code of OpenStudy::reasons: "" for 0, where the value is there.
 inline const char* reason_word(int code) {
-  static const char* const words[] = {"", "not observed", "failed", "withheld", "unspecified"};
-  if (code < 0 || code > 4) throw Error("", std::to_string(code) + " is no reason");
+  static const char* const words[] = {"", "not observed", "failed", "withheld", "unspecified", "not applicable"};
+  if (code < 0 || code > 5) throw Error("", std::to_string(code) + " is no reason");
   return words[code];
 }
 

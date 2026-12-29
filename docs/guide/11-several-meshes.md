@@ -95,7 +95,7 @@ name of the mesh where a study has several. It has one array for each field
 that lives on it, and `point_ids` in the order of the points.
 
 `reasons` has the shape of `values`, with `""` where a value is there. The
-reason is `"not observed"`, `"failed"`, `"withheld"` or `"unspecified"`
+reason is `"not observed"`, `"failed"`, `"withheld"`, `"unspecified"` or `"not applicable"`
 where one is missing.
 
 ## Say what the numbers mean

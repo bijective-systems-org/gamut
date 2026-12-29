@@ -118,9 +118,9 @@ classdef (Abstract) Columns < handle
             %
             %   A missing value is NaN with its reason beside it in reasons, a
             %   string array of the same size: "" where there is one, "not
-            %   observed", "failed", "withheld" or "unspecified"; or the uint8 codes
-            %   of gamutexchange. A part with missing values is then the cell
-            %   {values, reasons}.
+            %   observed", "failed", "withheld", "unspecified" or "not applicable";
+            %   or the uint8 codes of gamutexchange. A part with missing values is
+            %   then the cell {values, reasons}.
             %
             %   lower and upper are the bounds of an input, and runGroup the group
             %   label of a time. of says what it describes, with statistic "std" or
@@ -221,7 +221,7 @@ end
 if any(ismissing(words(:)))
     error('gamut:usage', '%s: a reason is a missing string; give "" where there is a value', what);
 end
-known = ["", "not observed", "failed", "withheld", "unspecified"];   % in the order of their codes, from 0
+known = ["", "not observed", "failed", "withheld", "unspecified", "not applicable"];   % in the order of their codes, from 0
 [found, code] = ismember(words, known);
 if ~all(found(:))
     bad = words(~found);

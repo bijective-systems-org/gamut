@@ -28,8 +28,8 @@ from collections.abc import Mapping
 from typing import Any
 
 from . import _lib
-from ._exchange import (AXES, CONTRACT, CORRESPONDENCES, FAILED, MESH_LABELS, NOT_OBSERVED,
-                        PRESENT, QUANTITIES, REASON_NAMES, ROW_LABELS, STUDY, SUPPORTS,
+from ._exchange import (AXES, CONTRACT, CORRESPONDENCES, FAILED, MESH_LABELS, NOT_APPLICABLE,
+                        NOT_OBSERVED, PRESENT, QUANTITIES, REASON_NAMES, ROW_LABELS, STUDY, SUPPORTS,
                         UNSPECIFIED, V1_DATA, V1_MODEL, WITHHELD, Added, Answer, Attribution, Cells,
                         ChangingBlock, ChangingCells, Contract, Correspondence, ExchangeError,
                         Expected, Library, MeshLabel, MovingSupport, Operation,
@@ -105,7 +105,7 @@ def identify(path: str | os.PathLike[str]) -> int:
 
 
 __all__ = ["AXES", "CONTRACT", "CORRESPONDENCES", "FAILED", "FORMAT", "MESH_LABELS",
-           "NOT_OBSERVED", "PRESENT", "QUANTITIES", "REASON_NAMES", "ROW_LABELS", "STUDY",
+           "NOT_APPLICABLE", "NOT_OBSERVED", "PRESENT", "QUANTITIES", "REASON_NAMES", "ROW_LABELS", "STUDY",
            "SUPPORTS", "UNSPECIFIED", "V1_DATA", "V1_MODEL", "WITHHELD", "Added", "Answer", "Attribution",
            "Cells", "ChangingBlock", "ChangingCells", "Contract", "Correspondence",
            "ExchangeError", "Expected", "MeshLabel", "MovingSupport", "Operation",

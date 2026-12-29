@@ -136,7 +136,7 @@ release that introduced it. `format` stays `"gamut/2"` in all of them.
 | Version | What it adds |
 |---|---|
 | 3.0 | The format of this document without the parts headed **3.1**. Its files are unmarked. |
-| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), long names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), supports whose positions are fields (2.9.2) and results files (6.4) |
+| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), long names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), the reason "not applicable" (2.6), supports whose positions are fields (2.9.2) and results files (6.4) |
 
 Every version includes everything of the versions before it. Its meaning
 never changes, and a bug-fix release never adds one.
@@ -689,6 +689,7 @@ quantity's dimensions in the same order, so code k qualifies value k:
 | 2 | failed |
 | 3 | withheld |
 | 4 | missing, cause unspecified |
+| 5 **3.1** | not applicable |
 
 - No plane means every value is present. A plane holds at least one
   nonzero code: an all-present quantity has one form, without a plane, so
@@ -702,10 +703,14 @@ quantity's dimensions in the same order, so code k qualifies value k:
   refused (X12). Values and reasons that disagree are refused, so neither
   is silently dropped.
 - Any other code, including 255 (netCDF's default fill value for ubyte),
-  is refused (X12).
+  is refused (X12). An unmarked file has the codes 0 to 4 alone.
 - Code 1 says that no value was observed. It does not say that there was
   something to observe: the places that pad a short history to a common length
-  have it too. One row per step avoids them.
+  can have it too. One row per step avoids them.
+- **3.1** Code 5 says that the run has nothing there that could have a value,
+  such as the flap angle of a wing without a flap, the stress in a bolt of a design
+  without bolts, or a place that pads a short history. It is a statement about the run,
+  so results that are added later give no value there (R6).
 - Use 4 when the value is known to be missing and its cause is unknown.
   A row status describes the run as a whole. It cannot supply the cause
   of an individual missing value. The format defines no conversion,
@@ -1494,7 +1499,7 @@ old for it. V2 says that reading takes more than the reader's budget
 | X9 | missing or invalid units, different units within one vector, or statistic units different from the target |
 | X10 | metadata outside section 2.3 |
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
-| X12 | a reason code outside 0 to 4; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
+| X12 | a reason code outside 0 to 4, or **3.1** 0 to 5; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value |
 | X13 | invalid geometry offsets, instance selection or row offsets, a moving support without sites or a catalog inconsistent with its group codes (section 2.9) |
 | X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field or cell label on a support without cells, or a builder adding cells twice or attaching shared cells to a changing support (section 2.10) |
 | V1 | a file that needs a later version (section 1.2) |
@@ -1929,7 +1934,7 @@ new quantities as for present ones. Values move together with their reasons.
 - A row label of the role `result` that the base lacks, with a code for every
   row of the base. A label misses no row, and later results cannot change a
   code. So add a label when every row has its category.
-- Values for places where the base has a reason code. The code becomes 0. A
+- Values for places where the base has a reason code other than 5. The code becomes 0. A
   place that the results file lacks as well keeps the base's code, and every
   other quantity keeps its codes.
 - Axes, correspondences and fixed and position-field supports with their mesh
@@ -1966,7 +1971,7 @@ failed.
 | R2 | another marking than the base's; a note or keyed notes in the results file; a `title`, `license`, `references` or `source` there other than the base's, or no `source` where the base has one, unless the caller states that of the revision |
 | R3 | a disagreement on anything that both files hold |
 | R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present and no status that changes; a new quantity that is an input or a constant; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
-| R6 | another value where the base already has one |
+| R6 | another value where the base already has one, or a value where the base says that none is applicable |
 
 ## 7. Models
 

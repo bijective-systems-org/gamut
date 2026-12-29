@@ -449,14 +449,14 @@ function Base.values(s::Readable, name; rows=nothing, row_ids=nothing, nodes=not
     end
 end
 
-const REASON_WORDS = ["", "not observed", "failed", "withheld", "unspecified"]
+const REASON_WORDS = ["", "not observed", "failed", "withheld", "unspecified", "not applicable"]
 
 """
     reasons(study, name; rows=nothing, row_ids=nothing, nodes=nothing, cells=nothing)
 
 Why values are missing, in words and in the shape `values` gives: "" where one is
-there, or "not observed", "failed", "withheld" or "unspecified". `gamut/1` stores no
-reason, so there it is "unspecified".
+there, or "not observed", "failed", "withheld", "unspecified" or "not applicable".
+`gamut/1` stores no reason, so there it is "unspecified".
 """
 function reasons(s::Readable, name; rows=nothing, row_ids=nothing, nodes=nothing, cells=nothing)
     return core(s) do h
@@ -869,7 +869,8 @@ Adds one run to a study from the form of `GamutFile.create` that declares `input
 `values` gives every input, result and label by name, in the units declared: a number,
 an array for a result on a mesh or with axes, and text for a label. For a result that
 the run does not have, give NaN in `gamut/1`, and in `gamut/2` the reason: "not observed",
-"failed", "withheld" or "unspecified".
+"failed", "withheld", "unspecified", or "not applicable" where the run has nothing that
+could have a value.
 
 `mesh` is the mesh of the run, a `GamutFile.Mesh`, or `meshes` gives each by name where the
 study has several. A declared result that is an array on it is taken from there; other
@@ -1114,7 +1115,7 @@ its own, each part is one row.
 `role` is "result", or for an input "design", "condition" or "time"; without it the study
 does not say which it is. `dtype` is that of the values unless given. A missing value is NaN
 with its reason beside it in `reasons`, an array of the same size: "" where there is one,
-"not observed", "failed", "withheld" or "unspecified". Of parts, each is then a tuple,
+"not observed", "failed", "withheld", "unspecified" or "not applicable". Of parts, each is then a tuple,
 `(values, reasons)`. The other words are those of a declaration in `create`.
 """
 function add_quantity!(s::Columned, name, units, values; role=nothing, mesh=nothing, at=nothing, axes=nothing, dtype=nothing,

@@ -88,7 +88,7 @@ name, in the units declared. A result on a mesh has a value for each node or
 cell first, then its axes, and for a vector a column for each direction. A list of
 values can be a row or a column. A label is given its category as text, `true` or `false`.
 For a result that the run does not have, give the reason: `"not observed"`,
-`"failed"`, `"withheld"` or `"unspecified"`. `gamut/1` keeps no reason, so there give
+`"failed"`, `"withheld"`, `"unspecified"` or `"not applicable"`. `gamut/1` keeps no reason, so there give
 `NaN`.
 
 | Setting | Meaning |

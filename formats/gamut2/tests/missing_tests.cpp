@@ -331,8 +331,8 @@ void test_builder_rules() {
     return c;
   };
 
-  // Codes: 0 to 4 only, netCDF's ubyte fill value among those refused.
-  CHECK(add({1, 2, kNan, 4, 5, 6}, hole(2, 5)) == "X12");
+  // Codes: 0 to 5 only, netCDF's ubyte fill value among those refused.
+  CHECK(add({1, 2, kNan, 4, 5, 6}, hole(2, 6)) == "X12");
   CHECK(std::string(err.path) == "quantity/q");
   CHECK(add({1, 2, kNan, 4, 5, 6}, hole(2, 255)) == "X12");
   // A missing value is NaN, never a number, an infinity or the fill value.
@@ -501,7 +501,7 @@ void test_wire() {
   std::string where;
   CHECK(opened(broken(good, "missing_copy.nc", [](hid_t) { return true; })) == "ok");
 
-  // Codes outside 0 to 4, netCDF's ubyte fill value among them; 4 beside
+  // Codes outside 0 to 4, that of version 3.1 and netCDF's ubyte fill value among them; 4 beside
   // a NaN is another valid reason.
   CHECK(opened(broken(good, "code_7.nc", [](hid_t f) {
           return edit_code(f, "/gamut_reason_stress", 5, 7);
@@ -1234,10 +1234,10 @@ void test_unspecified() {
   CHECK(n == 3 && missing == 1 && r32 == c32 && same_bits(v32, f32, 3));
   CHECK(same(data_of(read.get(), "complete"), Values{{1, 2, 3}, Codes(3, 0)}));
 
-  // A reader refuses the unknown code 5. It accepts 2 as a different
+  // A reader refuses the unknown code 6. It accepts 2 as a different
   // declaration and must report it exactly as written.
-  CHECK(opened(broken(path, "unspecified_5.nc", [](hid_t f) {
-          return edit_code(f, "/gamut_reason_f64", 1, 5);
+  CHECK(opened(broken(path, "unspecified_6.nc", [](hid_t f) {
+          return edit_code(f, "/gamut_reason_f64", 1, 6);
         })) == "X12");
   const Study failed = open_study(broken(path, "unspecified_2.nc", [](hid_t f) {
     return edit_code(f, "/gamut_reason_f64", 1, GAMUT_EXCHANGE_FAILED);

@@ -124,14 +124,17 @@ const std::size_t kMaxAxesBytes = kMaxQuantityAxes * (kMaxNameBytes + 1);
 // Why a quantity's value is missing (SPEC.md 2.6), one code per value, from
 // a closed set. 0 is present; every other code is missing, and its value is
 // NaN. kUnspecified is missing for certain with no cause given: what a
-// gamut/1 result NaN says (legacy SPEC.md 3.8). No code is inferred from a
+// gamut/1 result NaN says (legacy SPEC.md 3.8). kNotApplicable says that the
+// run has nothing there that could have a value. No code is inferred from a
 // row label.
 const std::uint8_t kPresent = 0;
 const std::uint8_t kNotObserved = 1;
 const std::uint8_t kFailed = 2;
 const std::uint8_t kWithheld = 3;
 const std::uint8_t kUnspecified = 4;
-const std::uint8_t kMaxReason = kUnspecified;
+const std::uint8_t kNotApplicable = 5;   // from version 3.1 on
+const std::uint8_t kMaxReason = kNotApplicable;
+const std::uint8_t kMaxUnmarkedReason = kUnspecified;
 
 // Independent of the file's marking and single free-text note. The
 // key belongs to the producer. The stored type is part of the value.
