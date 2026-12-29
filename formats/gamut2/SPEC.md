@@ -1755,8 +1755,8 @@ version ids of section 2.4.1.
   This library reports each such difference. When results are added
   (section 6.4) no row is, so a row label keeps the role of the base.
 - Long names and descriptions stay as in the base. The batch has the same or
-  none. Where it lacks a description that the base has, this library reports that the
-  base's now covers the batch's rows.
+  none. Where it lacks one that the base has, this library reports that the
+  base's now covers the batch's rows. It reports the same of the note, `title`, `license` and `references`.
 - Rows: the base's row IDs in their order, then the batch's in theirs.
   IDs are never renumbered, so a row keeps its ID through the lineage.
 - **3.1** Position-field supports stay as in the base, with the same position
@@ -2003,8 +2003,8 @@ bits, counted and reported, and refused otherwise (R6). A plane whose codes
 are all 0 in the end is left out. The caller can also change, by category,
 the status label of rows of the results file. Nothing else changes.
 
-Where only one of the two describes an object that both hold, its description covers
-the values of both afterwards. This library reports that.
+Where only one of the two gives a long name or a description of an object that both hold, it covers
+the values of both afterwards. This library reports that, and the same of a note of the base.
 
 The operation reports how many declared inputs, and row labels of other roles than
 `status` and `result`, both files hold. With none, no declared input shows that a result is in its row. It also reports the category that the base's status label gives each
@@ -2298,9 +2298,10 @@ than the query says. This library refuses the request (P2), and the caller can a
 for the contract's. It reports, and on request refuses, what a person
 should look at: inputs outside the contract's bounds, declared inputs and
 constants of the query that the contract does not know, constants of the contract that the query
-does not state, a standard deviation, quantile or derivative that the query gives of an input, reference shapes and
-descriptions that differ, those of the results' supports and axes included, and what the caller asked to pass over. It also reports, and never refuses, the status of the requested rows and inputs
-that are results in the query, since what one model computes another can take.
+does not state, a standard deviation, quantile or derivative that the query gives of an input, reference shapes that differ, long names and
+descriptions that differ or that only one of the two gives, those of the results' supports and axes included, and what the caller asked to pass over. It also reports, and never refuses, the status of the requested rows, inputs
+that are results in the query, since what one model computes another can take, and results that the query holds under the
+names of the contract's with other units, another place or other words.
 
 Each selected input has the contract's declaration, including a row input's
 role and bounds, and the query's values for the requested rows, with

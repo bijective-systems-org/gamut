@@ -592,6 +592,46 @@ void reconcile(Study& base, Study& batch, std::vector<std::string>* told) {
   }
 }
 
+void Words::compare(const Shown& a, const Shown& b, const std::string& path) {
+  const auto look = [&](const std::string& mine, const std::string& theirs, const char* what) {
+    if (mine == theirs) return;
+    (theirs.empty() ? first : mine.empty() ? second : other).push_back({path, what, mine, theirs});
+  };
+  look(a.name, b.name, "long name");
+  look(a.description, b.description, "description");
+}
+
+Words words_of(const Study& a, const Study& b) {
+  Words out;
+  out.compare(a.supports, b.supports, support_path);
+  out.compare(a.axes, b.axes, axis_path);
+  out.compare(a.quantities, b.quantities, quantity_path);
+  out.compare(a.correspondences, b.correspondences, correspondence_path);
+  out.compare(a.labels, b.labels, label_path);
+  out.compare(a.mesh_labels, b.mesh_labels, mesh_label_path);
+  return out;
+}
+
+std::string listed(const std::vector<std::string>& all) {
+  std::string out;
+  const std::size_t shown_ones = std::min<std::size_t>(all.size(), 6), more = all.size() - shown_ones;
+  for (std::size_t k = 0; k < shown_ones; ++k) {
+    out += (k == 0 ? "" : k + 1 == shown_ones && more == 0 ? " and " : ", ") + all[k];
+  }
+  return more == 0 ? out : out + " and " + std::to_string(more) + " more";
+}
+
+std::string listed(const std::vector<Words::Said>& all) {
+  std::vector<std::string> names;
+  for (const Words::Said& w : all) names.push_back("the " + w.what + " of " + w.path);
+  return listed(names);
+}
+
+void tell_said_by_one(const std::string& who, const std::vector<Words::Said>& said, const std::string& so,
+                      std::vector<std::string>& told) {
+  if (!said.empty()) told.push_back("only " + who + " gives " + listed(said) + "; " + so);
+}
+
 void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told) {
   std::string silent;
   std::size_t n = 0;

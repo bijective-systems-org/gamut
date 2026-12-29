@@ -63,35 +63,17 @@ void check_annotation(const Study& base, const Study& batch) {
 }
 
 // The revision has the base's long names and descriptions.
-void check_displays(const Study& base, const Study& batch, std::vector<std::string>* told) {
-  std::string silent;
-  const auto look = [&](const auto& mine, const auto& theirs, auto path_of) {
-    for (const auto& x : theirs) {
-      const Shown& base_has = named(mine, x.name)->shown;
-      const auto kept = [&](const std::string& given, const std::string& has, const char* what) {
-        need(given.empty() || given == has, "R2",
-             path_of(x.name) + (has.empty() ? std::string(" has a ") + what + " in the batch and none in the base"
-                                            : std::string(" has another ") + what + " in the batch than in the base") +
-                 ", which the revision would drop",
-             path_of(x.name));
-      };
-      kept(x.shown.name, base_has.name, "long name");
-      kept(x.shown.description, base_has.description, "description");
-      if (x.shown.description.empty() && !base_has.description.empty()) {
-        silent += (silent.empty() ? "" : ", ") + path_of(x.name);
-      }
-    }
-  };
-  look(base.supports, batch.supports, support_path);
-  look(base.axes, batch.axes, axis_path);
-  look(base.quantities, batch.quantities, quantity_path);
-  look(base.correspondences, batch.correspondences, correspondence_path);
-  look(base.labels, batch.labels, label_path);
-  look(base.mesh_labels, batch.mesh_labels, mesh_label_path);
-  if (told != nullptr && !silent.empty()) {
-    told->push_back("the batch does not describe " + silent +
-                    "; the base's descriptions now cover its rows too");
+void check_words(const Study& base, const Study& batch, std::vector<std::string>* told) {
+  const Words words = words_of(base, batch);
+  if (!words.other.empty()) {
+    const Words::Said& w = words.other.front();
+    throw Error("R2", w.path + " has another " + w.what + " in the batch than in the base, which the revision would drop", w.path);
   }
+  if (!words.second.empty()) {
+    throw Error("R2", "only the batch gives " + listed(words.second) + "; the revision has the base's words and would drop this. Give both files the same words",
+                words.second.front().path);
+  }
+  if (told != nullptr) tell_said_by_one("the base", words.first, "this now covers the rows of the batch too", *told);
 }
 
 void check_new_rows(const Study& base, const Study& batch) {
@@ -310,7 +292,7 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
                       "\" in the batch; the revision has \"" + (l.role == kCategoricalRole ? in.role : l.role) + "\"");
     }
   }
-  check_displays(base, batch, told);
+  check_words(base, batch, told);
   need(batch.generalisation_group == base.generalisation_group, "R3",
        "the batch's generalisation group is not the base's; both name the same group label, or "
        "neither names one",

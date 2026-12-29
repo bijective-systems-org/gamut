@@ -222,14 +222,16 @@ tell how the producer trained the model or whether the answers are accurate.
 `print` names the model and the study that the prediction was made from, and
 `describe().model` and `.query` hold their IDs, revisions and versions.
 
-What a query says is never passed over in silence.
+Gamut compares what the query says with what the model says, and tells you what does not agree.
 
 - If it states another value of a constant than the model, such as another
   reference area, the request is refused. Pass `use_model_constants=True` if you
   want the answers for the model's value.
-- If an input lies outside the model's bounds, or a description differs, the
-  request is made and says so on standard error. `request.remarks()` has the
+- If an input lies outside the model's bounds, or a long name or a description differs or only one of the two
+  gives it, the request is made and says so on standard error. `request.remarks()` has the
   same sentences, and `strict=True` refuses such a request.
+- If the query holds a result under the name of one of the model's, in other units or described
+  otherwise, that is told too. `strict=True` does not refuse it, since the answers do not depend on it.
 - If the study calls an input of the model a result, as when one model takes what another
   gives, `request.remarks()` says so. `strict=True` does not refuse that.
 

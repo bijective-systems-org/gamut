@@ -273,7 +273,7 @@ def test_what_a_revision_says_of_itself(tmp_path, capfd):
     a.create_revision(study((2,), (0.5, 4.0)), 2, tmp_path / "b.gamut")
     told = capfd.readouterr().err
     assert 'b.gamut" was written' in told and "quantity/mach now has the limits 0 to 4; the base has 0 to 1" in told
-    assert 'the batch does not describe quantity/cl; the base\'s descriptions now cover its rows too' in told
+    assert "only the base gives the description of quantity/cl; this now covers the rows of the batch too" in told
     a.create_revision(study((2,), (0.0, 1.0), "Wind axes."), 2, tmp_path / "c.gamut")
     assert capfd.readouterr().err == ""
     # Results that describe what the base does not.
@@ -285,7 +285,7 @@ def test_what_a_revision_says_of_itself(tmp_path, capfd):
     r.add_quantity("cd", "1", np.array([0.1]))
     r.set_text("computed_from_version_id", b.text("version_id"))
     b.add_results(r, 2, tmp_path / "e.gamut")
-    assert "quantity/cl is described in the results only" in capfd.readouterr().err
+    assert "only the results file gives the description of quantity/cl; this now covers what the base holds too" in capfd.readouterr().err
 
 
 def test_a_study_names_what_it_was_made_from(tmp_path, capfd):
@@ -937,11 +937,15 @@ def test_dictionaries_that_grew(tmp_path):
 
 def test_a_request_tells_other_descriptions(tmp_path):
     m = model(tmp_path / "m.gamut", "positive nose up")
-    for words, told in ((None, 0), ("positive nose up", 0), ("positive nose down", 1)):
+    silent = model(tmp_path / "silent.gamut", None)
+    for of, words, told in ((m, None, "only the model gives the description of quantity/alpha"), (m, "positive nose up", None),
+                            (silent, "positive nose up", "only the query gives the description of quantity/alpha"), (silent, None, None),
+                            (m, "positive nose down", '"positive nose down" in the query and as "positive nose up" in the model')):
         q = query([5], [1], words)
-        remarks = m.prepare_request(q, q.rows(), "r", 1).remarks()
-        assert len(remarks) == told and all("nose down" in r and "nose up" in r for r in remarks)
-    assert refused(m.prepare_request, q, q.rows(), "r", 1, strict=True) == "P2"
+        remarks = of.prepare_request(q, q.rows(), "r", 1).remarks()
+        assert len(remarks) == (told is not None) and all(told in r for r in remarks)
+        if told:
+            assert refused(of.prepare_request, q, q.rows(), "r", 1, strict=True) == "P2"
 
 
 def test_a_batch_can_widen_the_bounds(tmp_path):

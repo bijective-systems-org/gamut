@@ -1397,8 +1397,10 @@ GAMUT_API int gamut_exchange_prepare_request_with(const gamut_exchange_contract*
 /* Remark k of the request, from 0, or NULL after the last, a sentence each.
  * First what the option use_model_constants accepted: a constant, or a support or axis
  * that only results use, that is another in the query.  Then what the option
- * strict refuses (P2): an input outside its bounds, a reference shape or a
- * description that is another in the query.  Last how many of the requested
+ * strict refuses (P2): an input outside its bounds, a reference shape, a long
+ * name or a description that is another in the query or that only one of the two
+ * gives.  Then results of the query that have the name of one of the contract's
+ * and are something else.  Last how many of the requested
  * rows have each category of the query's status label, if it has one.
  * All but the last are also given to the function of
  * gamut_set_marking_notice, by default on standard error, when the request is

@@ -446,24 +446,48 @@ void unknown(const Study& layout, const Study& inputs, const Study& query,
   }
 }
 
-// What the query describes otherwise than the model, of what the request
-// takes from it and of where the results are. Words are not compared for meaning, so a person reads both.
-void descriptions(const Study& query, const Study& layout, const Study& inputs,
-                  std::vector<std::string>& out) {
-  const auto look = [&](const auto& items, const auto& theirs, auto path_of) {
-    for (const auto& item : items) {
-      const auto* given = named(theirs, item.name);
-      if (given == nullptr) continue;
-      const std::string& here = given->shown.description;
-      if (here.empty() || item.shown.description.empty() || here == item.shown.description) continue;
-      out.push_back(path_of(item.name) + " is described as " + quoted(here) +
-                    " in the query and as " + quoted(item.shown.description) + " in the model");
+// What the query and the model say in words of what the request takes from it and of where the results
+// are.  Words are not compared for meaning, so a person reads both.
+void say_words(const Study& query, const Study& layout, const Study& inputs, std::vector<std::string>& out) {
+  Words words;
+  words.compare(query.supports, layout.supports, support_path);   // those of the results too
+  words.compare(query.axes, layout.axes, axis_path);
+  words.compare(query.quantities, inputs.quantities, quantity_path);
+  words.compare(query.labels, inputs.labels, label_path);
+  for (const Words::Said& w : words.other) {
+    out.push_back(w.path + (w.what == "description" ? " is described as " : " is called ") + quoted(w.first) + " in the query and " +
+                  (w.what == "description" ? "as " : "") + quoted(w.second) + " in the model");
+  }
+  tell_said_by_one("the model", words.second, "the prediction says it of the query's values too", out);
+  tell_said_by_one("the query", words.first, "the prediction does not have it", out);
+}
+
+// Results of the query under the names of the model's, which do not enter the answers but will be
+// compared with them: those that are said to be something else.
+std::string other_results(const ContractView& model, const Study& query) {
+  std::vector<std::string> names;
+  for (const auto& op : model.operations) {
+    for (const auto& given : op.second.outputs) {
+      const Quantity& want = *model.layout.find_quantity(given.first);
+      const Quantity* got = query.find_quantity(want.name);
+      if (got == nullptr) continue;
+      std::string how;
+      const auto differs = [&](const std::string& what) { how += (how.empty() ? "" : ", ") + what; };
+      if (got->units != want.units) differs("in " + quoted(got->units) + " and not " + quoted(want.units));
+      if (got->association != want.association || got->support != want.support || got->axes != want.axes) {
+        differs(quantity_description(*got) + " and not " + quantity_description(want));
+      }
+      if (!(got->component == want.component)) differs("another component of a vector");
+      if (!(got->relation == want.relation)) differs("another statistic or derivative");
+      Words words;
+      words.compare(got->shown, want.shown, "");
+      for (const Words::Said& w : words.other) differs("with the " + w.what + " " + quoted(w.first) + " and not " + quoted(w.second));
+      if (!words.first.empty() || !words.second.empty()) differs(std::string("described ") + (words.second.empty() ? "in the query" : words.first.empty() ? "in the model" : "in part") + " only");
+      if (!how.empty()) names.push_back(quoted(want.name) + " (" + how + ")");
     }
-  };
-  look(layout.supports, query.supports, support_path);   // those of the results too
-  look(layout.axes, query.axes, axis_path);
-  look(inputs.quantities, query.quantities, quantity_path);
-  look(inputs.labels, query.labels, label_path);
+  }
+  if (names.empty()) return "";
+  return "the query has results under the names of the model's that are something else there: " + listed(names);
 }
 
 // How many of the requested rows each status of the query's has, empty
@@ -623,13 +647,16 @@ Request::Request(const ContractView& model, const Study& query,
        "");
   outside(inputs_, told);
   unknown(layout, inputs_, query, told);
-  descriptions(query, layout, inputs_, told);
+  say_words(query, layout, inputs_, told);
   need(!how.strict || told.empty(), "P2",
        (told.empty() ? std::string() : told.front()) +
            (told.size() > 1 ? ", the first of " + count(told.size()) + " remarks" : ""),
        "");
   for (std::string& r : remarks_) r += "; the prediction has the model's";
   remarks_.insert(remarks_.end(), told.begin(), told.end());
+  // Never refused: the answers are what the model says they are, whatever the query holds beside them.
+  const std::string others = other_results(model, query);
+  if (!others.empty()) remarks_.push_back(others);
   told_ = remarks_.size();
   std::string computed;
   for (const Quantity& q : inputs_.quantities) {

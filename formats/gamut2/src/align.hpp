@@ -107,6 +107,31 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds);
 // has after them; codes are stored as the base stores them; and floating-point values of
 // which one side has none are of the type of the other's.  Nothing that either says is changed.
 void reconcile(Study& base, Study& batch, std::vector<std::string>* told);
+// What two studies say in words, the long names and descriptions, of the objects that both have.  Every
+// join and every question to a model compares them here, so that nothing passes that one alone says.
+struct Words {
+  struct Said {
+    std::string path, what, first, second;   // of quantity/p, the description
+  };
+  std::vector<Said> other;           // each says something, and not the same
+  std::vector<Said> first, second;   // this one alone says something
+
+  void compare(const Shown& a, const Shown& b, const std::string& path);
+  template <class T>
+  void compare(const std::vector<T>& a, const std::vector<T>& b, std::string (*path_of)(const std::string&)) {
+    for (const T& item : b) {
+      if (const T* mine = named(a, item.name)) compare(mine->shown, item.shown, path_of(item.name));
+    }
+  }
+};
+Words words_of(const Study& a, const Study& b);
+// "a, b and 3 more", of `all`.
+std::string listed(const std::vector<std::string>& all);
+std::string listed(const std::vector<Words::Said>& all);
+// One remark for all that `who` alone says, and what follows from it.
+void tell_said_by_one(const std::string& who, const std::vector<Words::Said>& said, const std::string& so,
+                      std::vector<std::string>& told);
+
 // Says which quantities that both hold, or those of `only`, neither describes: what their sign, axes
 // and reference values are is taken to be the same.
 void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told);

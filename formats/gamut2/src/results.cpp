@@ -285,7 +285,8 @@ class Adding {
   template <class T>
   void merge(Quantity& out, const Quantity& q, const Quantity* mine, std::shared_ptr<Rows> rows,
              const PositionMap* map, std::size_t block);
-  void keep_shown(Shown& mine, const Shown& theirs, const std::string& path);
+  static void keep_shown(Shown& mine, const Shown& theirs);
+  void check_words();
 
   bool all_rows() const { return row_of_.size() == base_.rows.size(); }
 
@@ -312,7 +313,6 @@ class Adding {
   // Of a support whose positions are fields: the rows in which the results give
   // a value of a field there that the base lacks.
   std::map<std::string, std::set<std::size_t>> on_shape_;
-  std::string undescribed_;               // what the base describes and the results do not
   std::string only_results_;              // declared results of which the base does not say it
 };
 
@@ -391,21 +391,20 @@ const T* Adding::shared(const std::vector<T>& mine, const std::string& name,
   return found;
 }
 
-void Adding::keep_shown(Shown& mine, const Shown& theirs, const std::string& path) {
-  const auto keep = [&](std::string& has, const std::string& given, const char* what) {
-    need(has.empty() || given.empty() || has == given, "R3",
-         path + " has another " + what + " in the results than in the base", path);
-    if (has.empty()) has = given;
-  };
-  keep(mine.name, theirs.name, "long name");
-  if (mine.description.empty() && !theirs.description.empty()) {
-    out_.told.push_back(path + " is described in the results only; the description now covers "
-                               "what the base holds too");
+// What the results alone say of what both have is taken, and told.
+void Adding::keep_shown(Shown& mine, const Shown& theirs) {
+  if (mine.name.empty()) mine.name = theirs.name;
+  if (mine.description.empty()) mine.description = theirs.description;
+}
+
+void Adding::check_words() {
+  const Words words = words_of(base_, results_);
+  if (!words.other.empty()) {
+    const Words::Said& w = words.other.front();
+    throw Error("R3", w.path + " has another " + w.what + " in the results than in the base", w.path);
   }
-  if (!mine.description.empty() && theirs.description.empty()) {
-    undescribed_ += (undescribed_.empty() ? "" : ", ") + path;
-  }
-  keep(mine.description, theirs.description, "description");
+  tell_said_by_one("the base", words.first, "this now covers the results too", out_.told);
+  tell_said_by_one("the results file", words.second, "this now covers what the base holds too", out_.told);
 }
 
 void Adding::check_instances(const Support& mine, const Support& theirs) const {
@@ -464,7 +463,7 @@ void Adding::add_supports() {
     });
     if (mine->selecting()) check_instances(*mine, theirs);
     for (Support& s : out_.next.supports) {
-      if (s.name == theirs.name) keep_shown(s.shown, theirs.shown, path);
+      if (s.name == theirs.name) keep_shown(s.shown, theirs.shown);
     }
   }
 }
@@ -479,7 +478,7 @@ void Adding::add_axes() {
     }
     of_results([&] { same_axis(*mine, theirs); });
     for (Axis& a : out_.next.axes) {
-      if (a.name == theirs.name) keep_shown(a.shown, theirs.shown, path);
+      if (a.name == theirs.name) keep_shown(a.shown, theirs.shown);
     }
   }
 }
@@ -509,7 +508,7 @@ void Adding::check_labels() {
       out_.told.push_back(other_role(*mine, theirs.role, "results"));
     }
     for (RowLabel& l : out_.next.labels) {
-      if (l.name == theirs.name) keep_shown(l.shown, theirs.shown, path);
+      if (l.name == theirs.name) keep_shown(l.shown, theirs.shown);
     }
     // What a run has become can differ from what it was when it was handed
     // out; the base's status stands unless the caller changes it.
@@ -586,7 +585,7 @@ void Adding::add_mesh_labels() {
       });
       for (MeshLabel& l : out_.next.mesh_labels) {
         if (l.name != theirs.name) continue;
-        keep_shown(l.shown, theirs.shown, path);
+        keep_shown(l.shown, theirs.shown);
         l.categories = theirs.categories;   // the base's, then new ones
       }
       continue;
@@ -610,7 +609,7 @@ void Adding::add_correspondences() {
     }
     of_results([&] { same_correspondence(*mine, theirs); });
     for (Correspondence& c : out_.next.correspondences) {
-      if (c.name == theirs.name) keep_shown(c.shown, theirs.shown, path);
+      if (c.name == theirs.name) keep_shown(c.shown, theirs.shown);
     }
   }
 }
@@ -750,7 +749,7 @@ void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
   }
   Quantity out = mine != nullptr ? *mine : q;
   if (mine != nullptr) {
-    keep_shown(out.shown, q.shown, path);
+    keep_shown(out.shown, q.shown);
     out.result = mine->result || q.result;
   }
   if (q.association != Association::Constant) {
@@ -952,10 +951,6 @@ void Adding::add_quantities() {
     out_.told.push_back("the reason \"" + std::string(reason_name(*options_.missing)) + "\" for missing rows was not used: it is for the rows that a new "
                         "quantity lacks, and " + (all_rows() ? "the results have every row" : "the base has every quantity of the results"));
   }
-  if (!undescribed_.empty()) {
-    out_.told.push_back("the results do not describe " + undescribed_ +
-                        "; the base's descriptions now cover them too");
-  }
   need(any_, "R5", "the results hold no result for the base's rows: no value that is present, no reason that says more, no new "
                    "quantity or row label, and no status is changed" + (lost_ > 0 ? ". " + lost() : std::string()) +
                    (kept_ > 0 ? ". The base has values that the results have not, such as " + first_kept_ + "; to take a value back, write a corrected study"
@@ -996,6 +991,7 @@ AddedResults Adding::add(std::int64_t revision) {
   check_inputs();
   join_rows();
   check_belong();
+  check_words();
   Study& next = out_.next;
   next = base_;
   next.stored.reset();
@@ -1130,15 +1126,11 @@ Metadata continued(const Study& from, const Study& added, std::int64_t revision,
   std::vector<std::string> stands;   // over what is added, which does not say it
   settle_texts(next, added.metadata, stated.texts, stands);
   settle_notes(next, added.metadata, stated.notes, told, stands);
+  if (next.note && !added.metadata.note) stands.push_back("the note " + shown(next.note));
   if (told != nullptr && !stands.empty()) {
-    std::string all;
-    const std::size_t shown_ones = std::min<std::size_t>(stands.size(), 6), more = stands.size() - shown_ones;
-    for (std::size_t k = 0; k < shown_ones; ++k) {
-      all += (k == 0 ? "" : k + 1 == shown_ones && more == 0 ? " and " : ", ") + stands[k];
-    }
-    if (more > 0) all += " and " + std::to_string(more) + " more";
-    told->push_back("the file that is added does not have " + all + ", so the study's now " + (stands.size() == 1 ? "covers" : "cover") +
-                    " what it adds too; title=\"...\", notes={...} and so on change them");
+    told->push_back("the file that is added does not have " + listed(stands) + ", so the study's now " +
+                    (stands.size() == 1 ? "covers" : "cover") + " what it adds too" +
+                    (stands.size() == 1 && next.note && !added.metadata.note ? "" : "; title=\"...\", notes={...} and so on change them"));
   }
   next.ancestors.clear();
   next.ancestor_rows.clear();
