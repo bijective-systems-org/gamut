@@ -325,8 +325,10 @@ int gamut_exchange_prepare_request_with(const gamut_exchange_contract* c,
     const std::vector<int64_t> ids = rows_in(q, rows, n_rows, "P3");
     ex::Request::Differing how;
     if (options != nullptr) {
+      need(!options->stated.fill_missing_results, "fill_missing_results is for append and create_revision");
       how.use_model_constants = options->use_model_constants;
       how.strict = options->strict;
+      how.marking = options->stated.marking;
     }
     const std::string id = text_in(result_id, kMaxInputBytes, "the result_id");
     auto made = std::make_unique<gamut_exchange_request>(

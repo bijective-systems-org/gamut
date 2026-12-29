@@ -144,10 +144,20 @@ using NoteValue = std::variant<std::string, std::int64_t, double>;
 using KeyedNotes = std::map<std::string, NoteValue>;
 // Texts about a file by their key: title, license, references and source.
 using Texts = std::map<std::string, std::string>;
+// Distribution is a caller decision. The inputs keep their markings.
+struct MarkingChoice {
+  std::optional<std::string> value, from;
+  bool given() const { return value.has_value() || from.has_value(); }
+  std::optional<std::string> resolve(const std::string& first, const std::optional<std::string>& a,
+                                     const std::string& second, const std::optional<std::string>& b,
+                                     const char* rule) const;
+};
 // What the caller says of a file that joins two studies.
 struct Stated {
   Texts texts;
   KeyedNotes notes;
+  MarkingChoice marking{};
+  bool fill_missing_results = false;
 };
 const std::size_t kMaxKeyedNotes = 1024;
 const std::size_t kMaxNoteBytes = std::size_t(1) << 22;

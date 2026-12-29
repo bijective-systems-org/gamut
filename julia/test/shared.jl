@@ -36,6 +36,21 @@ Base.axes(a::Moved) = map(n -> Base.IdentityUnitRange(5:n+4), size(a))
 Base.getindex(a::Moved{T,N}, i::Vararg{Int,N}) where {T,N} = a.values[(i .- 4)...]
 
 mktempdir() do folder
+    @testset "take the source marking" begin
+        dst, src = joinpath(folder, "first.nc"), joinpath(folder, "second.nc")
+        for (k, path, mark, name) in ((1, dst, "First", "lift"), (2, src, "Second", "drag"))
+            G.create(path; results=Dict(name => "N"), portion_marking=mark) do s
+                G.add_run!(s, Dict(name => Float64(k)); row_id=k)
+            end
+        end
+        @test refused(() -> G.append!(dst, src; marking=""), "nonblank")
+        @test refused(() -> G.append!(dst, src; marking_from=false), "text")
+        @test G.append!(dst, [src]; marking_from="source", fill_missing_results=true) == 1
+        G.open(dst) do s
+            @test G.describe(s)["portion_marking"] == "Second"
+            @test isequal(values(s, "lift"), [1., NaN]) && isequal(values(s, "drag"), [NaN, 2.])
+        end
+    end
     for format in ("gamut/1", "gamut/2")
         one = format == "gamut/1"
         name, path = one ? "mesh" : "wing", joinpath(folder, one ? "1.gamut" : "2.gamut")

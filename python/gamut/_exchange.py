@@ -867,6 +867,11 @@ class _Options:
 
     def __init__(self, lib: Library, **options):
         self._lib, self._handle = lib, None
+        if "fill_missing_results" in options:
+            if type(options["fill_missing_results"]) is not bool:
+                raise TypeError("fill_missing_results must be True or False")
+            if not options["fill_missing_results"]:
+                del options["fill_missing_results"]
         self._given = {k: v for k, v in options.items() if v is not None}
 
     def __enter__(self) -> C.c_void_p | None:
@@ -881,6 +886,8 @@ class _Options:
                         raise TypeError(f"notes gives each by its key, as {{\"setup\": \"...\"}}, not {type(value).__name__}")
                     self._lib.call("gamut_exchange_options_set_notes", self._handle, _notes(value), len(value))
                     continue
+                if key in ("marking", "marking_from") and not isinstance(value, str):
+                    raise TypeError(f"{key} must be text")
                 if type(value) is bool:
                     value = int(value)
                 elif not isinstance(value, str):
@@ -1532,8 +1539,9 @@ class Study(_Handle):
     def create_revision(self, batch: Study, revision: int,
                         path: str | os.PathLike[str], *, title: str | None = None, license: str | None = None,
                         references: str | None = None, source: str | None = None,
+                        marking: str | None = None, marking_from: str | None = None,
                         notes: Mapping[str, str | int | float] | None = None,
-                        compression: int | None = None) -> tuple[int, str]:
+                        compression: int | None = None, fill_missing_results: bool = False) -> tuple[int, str]:
         """Publishes revision `revision` of this study with batch's rows at a
         new path. Returns the rows added and the library's notice after
         publication ("" when it has none); a failure raises and publishes
@@ -1544,10 +1552,14 @@ class Study(_Handle):
         source="solver A for runs 1 to 40, solver B for 41 to 60". `notes` are added to those
         of this study, and one with the key of an old one takes its place; a note of
         batch that this study lacks, or has with another text, must be among them.
-        The other options are those of create."""
+        Where markings differ, give `marking` or set `marking_from` to
+        `"base"` or `"batch"` to take a marking from that study.
+        With `fill_missing_results=True`, a declared floating-point result
+        absent from one study is missing on its rows (unspecified)."""
         appended = _I64(-1)
         with _Options(self._lib, title=title, license=license, references=references, source=source, notes=notes,
-                      compression=compression) as options:
+                      marking=marking, marking_from=marking_from, compression=compression,
+                      fill_missing_results=fill_missing_results) as options:
             err = self._call("gamut_exchange_create_revision_with", _study(batch, "batch"),
                              _int64(revision, "revision"), _path(path), options,
                              C.byref(appended))
@@ -1555,6 +1567,7 @@ class Study(_Handle):
 
     def add_results(self, results: Study, revision: int, path: str | os.PathLike[str], *,
                     assume_same_study: bool = False, missing: str | None = None,
+                    marking: str | None = None, marking_from: str | None = None,
                     status: dict[int, str] | None = None, title: str | None = None,
                     license: str | None = None, references: str | None = None, source: str | None = None,
                     notes: Mapping[str, str | int | float] | None = None,
@@ -1578,7 +1591,9 @@ class Study(_Handle):
         returned: a row that was filled in can still say it failed.
 
         `title`, `license`, `references`, `source` and `notes` are those of the new file,
-        needed where `results` says another than this study, as in create_revision."""
+        needed where `results` says another than this study, as in create_revision.
+        Where markings differ, give `marking` or set `marking_from` to
+        `"base"` or `"results"`."""
         reason = 0
         if missing is not None:
             codes = {name: code for code, name in REASON_NAMES.items() if code != PRESENT}
@@ -1590,7 +1605,7 @@ class Study(_Handle):
         categories = _names(list(changed.values()), "status categories")
         added, repeated, compared = _I64(), _I64(), _I64()
         with _Options(self._lib, title=title, license=license, references=references, source=source, notes=notes,
-                      compression=compression) as options:
+                      marking=marking, marking_from=marking_from, compression=compression) as options:
             err = self._call("gamut_exchange_add_results", _study(results, "results"),
                              _int64(revision, "revision"), _path(path), int(assume_same_study), reason,
                              _i64p(rows), _strings(categories), rows.size, options,
@@ -2084,6 +2099,7 @@ class Contract(_Owner):
 
     def prepare_request(self, query: Study, rows: np.ndarray, result_id: str,
                         result_revision: int, *, use_model_constants: bool = False,
+                        marking: str | None = None, marking_from: str | None = None,
                         strict: bool = False) -> Request:
         """Checks a request to apply every operation to the rows of query
         whose int64 IDs rows holds, in that order, for a result identified
@@ -2092,7 +2108,8 @@ class Contract(_Owner):
 
         A query that states another value of a constant than the contract, or
         another support or axis of a result, is refused. use_model_constants=True asks
-        for the contract's.
+        for the contract's. Where markings differ, give the prediction's
+        `marking` or set `marking_from` to `"model"` or `"query"`.
 
         Request.remarks() says what else to look at: inputs outside the
         contract's bounds, a description or a reference shape that differs, and
@@ -2100,7 +2117,8 @@ class Contract(_Owner):
         as the request is made. strict=True refuses it instead."""
         _array(rows, np.int64, 1, "row IDs")
         h = _H()
-        with _Options(self._lib, strict=strict, use_model_constants=use_model_constants) as options:
+        with _Options(self._lib, strict=strict, use_model_constants=use_model_constants,
+                      marking=marking, marking_from=marking_from) as options:
             self._lib.call("gamut_exchange_prepare_request_with", self._live(),
                            _study(query, "query"), _i64p(rows), rows.size,
                            _text(result_id, "result_id"),

@@ -1315,6 +1315,19 @@ void test_joining_jobs() {
     s.close();
     return gamut::open_study(path).describe().version_id;
   };
+  job("first-job.gamut", 1);
+  {
+    auto other = gamut::create_study(fresh("second-job.gamut"));
+    other.row_ids({3});
+    other.add_quantity("lift", {{"units", "N"}, {"role", "result"}}, Reals{8.});
+    other.close();
+    gamut::exchange::Options fill;
+    fill.fill_missing_results = true;
+    CHECK(gamut::exchange::append_files_with("first-job.gamut", {"second-job.gamut"}, fill) == 1);
+    const auto study = gamut::open_study("first-job.gamut");
+    CHECK(std::isnan(study.values("temperature").values[1]));
+    CHECK(std::isnan(study.values("lift").values[0]));
+  }
   const auto first = job("all.gamut", 40);
   const auto a = job("a.gamut", 12);
   const auto b = job("b.gamut", 99);
@@ -1323,10 +1336,22 @@ void test_joining_jobs() {
   const auto second = gamut::open_study("all.gamut").describe().version_id;
   CHECK(refused("source 2 of 2", [] { gamut::append_files("all.gamut", {"b.gamut", "a.gamut"}); }));
   CHECK(gamut::open_study("all.gamut").describe().version_id == second);
-  CHECK(gamut::append_files("all.gamut", {"c.gamut", "b.gamut"}) == 2);
+  job("unmarked.gamut", 41);
+  CHECK(gamut::append_files("unmarked.gamut", {"c.gamut", "b.gamut"}) == 2);
+  gamut::exchange::Options chosen;
+  chosen.marking_from = "source:2";
+  CHECK(refused("opening a file", [&] { gamut::exchange::open("all.gamut", chosen); }));
+  CHECK(refused("no marking", [&] { gamut::exchange::append_files_with("all.gamut", {"c.gamut", "b.gamut"}, chosen); }));
+  chosen.marking_from.reset();
+  chosen.title = "not an append option";
+  CHECK(refused("create_revision", [&] { gamut::exchange::append_files_with("all.gamut", {"c.gamut", "b.gamut"}, chosen); }));
+  chosen.title.reset();
+  chosen.marking = "Analysis team";
+  CHECK(gamut::exchange::append_files_with("all.gamut", {"c.gamut", "b.gamut"}, chosen) == 2);
   const auto r = gamut::open_study("all.gamut");
   const auto info = r.describe();
   CHECK(info.revision == 3 && info.parent_revision == 2);
+  CHECK(info.portion_marking == "Analysis team");
   CHECK(info.ancestor_version_ids == (Texts{second, first}));
   CHECK(info.added_version_ids == (Texts{b, c, a}));
   CHECK(r.row_ids() == (Ints{40, 12, 33, 99}));

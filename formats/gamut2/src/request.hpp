@@ -45,8 +45,8 @@ struct ContractView {
 // changes.
 //
 // Decided in this order, before anything is sized for the selection: the
-// query's file_id and revision, present and not the model's (P1); its
-// marking, the model's (P4); each input against the query (P2); the rows,
+// query's file_id and revision, present and not the model's (P1); the
+// marking of the prediction (P4); each input against the query (P2); the rows,
 // one or more, each once and each a row of the query (P3); every value of
 // each input present in the requested rows (P8); and the contract's whole
 // domain, results included, within the limits for that many rows (X11).
@@ -65,7 +65,7 @@ struct ContractView {
 // matched by size, and nothing else of the query is read, results and their
 // namesakes included.
 //
-// The study holds the requested rows; the model's marking and no other
+// The study holds the requested rows; the prediction's marking and no other
 // metadata, no identity included; the model's supports and axes that the
 // inputs use, with the model's bits; the model's frames, without an origin or
 // an axis that its operations compute; each input with the model's
@@ -75,7 +75,7 @@ struct ContractView {
 // and labels keep the layout's order. It is one selection whatever the
 // operations: each operation's own input order stays in the contract.
 Study select_inputs(const ContractView& model, const Study& query,
-                    const std::vector<std::int64_t>& rows);
+                    const std::vector<std::int64_t>& rows, const MarkingChoice& marking = {});
 
 // `size` values of T at `data`, which the caller keeps for the call: what a
 // C caller passes, a pointer and a count.
@@ -113,8 +113,7 @@ struct Answer {
 class Request {
  public:
   // The sources' file_id and revision as they hold them, and the result's
-  // as the caller gives it. The marking, the model's and the query's alike,
-  // is that of inputs().
+  // as the caller gives it. The output marking is that of inputs().
   struct Identity {
     std::string model_id;
     std::int64_t model_revision = 0;
@@ -139,6 +138,7 @@ class Request {
   struct Differing {
     bool use_model_constants = false;
     bool strict = false;
+    MarkingChoice marking{};
   };
   Request(const ContractView& model, const Study& query, const std::vector<std::int64_t>& rows,
           const std::string& result_id, std::int64_t result_revision, Differing how);

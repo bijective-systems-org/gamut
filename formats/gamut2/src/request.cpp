@@ -805,7 +805,7 @@ ContractView::ContractView(const Contract& c)
       operations(c.operations) {}
 
 Study select_inputs(const ContractView& model, const Study& query,
-                    const std::vector<std::int64_t>& rows) {
+                    const std::vector<std::int64_t>& rows, const MarkingChoice& marking) {
   const Study& layout = model.layout;
   const Metadata& mm = layout.metadata;
   const Metadata& qm = query.metadata;
@@ -815,10 +815,7 @@ Study select_inputs(const ContractView& model, const Study& query,
        "file_id");
   check_distinct_sources(model.model_id, model.model_revision, *qm.file_id, *qm.revision,
                          "file_id");
-  need(qm.marking == mm.marking, "P4",
-       "the query's marking is not the model's; a prediction carries the marking of both, which "
-       "must be the same, or absent from both",
-       "marking");
+  const auto output_marking = marking.resolve("model", mm.marking, "query", qm.marking, "P4");
 
   // One selection for every operation: each input once, whichever
   // operations take it and in whatever order.
@@ -865,7 +862,7 @@ Study select_inputs(const ContractView& model, const Study& query,
   // chosen when it is published.
   out.version = kLatest;
   out.ordered = false;   // the places are the contract's
-  out.metadata.marking = mm.marking;
+  out.metadata.marking = output_marking;
   out.rows = rows;
   for (const Support& s : layout.supports) {
     if (supports.count(s.name) != 0) out.supports.push_back(s);
@@ -920,7 +917,7 @@ Request::Request(const ContractView& model, const Study& query,
        "the result's file_id " + quoted(result_id) +
            " is the model's or the query's; a prediction is a new study with its own identity",
        "file_id");
-  inputs_ = select_inputs(model, query, rows);
+  inputs_ = select_inputs(model, query, rows, how.marking);
   identity_ = {model.model_id,     model.model_revision, *qm.file_id,
                *qm.revision,       result_id,            result_revision,
                layout.metadata.version_id, qm.version_id};

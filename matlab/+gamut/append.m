@@ -4,7 +4,11 @@ function n = append(dst, src, varargin)
 %   n = gamut.append(dst, src, 'Marking', m)
 %   n = gamut.append(dst, {src1, src2, ...})
 %   Use one format throughout. In gamut/2, one revision keeps every row
-%   ID. Give each job distinct IDs and the same marking. Omit 'Marking'.
+%   ID. Give each job distinct IDs. If markings differ, give 'Marking'
+%   or take a marking with 'MarkingFrom', 'destination' or 'source'.
+%   For the second of several sources use 'MarkingFrom', 'source:2'.
+%   'FillMissingResults', true fills absent floating-point result
+%   columns with NaN and the reason unspecified.
 %   In gamut/1, rows get new IDs continuing dst's. Tables merge by name.
 %   Both files need the same declarations (bounds may differ), the same
 %   mesh, and one geometry for a group member found in both.  Everything
@@ -21,17 +25,13 @@ function n = append(dst, src, varargin)
 %   warning('off', 'gamut:marking') turns it off.
 p = inputParser;
 p.addParameter('Marking', []);
+p.addParameter('MarkingFrom', []);
+p.addParameter('FillMissingResults', false, @(x) islogical(x) && isscalar(x));
 p.parse(varargin{:});
-given = ~(isnumeric(p.Results.Marking) && isempty(p.Results.Marking));   % '' is refused
 if iscell(src) || (isstring(src) && ~isscalar(src))
-    args = {char(dst), gamut.internal.textCells(src)};
-    cmd = 'append_files';
+    src = gamut.internal.textCells(src);
 else
-    args = {char(dst), char(src)};
-    cmd = 'append';
+    src = {src};
 end
-if given
-    args{end + 1} = char(p.Results.Marking);
-end
-n = gamut_mex(cmd, args{:});
+n = gamut_mex('append_files', dst, src, p.Results.Marking, p.Results.MarkingFrom, p.Results.FillMissingResults);
 end

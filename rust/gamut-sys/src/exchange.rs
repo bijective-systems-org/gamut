@@ -170,6 +170,7 @@ extern "C" {
     pub fn gamut_exchange_options_new(out: *mut *mut gamut_exchange_options, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_options_set(o: *mut gamut_exchange_options, key: *const c_char, value: *const c_char, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_options_release(o: *mut gamut_exchange_options);
+    pub fn gamut_append_files_with(dst_path: *const c_char, src_paths: *const *const c_char, count: i64, options: *const gamut_exchange_options, rows_added: *mut i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_identify(path: *const c_char, reader: *mut c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_new(out: *mut *mut gamut_exchange, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_release(s: *mut gamut_exchange);

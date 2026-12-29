@@ -489,6 +489,10 @@ end
 # The options of one call as the core takes them, `nothing` leaving one at its
 # default: NULL when none is given.
 function with_options(f; options...)
+    for key in (:marking, :marking_from)
+        value = get(options, key, nothing)
+        value isa Union{Nothing,AbstractString} || throw(GamutError("", "$key must be text"))
+    end
     given = [k => v for (k, v) in options if v !== nothing && v !== false]
     isempty(given) && return f(C_NULL)
     out = Ref{Ptr{Cvoid}}(C_NULL)
@@ -997,10 +1001,14 @@ end
 
 """
     Exchange.create_revision(base, batch, revision, path; title=nothing, license=nothing, references=nothing,
-                             source=nothing, notes=nothing, compression=nothing)
+                             source=nothing, notes=nothing, compression=nothing, marking=nothing, marking_from=nothing,
+                             fill_missing_results=false)
 
 Publishes revision `revision` of `base` at a new path: its rows, then the
-rows of `batch`, a study of the same declarations without an identity.
+rows of `batch`, a study with matching declarations. If the markings differ,
+give `marking` or take one with `marking_from="base"` or `"batch"`.
+To fill absent floating-point result columns with NaN (unspecified),
+give `fill_missing_results=true`.
 Returns `(appended, notice)`, the rows `batch` added and the core's notice
 after publication; a failure raises and publishes nothing. Neither study
 changes.
@@ -1012,9 +1020,10 @@ than `base`, give the text that holds for all rows, such as
 lacks, or has with another text, must be among them.
 """
 function create_revision(base::Study, batch::Study, revision, path::AbstractString; title=nothing, license=nothing,
-                         references=nothing, source=nothing, notes=nothing, compression=nothing)
+                         references=nothing, source=nothing, notes=nothing, compression=nothing,
+                         marking=nothing, marking_from=nothing, fill_missing_results::Bool=false)
     appended = Ref{Int64}(-1)
-    err = with_options(; title, license, references, source, notes, compression) do o
+    err = with_options(; title, license, references, source, notes, compression, marking, marking_from, fill_missing_results) do o
         @call gamut_exchange_create_revision_with (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Ptr{Cvoid}, Ref{Int64}) base batch int64(revision, "revision") cs(path) o appended
     end
     return (appended=appended[], notice=notice(err))
@@ -1023,7 +1032,7 @@ end
 """
     Exchange.add_results(base, results, revision, path; assume_same_study=false, missing=nothing, status=Dict(),
                          title=nothing, license=nothing, references=nothing, source=nothing, notes=nothing,
-                         compression=nothing)
+                         compression=nothing, marking=nothing, marking_from=nothing)
 
 Publishes revision `revision` of `base` at a new path with the results that
 another study, `results`, holds for some of its rows: quantities
@@ -1034,7 +1043,7 @@ give `assume_same_study=true`. A known contradiction is still refused.
 `missing`, a reason code such
 as `NOT_OBSERVED`, says why a new quantity misses the rows `results` lacks.
 `status` gives rows of `results` another category of the status label. The texts and `notes` are those of
-the new file, as in [`create_revision`](@ref).
+the new file, as in [`create_revision`](@ref). For `marking_from` use `"base"` or `"results"`.
 
 Returns `(values, repeated, compared, status, notice)`: how many values `base` did
 not have, how many it had and was given again, how many inputs and row labels both
@@ -1044,11 +1053,11 @@ that was filled in can still say that it failed.
 """
 function add_results(base::Study, results::Study, revision, path::AbstractString; assume_same_study=false, missing=nothing,
                      status=Dict{Int64,String}(), title=nothing, license=nothing, references=nothing, source=nothing,
-                     notes=nothing, compression=nothing)
+                     notes=nothing, compression=nothing, marking=nothing, marking_from=nothing)
     changed = collect(Int64, keys(status))
     strs, ptrs = ordered([status[row] for row in changed], "status categories")
     added, repeated, compared = Ref{Int64}(0), Ref{Int64}(0), Ref{Int64}(0)
-    err = with_options(; title, license, references, source, notes, compression) do o
+    err = with_options(; title, license, references, source, notes, compression, marking, marking_from) do o
         GC.@preserve strs begin
             @call gamut_exchange_add_results (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ref{Int64}, Ref{Int64}) base results int64(revision, "revision") cs(path) assume_same_study something(missing, 0) changed ptrs length(changed) o added repeated compared
         end
@@ -1681,7 +1690,7 @@ function copy(c::Contract, path::AbstractString; compression=nothing)
 end
 
 """
-    prepare_request(contract, query, rows, result_id, result_revision; use_model_constants=false, strict=false)
+    prepare_request(contract, query, rows, result_id, result_revision; use_model_constants=false, strict=false, marking=nothing, marking_from=nothing)
 
 Checks a request to apply every operation to the rows of `query` whose
 Int64 IDs `rows` holds, in that order, for a result identified as
@@ -1691,17 +1700,18 @@ than the contract, or another support or axis of a result, is refused;
 `use_model_constants=true` asks for the contract's. `remarks` says what else to look at,
 such as inputs outside the contract's bounds. All but the status of the rows is
 also shown as a warning when the request is made, and `strict=true` refuses it.
+For differing markings, give `marking` or set `marking_from` to `"model"` or `"query"`.
 """
-function prepare_request(c::Contract, query::Study, rows, result_id, result_revision; use_model_constants=false, strict=false)
+function prepare_request(c::Contract, query::Study, rows, result_id, result_revision; use_model_constants=false, strict=false, marking=nothing, marking_from=nothing)
     r = ids_of(rows, "row IDs")
     out = Ref{Ptr{Cvoid}}(C_NULL)
-    with_options(; strict, use_model_constants) do o
+    with_options(; strict, use_model_constants, marking, marking_from) do o
         @call gamut_exchange_prepare_request_with (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Int64}, Int64, Cstring, Int64, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) c query r length(r) cs(result_id) int64(result_revision, "result_revision") o out
     end
     return Request(out[])
 end
-prepare_request(f::Function, c::Contract, query::Study, rows, result_id, result_revision; use_model_constants=false, strict=false) =
-    with(f, prepare_request(c, query, rows, result_id, result_revision; use_model_constants, strict))
+prepare_request(f::Function, c::Contract, query::Study, rows, result_id, result_revision; use_model_constants=false, strict=false, marking=nothing, marking_from=nothing) =
+    with(f, prepare_request(c, query, rows, result_id, result_revision; use_model_constants, strict, marking, marking_from))
 
 # --- requests -----------------------------------------------------------------------------
 

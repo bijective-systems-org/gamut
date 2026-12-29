@@ -570,6 +570,12 @@ gx::Options options_in(const mxArray* a) {
       out.references = text(v, name);
     } else if (name == "source") {
       out.source = text(v, name);
+    } else if (name == "marking") {
+      out.marking = text(v, name);
+    } else if (name == "markingFrom") {
+      out.marking_from = text(v, name);
+    } else if (name == "fillMissingResults") {
+      out.fill_missing_results = yes();
     } else if (name == "notes") {
       out.notes = notes_in(v);
     } else if (name == "strict") {

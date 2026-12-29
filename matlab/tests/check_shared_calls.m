@@ -7,7 +7,7 @@ mkdir(tmp);
 for check = {@runs, @refused_declarations, @older_create, @several_meshes, @columns, @small, @odd_names, @versions, @opening, @meshes, ...
         @nothing_of_a_refused_run, @whole_labels, @units_of_a_mesh, @runs_added, @both_ways_to_add, @vectors_by_column, @types_of_points, ...
         @what_matlab_would_change, @ended_studies, @runs_that_miss_values, @columns_that_miss_values, @runs_without_a_mesh, ...
-        @meshes_that_some_rows_lack, @notes_of_a_study_that_grows, @shapes_that_runs_share}
+        @meshes_that_some_rows_lack, @notes_of_a_study_that_grows, @shapes_that_runs_share, @joined_markings}
     check{1}(tmp, ok);
 end
 end
@@ -55,6 +55,24 @@ function m = wing(moved, p)
 m = bare(moved);
 m.cellData = struct('pressure', [p; p + 1]);
 m.pointData = struct('velocity', [1 2; 3 4; 5 6; 7 8]);
+end
+
+function joined_markings(tmp, ok)
+paths = {fullfile(tmp, 'first.nc'), fullfile(tmp, 'second.nc')};
+marks = {'First', 'Second'};
+names = {'lift', 'drag'};
+for k = 1:2
+    study = gamut.create(paths{k}, results=struct(names{k}, 'N'), portionMarking=marks{k});
+    study.addRun(struct(names{k}, k), rowId=k);
+    study.close();
+end
+refused(ok, 'nonblank', @() gamut.append(paths{:}, 'Marking', ''));
+refused(ok, 'marking', @() gamut.append(paths{:}, 'MarkingFrom', ""));
+ok(gamut.append(paths{:}, 'MarkingFrom', 'source', 'FillMissingResults', true) == 1, 'take the source marking');
+study = gamut.open(paths{1});
+ok(strcmp(study.describe().portionMarking, 'Second'), 'the selected marking');
+ok(isequaln(study.values('lift'), [1; NaN]) && isequaln(study.values('drag'), [NaN; 2]), 'only absent results filled');
+study.close();
 end
 
 function runs(tmp, ok)

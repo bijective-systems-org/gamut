@@ -12,6 +12,7 @@
 #include <cstring>
 #include <exception>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -1049,25 +1050,26 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     // Loads this gateway, whose sink the core's notices go to whichever
     // gateway opens the file, and issues those that wait, below. With a
     // second argument a file was written, and none is raised as an error.
-  } else if (cmd == "append") {
-    int64_t n = 0;
-    const std::string dst = text(arg(1), "dst"), src = text(arg(2), "src");
-    if (arg(3) == nullptr) {
-      check(gamut_append(dst.c_str(), src.c_str(), &n, &e), e);
-    } else {
-      check(gamut_append_marked(dst.c_str(), src.c_str(), text(arg(3), "marking").c_str(), &n, &e), e);
-    }
-    plhs[0] = mxCreateDoubleScalar(static_cast<double>(n));
-  } else if (cmd == "append_files") {
+  } else if (cmd == "append" || cmd == "append_files") {
     int64_t n = 0;
     const std::string dst = text(arg(1), "dst");
-    const auto srcs = cellstr(arg(2), "src");
+    const auto srcs = cmd == "append" ? std::vector<std::string>{text(arg(2), "src")} : cellstr(arg(2), "src");
     std::vector<const char*> paths;
     for (const std::string& s : srcs) paths.push_back(s.c_str());
-    const std::string marking = arg(3) == nullptr ? std::string() : text(arg(3), "marking");
-    check(gamut_append_files(dst.c_str(), paths.data(), static_cast<int64_t>(paths.size()),
-                             arg(3) == nullptr ? nullptr : marking.c_str(), &n, &e),
-          e);
+    gamut_exchange_options* o = nullptr;
+    check(gamut_exchange_options_new(&o, &e), e);
+    std::unique_ptr<gamut_exchange_options, decltype(&gamut_exchange_options_release)> guard(o, gamut_exchange_options_release);
+    const auto set = [&](const char* key, const mxArray* value) {
+      if (!value || (mxIsDouble(value) && mxIsEmpty(value))) return;
+      check(gamut_exchange_options_set(o, key, text(value, key).c_str(), &e), e);
+    };
+    set("marking", arg(3));
+    set("marking_from", arg(4));
+    if (arg(5)) {
+      if (!mxIsLogicalScalar(arg(5))) usage("FillMissingResults is true or false");
+      if (mxIsLogicalScalarTrue(arg(5))) check(gamut_exchange_options_set(o, "fill_missing_results", "1", &e), e);
+    }
+    check(gamut_append_files_with(dst.c_str(), paths.data(), static_cast<int64_t>(paths.size()), o, &n, &e), e);
     plhs[0] = mxCreateDoubleScalar(static_cast<double>(n));
   } else if (cmd == "extract") {
     const Sel rows = selection(arg(3));   // ':' every row, [] none

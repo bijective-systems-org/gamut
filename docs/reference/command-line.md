@@ -133,8 +133,13 @@ both explained.
 
 `gamut append FILE SOURCE...` adds the sources in order as a single
 revision of FILE. Give every job distinct row IDs. A repeated ID refuses
-the whole command (R4). Each file must have the same marking or all must
-be unmarked (R2). The `--marking` option applies only to `gamut/1`.
+the whole command (R4). If markings differ (R2), [choose the output
+marking](../guide/09-combining-files.md#choose-the-marking-for-the-whole-file)
+with `--marking TEXT` or `--marking-from destination|source|source:N`.
+Count the sources from 1. Use `source` alone only for a single source.
+If jobs intentionally saved different results, [`--fill-missing-results`](../guide/09-combining-files.md#when-jobs-return-different-results)
+fills missing floating-point result columns. Without it all files must
+declare the same quantities.
 The new revision requires Gamut 3.1 or later.
 
 ## For scripts

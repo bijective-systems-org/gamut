@@ -61,7 +61,8 @@ inline const std::vector<std::pair<std::string, std::string>>& spellings() {
       {"referenceValues", "reference_values"}, {"cylindricalAxis", "cylindrical_axis"},
       {"portionMarking", "portion_marking"}, {"generalisationGroup", "generalisation_group"},
       {"fileId", "file_id"}, {"parentRevision", "parent_revision"},
-      {"createRevision", "create_revision"}, {"addResults", "add_results"},
+      {"createRevision", "create_revision"}, {"addResults", "add_results"}, {"markingFrom", "marking_from"},
+      {"fillMissingResults", "fill_missing_results"},
       {"computedFromVersionId", "computed_from_version_id"}, {"derivedFromVersionIds", "derived_from_version_ids"}};
   return all;
 }

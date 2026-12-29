@@ -845,6 +845,15 @@ std::int64_t append_file(const std::string& dst, const std::string& src,
 
 std::int64_t append_files(const std::string& dst, const std::vector<std::string>& srcs,
                           const std::optional<std::string>& marking) {
+  ex::Stated stated;
+  stated.marking.value = marking;
+  return append_files_with(dst, srcs, stated);
+}
+
+std::int64_t append_files_with(const std::string& dst, const std::vector<std::string>& srcs,
+                               const ex::Stated& choices) {
+  const auto& marking = choices.marking.value;
+  const auto& marking_from = choices.marking.from;
   need(!srcs.empty(), "", "no source file is given; append takes one or more");
   // With several sources, an error names the one it is about.
   const bool many = srcs.size() > 1;
@@ -859,7 +868,11 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
     }
   };
   const bool two = ex::declares_exchange(dst);
-  if (!two) need_one(dst);
+  if (!two) {
+    need_one(dst);
+    need(!choices.fill_missing_results, "", "fill_missing_results takes gamut/2 studies");
+    need(!marking_from, "", "marking_from takes gamut/2 studies. For gamut/1 give the output marking");
+  }
   for (std::size_t k = 0; k < srcs.size(); ++k) {
     about(k, [&] {
       need_distinct(srcs[k], dst);
@@ -872,12 +885,33 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
     });
   }
   if (two) {
-    need(!marking, "", "gamut/2 requires the same marking in every study. A replacement marking is for gamut/1 only");
     auto session = AppendSession::lock(dst, srcs);
     std::vector<std::string> notes;
     std::int64_t total = 0;
     {
       ex::Study study = for_revision(dst);
+      ex::Stated stated = choices;
+      stated.marking.from.reset();
+      std::optional<std::size_t> selected;
+      std::optional<ex::Study> held;
+      if (choices.marking.given()) {
+        if (!marking_from || *marking_from == "destination") {
+          stated.marking.value = choices.marking.resolve("destination", study.metadata.marking, "source", {}, "R2");
+        } else {
+          for (std::size_t k = 0; k < srcs.size(); ++k) {
+            if ((!many && *marking_from == "source") || *marking_from == "source:" + std::to_string(k + 1)) selected = k;
+          }
+          need(selected.has_value(), "R2", "set marking_from to destination or to a source in command order, "
+               "such as source:1 for the first source", "marking");
+          // Use the same open file for the marking and the rows, even
+          // when the selected file is the last of several sources.
+          about(*selected, [&] {
+            held = for_revision(srcs[*selected]);
+            stated.marking.value = choices.marking.resolve("destination", study.metadata.marking,
+                                                            *marking_from, held->metadata.marking, "R2");
+          });
+        }
+      }
       std::optional<std::int64_t> revision = ex::next_revision(study.metadata);
       const auto before = study.rows.size();
       if (study.version == ex::Version::V3_0) {
@@ -886,7 +920,8 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
       for (std::size_t k = 0; k < srcs.size(); ++k) {
         about(k, [&] {
           std::vector<std::string> told;
-          study = ex::compose_revision(study, for_revision(srcs[k]), revision, ex::kLatest, &told);
+          ex::Study batch = selected == k ? std::move(*held) : for_revision(srcs[k]);
+          study = ex::compose_revision(study, batch, revision, ex::kLatest, &told, stated);
           revision.reset();
           for (const auto& text : told) notes.push_back("\"" + srcs[k] + "\": " + text);
         });

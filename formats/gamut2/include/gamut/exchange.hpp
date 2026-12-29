@@ -174,6 +174,10 @@ struct Options {
   // one with its key.  Needed where the added study has a note that the study lacks, or
   // has with another value.
   std::map<std::string, Note> notes{};
+  // The output marking or the input to take it from (exchange.h).
+  std::optional<std::string> marking{}, marking_from{};
+  // For append_files_with and create_revision only.
+  bool fill_missing_results = false;
 };
 
 namespace detail {
@@ -192,6 +196,9 @@ class Given {
       if (o.license) set("license", *o.license);
       if (o.references) set("references", *o.references);
       if (o.source) set("source", *o.source);
+      if (o.marking) set("marking", *o.marking);
+      if (o.marking_from) set("marking_from", *o.marking_from);
+      if (o.fill_missing_results) set("fill_missing_results", "1");
       if (!o.notes.empty()) {
         const auto notes = notes_given(o.notes);
         gamut_error e{};
@@ -223,6 +230,18 @@ class Given {
 };
 
 }  // namespace detail
+
+// As gamut::append_files, with options for the marking and absent result columns.
+inline int64_t append_files_with(const std::string& dst, const std::vector<std::string>& srcs,
+                                 const Options& options) {
+  const detail::Given given(options);
+  const auto paths = detail::texts(srcs, "a source path");
+  gamut_error e{};
+  int64_t n = 0;
+  detail::check(gamut_append_files_with(detail::text(dst, "the destination path"), paths.data(),
+                                        detail::count(paths.size()), given.get(), &n, &e), e);
+  return n;
+}
 
 // --- values ------------------------------------------------------------------
 

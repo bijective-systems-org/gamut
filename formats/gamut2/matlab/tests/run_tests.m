@@ -299,6 +299,9 @@ runsPath = fullfile(tmp, 'runs.nc');
 runs.create(runsPath);
 runs.release();
 
+refused(@() gamutexchange.openStudy(runsPath, 'marking', 'Other'), 'gamutexchange:', 'no output marking on a study read');
+refused(@() gamutexchange.openContract(modelPath, 'marking', 'Other', 'markingFrom', 'model'), ...
+    'gamutexchange:', 'no marking choice on a model read');
 model = gamutexchange.openContract(modelPath);
 query = gamutexchange.openStudy(runsPath);
 id = model.identity();
@@ -338,7 +341,9 @@ refused(@() model.prepareRequest(query, [12; 7], 'duct-pred', 1), 'gamutexchange
 refused(@() model.prepareRequest(query, [int64(12); int64(99)], 'duct-pred', 1), 'gamutexchange:P3', ...
     'a row the query lacks refused');
 want = [int64(12); big];
-request = model.prepareRequest(query, want, 'duct-pred', 1);
+refused(@() model.prepareRequest(query, want, 'duct-pred', 1, 'markingFrom', 'batch'), ...
+    'gamutexchange:P4', 'a prediction takes its marking from the model or query');
+request = model.prepareRequest(query, want, 'duct-pred', 1, 'markingFrom', 'query');
 % The request is a snapshot: it outlives both sources.
 model.release();
 query.release();
@@ -949,12 +954,14 @@ batch = undeclared(batchRows);
 copyDeclarations(batch, decl);
 refused(@() decl.createRevision(batch, 2, declPath), 'gamutexchange:', 'an occupied path is never replaced');
 ok(~isfile(revPath), 'no revision after the refusals');
-[added, notice] = decl.createRevision(batch, 2, revPath);
+batch.setText('marking', 'Second batch');
+[added, notice] = decl.createRevision(batch, 2, revPath, 'markingFrom', 'batch');
 ok(isa(added, 'double') && added == 2 && isempty(notice), 'the revision appended the batch''s two rows');
 batch.release();
 decl.release();
 
 rev = gamutexchange.openStudy(revPath);
+ok(strcmp(rev.text('marking'), 'Second batch'), 'the batch marking on the revision');
 [number, parentNumber] = rev.revision();
 ok(number == 2 && parentNumber == 1 && isequal(rev.rows(), [declRows; batchRows]), ...
     'the revision: its parent, and the base''s rows then the batch''s');
@@ -1149,10 +1156,12 @@ late.addTypedQuantity('p', 'Pa', single([2; 33; 4]), 'support', 'mesh');
 late.addTypedQuantity('drag', 'N', 0.5);
 second = fullfile(tmp, 'second.gamut');
 refused(@() s.addResults(late, 2, second), 'gamutexchange:R5', 'a new quantity needs a reason for other rows');
-added = s.addResults(late, 2, second, 'missing', 1, 'status', {int64(9), 'converged'});
+late.setText('marking', 'Second run');
+added = s.addResults(late, 2, second, 'missing', 1, 'status', {int64(9), 'converged'}, 'markingFrom', 'results');
 ok(added.values == 2 && added.repeated == 2 && added.compared == 0 && isequal(added.status, {int64(9), 'converged'}), 'results added');
 late.release();
 two = gamutexchange.openStudy(second);
+ok(strcmp(two.text('marking'), 'Second run'), 'the results marking on the revision');
 ok(isequal(two.changingBlock('p', 'mesh', int64(9)), single([2; 33; 4])), 'a missing value filled in');
 [~, codes] = two.block('drag', int64([5; 9]));
 ok(isequal(codes, uint8([1; 0])), 'a new quantity says why it misses a row');

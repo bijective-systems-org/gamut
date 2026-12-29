@@ -227,23 +227,6 @@ bool equal_bits(T a, T b) {
   return std::memcmp(&a, &b, sizeof a) == 0;
 }
 
-// What came after the first `known` of a study read from a file has the places
-// after theirs, or none where they state none.
-template <class T>
-void place(std::vector<T>& items, std::size_t known) {
-  std::optional<std::int64_t> last = -1;
-  for (std::size_t i = 0; i < items.size(); ++i) {
-    std::optional<std::int64_t>& at = items[i].shown.place;
-    if (i < known) {
-      if (!at) last.reset();
-      if (last) last = std::max(*last, *at);
-    } else {
-      if (last == std::numeric_limits<std::int64_t>::max()) last.reset();
-      at = last ? std::optional<std::int64_t>(++*last) : std::nullopt;
-    }
-  }
-}
-
 class Adding {
  public:
   Adding(const Study& base, const Study& results, const ResultsOptions& options)
@@ -338,10 +321,6 @@ void Adding::check_inputs() const {
        "fixed by its attribution",
        "attribution");
   const Metadata& r = results_.metadata;
-  need(r.marking == m.marking, "R2",
-       "the results' marking is not the base's; the new revision keeps the base's, so both carry "
-       "the same or none",
-       "marking");
   need(!r.note || r.note == m.note, "R2", "the results have a note of their own, which the new revision would drop", "note");
 }
 
@@ -1218,7 +1197,8 @@ void Adding::tell_unchecked_rows() {
 }
 
 AddedResults Adding::add(std::int64_t revision) {
-  const Metadata metadata = continued(base_, results_, revision, options_.stated, &out_.told);
+  Metadata metadata = continued(base_, results_, revision, options_.stated, &out_.told);
+  metadata.marking = options_.stated.marking.resolve("base", base_.metadata.marking, "results", results_.metadata.marking, "R2");
   check_inputs();
   join_rows();
   check_belong();

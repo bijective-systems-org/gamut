@@ -111,6 +111,24 @@ impl Options {
         self.with("strict", "1".into())
     }
 
+    /// For [`append_files_with`] and [`StudyView::create_revision_with`],
+    /// fill absent floating-point result columns with NaN (unspecified).
+    pub fn fill_missing_results(self) -> Options {
+        self.with("fill_missing_results", "1".into())
+    }
+
+    /// The output marking for a revision, late results, append or prediction.
+    pub fn marking(self, marking: &str) -> Options {
+        self.with("marking", marking.into())
+    }
+
+    /// Take the marking from "base" or "batch" for a revision, "base" or
+    /// "results" for late results, "model" or "query" for a request, or
+    /// "destination", "source" or "source:N" (from 1) for append.
+    pub fn marking_from(self, input: &str) -> Options {
+        self.with("marking_from", input.into())
+    }
+
     /// The title of the file that [`StudyView::create_revision_with`] or
     /// [`StudyView::add_results`] writes, needed where the added study has
     /// another than the study it is added to; likewise the three below.
@@ -163,6 +181,25 @@ impl Options {
         }
         Ok(given)
     }
+}
+
+/// Like [`crate::append_files`], with options for the marking and absent result columns.
+pub fn append_files_with(dst: &str, srcs: &[&str], options: &Options) -> Result<usize> {
+    let (dst, given) = (c(dst)?, options.given()?);
+    let srcs = c_all(srcs)?;
+    let paths = pointers(&srcs);
+    let mut n = 0;
+    call(|e| unsafe {
+        x::gamut_append_files_with(
+            dst.as_ptr(),
+            paths.as_ptr(),
+            count(paths.len()),
+            given.0,
+            &mut n,
+            e,
+        )
+    })?;
+    Ok(n as usize)
 }
 
 pub(crate) struct Given(pub(crate) *mut x::gamut_exchange_options);

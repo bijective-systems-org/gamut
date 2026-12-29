@@ -17,7 +17,7 @@ namespace exchange {
 std::int64_t next_revision(const Metadata& base);
 
 // The study revision `revision` holds: base's rows, then batch's, under
-// base's identity, note and marking, with base.revision as its parent. A
+// base's identity and note, with base.revision as its parent. A
 // moving or changing support keeps the base catalog and adds new instances
 // in batch order. Match each shared instance by ID and its positions by
 // site ID. Translate each selector by instance ID. Fixed and moving

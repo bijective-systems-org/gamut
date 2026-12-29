@@ -1706,6 +1706,26 @@ void require_model_identity(const Metadata& m) {
   need(m.file_id && m.revision, "M5", "a model requires a file_id and a revision", "file_id");
 }
 
+std::optional<std::string> MarkingChoice::resolve(const std::string& first, const std::optional<std::string>& a,
+                                                  const std::string& second, const std::optional<std::string>& b,
+                                                  const char* rule) const {
+  if (!given()) {
+    need(a == b, rule, "the inputs have different markings. Give the output marking or choose a marked input with marking_from",
+         "marking");
+    return a;
+  }
+  need(!(value && from), rule, "give only one of marking and marking_from", "marking");
+  if (from) {
+    need(*from == first || *from == second, rule, "set marking_from to " + quoted(first) + " or " + quoted(second), "marking");
+  }
+  const auto& selected = value ? value : (*from == first ? a : b);
+  need(selected.has_value(), rule, "the selected file has no marking to take", "marking");
+  need(selected->find_first_not_of(" \t\r\n\v\f") != std::string::npos, rule,
+       "give a nonblank marking. A marking cannot be removed", "marking");
+  check_text(selected, "marking", kMaxTextBytes);
+  return selected;
+}
+
 void check_metadata(const Metadata& m, Version version) {
   check_text(m.file_id, "file_id", kMaxFileIdBytes);
   check_text(m.note, "note", kMaxTextBytes);

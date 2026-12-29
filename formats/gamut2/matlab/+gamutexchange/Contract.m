@@ -79,7 +79,8 @@ classdef Contract < handle
             %   'useModelConstants', true asks for the contract's. The remarks of
             %   the request say what else to look at, such as inputs outside the
             %   contract's bounds. They are also shown as a warning, and
-            %   'strict', true refuses them instead.
+            %   'strict', true refuses them instead. If markings differ, give
+            %   'marking' or set 'markingFrom' to 'model' or 'query'.
             query = gamutexchange.internal.coupled(query);
             gamut_mex('notices');   % what the core tells is shown through this gateway
             r = gamutexchange.Request(gamutexchange_mex('prepare_request', c.Handle, ...

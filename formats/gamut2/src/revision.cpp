@@ -51,10 +51,6 @@ void same_names(const std::vector<T>& base, const std::vector<T>& batch,
 // --- composing -----------------------------------------------------------
 
 void check_annotation(const Study& base, const Study& batch) {
-  need(batch.metadata.marking == base.metadata.marking, "R2",
-       "the batch's marking is not the base's; a revision keeps the base's marking, and the batch "
-       "must carry the same one, or none when the base has none",
-       "marking");
   need(!batch.metadata.note || batch.metadata.note == base.metadata.note, "R2",
        "the batch has a note of its own; a revision keeps the base's note, so the batch's would be lost",
        "note");
@@ -78,6 +74,46 @@ void check_words(const Study& base, const Study& batch, std::vector<std::string>
   if (told != nullptr && !words.first.empty()) {
     told->push_back(said_by_one("the base", words.first, "this now covers the rows of the batch too"));
   }
+}
+
+// Extend just the working copy. The other study supplies the declaration,
+// but the number of values is set by this study's rows and geometry.
+void fill_results(Study& target, const Study& other, const char* side, std::vector<std::string>* told) {
+  const std::size_t known = target.quantities.size();
+  std::string filled;
+  for (const Quantity& q : other.quantities) {
+    if (target.find_quantity(q.name)) continue;
+    const auto path = quantity_path(q.name);
+    need(q.result && q.role.empty() && q.association != Association::Constant && q.values.dtype() != DType::Int64,
+         "R3", path + " is missing from the " + side + ". Only declared floating-point results can be filled", path);
+    if (!q.component.vector.empty()) {
+      // The two files cannot contribute different directions or names
+      // to a single vector. An entire new vector can be added together.
+      for (std::size_t i = 0; i < known; ++i) {
+        need(target.quantities[i].component.vector != q.component.vector, "R3",
+             path + " is only in one file. Give the same components of \"" + q.component.vector + "\" in both", path);
+      }
+    }
+    if (auto issue = repeated_statistic(target, &q)) throw Error("R3", issue->what(), issue->path());
+    Quantity missing = q;
+    const auto shape = check_quantity_shape(target, q);
+    const auto n = static_cast<std::size_t>(shape.size.values());
+    if (q.values.dtype() == DType::Float32) {
+      missing.values = repeated(std::numeric_limits<float>::quiet_NaN(), n);
+    } else {
+      missing.values = repeated(std::numeric_limits<double>::quiet_NaN(), n);
+    }
+    missing.reasons = repeated(kUnspecified, n);
+    target.quantities.push_back(std::move(missing));
+    if (told) {
+      if (!filled.empty()) filled += ", ";
+      filled += "\"" + q.name + "\"";
+    }
+  }
+  if (target.quantities.size() == known) return;
+  place(target.quantities, known);
+  if (told) told->push_back("the " + std::string(side) + " lacks " + filled +
+                            ". These results are missing (unspecified) for its rows");
 }
 
 void check_new_rows(const Study& base, const Study& batch) {
@@ -356,15 +392,16 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
   need(!base.attribution && !batch.attribution, "P7",
        "a prediction is not revised; its rows and quantities are fixed by its attribution",
        "attribution");
-  const Metadata metadata = revision ? continued(base, batch, *revision, stated, told)
-                                     : with_batch(base.metadata, batch, stated, told);
+  Metadata metadata = revision ? continued(base, batch, *revision, stated, told)
+                               : with_batch(base.metadata, batch, stated, told);
+  metadata.marking = stated.marking.resolve("base", base.metadata.marking, "batch", batch.metadata.marking, "R2");
   check_annotation(base, batch);
   check_new_rows(base, batch);
 
   same_names(base.supports, batch.supports, support_path, "support");
   same_names(base.axes, batch.axes, axis_path, "axis");
   same_frames(base.frames, batch.frames);   // first, since their parts are quantities that nobody named
-  same_names(base.quantities, batch.quantities, quantity_path, "quantity");
+  if (!stated.fill_missing_results) same_names(base.quantities, batch.quantities, quantity_path, "quantity");
   same_names(base.correspondences, batch.correspondences, correspondence_path, "correspondence");
   same_names(base.labels, batch.labels, label_path, "row label");
   same_names(base.mesh_labels, batch.mesh_labels, mesh_label_path, "mesh label");
@@ -408,6 +445,15 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
   for (const Correspondence& c : base.correspondences) {
     same_correspondence(c, *batch.find_correspondence(c.name));
   }
+  if (stated.fill_missing_results) {
+    // The support and axis plans above also govern the missing values.
+    // Use the original inputs, so a declaration added to one side never
+    // counts as a declaration by its producer.
+    base.version = std::max(base.version, version);
+    batch.version = std::max(batch.version, version);
+    fill_results(base, added, "base", told);
+    fill_results(batch, of, "batch", told);
+  }
   // A quantity missing a value in either input has a reason plane in the
   // revision; one complete in both has none.
   std::set<std::string> masked;
@@ -429,9 +475,9 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
   }
   if (told != nullptr) {
     // What a number of theirs means, its sign, its axes and what it is made with, nobody wrote down.
-    tell_undescribed(base, batch, nullptr, *told);
+    tell_undescribed(of, added, nullptr, *told);
     tell_taken_as_one(base, batch, plans, *told);
-    tell_missing_references(batch, *told);
+    tell_missing_references(added, *told);
   }
   // The two share every support, quantity and correspondence now, so the
   // revision is the base's schema with both row counts, each at most

@@ -282,9 +282,10 @@ of equal place, and after the others those without one, come in byte order of
 their names. In an unmarked file nothing has a place.
 
 A writer states a place only where the producer gave the order. A copy keeps
-each place, or its absence. So does a revision, and an object that added
-results bring comes after the others, or has no place where one of the others
-has none. The objects of a prediction have the places of the contract. This library
+each place, or its absence. So does a revision. Give each new object the
+next place after the others. Leave it without a place if any previous
+object has none or the last place is the largest int64.
+The objects of a prediction have the places of the contract. This library
 numbers the objects of a study that it builds 0, 1, 2 and so on. The order of
 the inputs of an operation is in its binding (section 7.4). Nothing else refers
 to the order.
@@ -1969,7 +1970,16 @@ version ids of section 2.4.1.
 
 ### 6.1 The revision
 
-- Metadata: the base's `file_id`, note and marking; its keyed notes, with those that the caller states for the revision
+- **Distribution marking.** The revision takes the common `marking` of
+  the inputs. All must carry the same bytes or all must omit it (R2).
+  **3.1** The caller may instead give the output marking or name one
+  input whose marking to take. Where markings differ, including when
+  only one input has a marking, the caller must choose. Giving both
+  options, naming an unmarked input or choosing a marking that is empty
+  or contains only ASCII whitespace is refused. This rule also applies
+  to late results (section 6.4) and predictions (section 8.1). The choice
+  applies to the whole output. It changes no input declaration.
+- Metadata: the base's `file_id` and note; its keyed notes, with those that the caller states for the revision
   added or in the place of a note with the same key; its `source`, which the batch has the same; its `title`, `license` and `references`, which the batch
   leaves out or has the same; or those that the caller states for the revision (R2); `revision` = `r`; `parent_revision` = the base's revision. A base
   without `file_id` gets a new random one here, another one in each revision
@@ -2066,12 +2076,30 @@ version ids of section 2.4.1.
   the input without a plane contributes zeros. A quantity complete in both
   inputs has none. The inputs need not agree on which quantities miss
   values.
-- **3.1** A batch may include a value without all the components of
+- **3.1** By default both studies declare the same quantities. With
+  `fill_missing_results`, a quantity may be absent from one side if
+  the other explicitly declares it as a floating-point `result`. Keep
+  its declaration, type and description. For the side without the
+  quantity, use that side's rows, supports and fixed axes to determine
+  its shape. Store NaN with reason 4 (unspecified) at each such position.
+  A row with no sites on a changing support adds no node values. Keep
+  every existing value and reason. Keep the base's places and assign
+  places to new quantities in batch order where possible (section 2.1.3).
+  Report which columns were filled and on which side. Reason 4 alone
+  cannot distinguish a filled position from an unspecified gap in an input.
+  This choice does not supply inputs, constants, labels, supports or
+  axes. A vector present in both must have the same components, named
+  alike. The union must satisfy all declaration and relationship rules.
+  Refuse a second name for the same statistic of the same quantity and
+  method (R3). The choice applies only to new rows, never to late results.
+- **3.1** A batch may include a value or shape without all the components of
   an axis, origin or reference value that it depends on (section 6.4).
   This library reports each such reference by name, the number of
   affected batch rows and one example. Count a row once per reference,
   even if several components are missing or several values depend on it.
-  A row in which all the dependent values are missing does not count.
+  A moving or changing support counts where the row supplies a shape,
+  even without a field. A row without a dependent value or shape does
+  not count.
 
 A new row may hold exactly the values of an existing one: rows are told
 apart by ID, never by value.
@@ -2094,8 +2122,8 @@ Each input is first a valid study (section 2), and so is the result.
 | Rule | Refused |
 |---|---|
 | R1 | `r` not greater than the base's revision; a base with `computed_from_version_id` (section 6.4) |
-| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, a keyed note, a long name or a description other than the base's, which the revision would drop, unless the caller states the keyed note of the revision; a batch with a `title`, `license`, `references` or `source` other than the base's, or without a `source` where the base has one, unless the caller states that of the revision; a batch with `computed_from_version_id` (section 6.4) |
-| R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count (except as section 6.1 allows) or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, sites of a shared instance in one of the two alone, or another reason why it has none, disagreement on cell presence (except as section 6.1 allows); an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs; **3.1** another frame, frame or coordinates of a support, component or reference value, or one in only one of the two |
+| R2 | an unresolved or invalid choice of distribution marking (section 6.1); a batch with a note, a keyed note, a long name or a description other than the base's, which the revision would drop, unless the caller states the keyed note of the revision; a batch with a `title`, `license`, `references` or `source` other than the base's, or without a `source` where the base has one, unless the caller states that of the revision; a batch with `computed_from_version_id` (section 6.4) |
+| R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other (except for missing result columns as section 6.1 allows); a support of another kind, coordinate count (except as section 6.1 allows) or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, sites of a shared instance in one of the two alone, or another reason why it has none, disagreement on cell presence (except as section 6.1 allows); an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs; **3.1** another frame, frame or coordinates of a support, component or reference value, or one in only one of the two |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
@@ -2289,7 +2317,7 @@ failed.
 | Rule | Refused |
 |---|---|
 | R1 | as in section 6.2: `r` not greater than the base's revision, a base that is itself a results file |
-| R2 | another marking than the base's; a note or keyed note in the results file other than the base's, unless the caller states the keyed note of the revision; a `title`, `license`, `references` or `source` there other than the base's, or no `source` where the base has one, unless the caller states that of the revision |
+| R2 | an unresolved or invalid choice of distribution marking (section 6.1); a note or keyed note in the results file other than the base's, unless the caller states the keyed note of the revision; a `title`, `license`, `references` or `source` there other than the base's, or no `source` where the base has one, unless the caller states that of the revision |
 | R3 | a disagreement on anything that both files hold |
 | R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present, no code that changes and no status that changes; a new quantity that is an input, or a constant that nothing new names as said above; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
 | R6 | another value where the base already has one; code 5 in one of the two against a value or code 3 in the other |
@@ -2519,8 +2547,9 @@ names another rule.
 - **Versions.** **3.1** The prediction records the `version_id` of each
   source that has one (section 8.3). The sources stay distinct by P1
   whatever their version ids.
-- **Marking.** Both sources have the same marking, byte for byte, or
-  both omit it (P4). The prediction carries that marking.
+- **Marking.** The request and prediction carry the common marking of the
+  model and query, or none if both omit it. **3.1** The caller may choose
+  the output marking when preparing the request, as in section 6.1 (P4).
 - **Rows.** Request at least one row of the query and each row at most
   once (P3). The request keeps the caller's order.
 - **Inputs.** The inputs are the union of the `inputs` of all operations,
@@ -2727,7 +2756,7 @@ NULL for an ordinary study.
 | P1 | Missing query identity or identical source pairs |
 | P2 | An absent input or disagreement in a declaration, support, axis, constant or label under section 8.1 |
 | P3 | An empty row selection, an unknown row or a repeated row |
-| P4 | Different markings, including a marking on only one source |
+| P4 | An unresolved or invalid choice of distribution marking (section 6.1) |
 | P5 | A result ID used by either source |
 | P6 | A missing, nonfinite or default fill value in an answer |
 | P7 | Attribution incompatible with the study, a builder edit, or a revision using a prediction |

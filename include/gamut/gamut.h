@@ -475,7 +475,9 @@ GAMUT_API void gamut_evaluation_free(gamut_evaluation* ev);
 GAMUT_API int gamut_append(const char* dst_path, const char* src_path, int64_t* rows_added,
                        gamut_error* err);
 /* gamut_append, and the result's portion marking (spec section 11.5).
- * For gamut/2, marking must be NULL. For gamut/1:
+ * For gamut/2, a nonblank marking states the result's marking. NULL
+ * requires agreement. To select an input see gamut_append_files_with
+ * in gamut/exchange.h. For gamut/1:
  * With marking NULL, a source whose marking is not the destination's (an
  * empty marking is none) is refused (E27) and an unmarked source takes the
  * destination's.  With marking, the caller states the result's marking:

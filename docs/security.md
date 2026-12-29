@@ -58,13 +58,15 @@ becomes U+FFFD, so a crafted marking cannot move or clear a terminal,
 reorder what is shown, or break a decoder; `gamut info` shows it the same
 way. The notice is a courtesy, not a control: a program can route it or
 turn it off, and any HDF5 tool reads the file without it, so a program
-that turns it off takes on any duty to show the marking. Appending keeps
+that turns it off takes on any duty to show the marking. Appending to a `gamut/1` file keeps
 the destination's marking and refuses runs marked otherwise unless the
 call states the result's (E27).
 
 The exchange interface for `gamut/2` returns the `marking` of a study or of a
 contract's layout as it is stored, so escape it before printing it to a
-terminal. In Python, `gamut.exchange.safe` does this.
+terminal. In Python, `gamut.exchange.safe` does this. If inputs disagree,
+[choose a marking](guide/09-combining-files.md#choose-the-marking-for-the-whole-file)
+for the whole output before combining studies or preparing a prediction.
 
 `gamut validate` reports the rules a `gamut/1` file breaks, with where and
 why, within the limits below. For a `gamut/2` file it reports the first

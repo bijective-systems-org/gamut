@@ -99,6 +99,24 @@ fn one_core_reads_and_writes_both_formats() {
     assert_eq!(exchange::open(&study).unwrap().rows().unwrap(), [1]);
 }
 
+#[test]
+fn one_marking_for_the_joined_study() -> Result<(), gamut::Error> {
+    let dir = Folder::new("marking");
+    let (dst, src) = (dir.path("dst.nc"), dir.path("src.nc"));
+    for (id, path, marking) in [(1, &dst, "Original"), (2, &src, "Later")] {
+        let mut s = Study::new()?;
+        s.set_text("marking", Some(marking))?;
+        s.set_rows(&[id])?;
+        s.quantity("x", "1").add(&[1], &[1.0])?;
+        s.create(path)?;
+    }
+    assert!(exchange::append_files_with(&dst, &[&src], &Options::new().marking("")).is_err());
+    let take = Options::new().marking_from("source");
+    assert_eq!(exchange::append_files_with(&dst, &[&src], &take)?, 1);
+    assert_eq!(exchange::open(&dst)?.text("marking")?.as_deref(), Some("Later"));
+    Ok(())
+}
+
 // --- a first study ----------------------------------------------------------------
 
 #[test]

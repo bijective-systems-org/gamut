@@ -1280,7 +1280,7 @@ pub fn append(dst: &str, src: &str) -> Result<usize> {
     Ok(n as usize)
 }
 
-/// Like [`append`] for `gamut/1`, with an explicit nonempty portion marking for the result.
+/// Like [`append`], with an explicit marking for the result in either format.
 /// Only the marking rule changes. The model references must still agree.
 pub fn append_marked(dst: &str, src: &str, marking: &str) -> Result<usize> {
     let (dst, src, marking) = (c(dst)?, c(src)?, c(marking)?);

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "capi_common.hpp"
+#include "copy.hpp"
 #include "exchange_capi.hpp"
 #include "frames.hpp"
 #include "identify.hpp"
@@ -710,6 +711,30 @@ int gamut_exchange_options_new(gamut_exchange_options** out, gamut_error* err) {
 }
 
 void gamut_exchange_options_release(gamut_exchange_options* o) { delete o; }
+
+int gamut_append_files_with(const char* dst_path, const char* const* src_paths, int64_t count,
+                            const gamut_exchange_options* options, int64_t* rows_added, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    need(count >= 0 && (count == 0 || src_paths != nullptr), "src_paths holds count source paths");
+    if (options) {
+      need(!options->version && !options->level && !options->memory && !options->as_read &&
+               !options->strict && !options->use_model_constants && options->stated.texts.empty() &&
+               options->stated.notes.empty(),
+           "append takes only marking, marking_from and fill_missing_results. To change notes or descriptive text, use create_revision");
+    }
+    std::vector<std::string> paths;
+    for (int64_t k = 0; k < count; ++k) paths.push_back(text_in(src_paths[k], kMaxPathBytes, "the source path"));
+    const auto n = gamut_core::internal::append_files_with(text_in(dst_path, kMaxPathBytes, "the destination path"),
+                                                           paths, options ? options->stated : ex::Stated{});
+    put(rows_added, n);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
 
 int gamut_exchange_options_set(gamut_exchange_options* o, const char* key, const char* value,
                                gamut_error* err) {
@@ -2045,13 +2070,14 @@ int gamut_exchange_create_revision_with(const gamut_exchange* base, const gamut_
     std::vector<std::string> told;
     const ex::Study next = ex::compose_revision(own_study(base), rows, revision, how.version, &told,
                                                 options != nullptr ? options->stated : ex::Stated());
-    // Once published, nothing here throws: what was left untidied goes
-    // straight into the cleared message, and the count is set last.
-    ex::publish_study(next, target, message_of(err), message_size(err), how);
     std::string gone = ex::left_out(next, how.version);
     if (!gone.empty()) told.push_back(std::move(gone));
+    const auto n = count_of(rows.rows.size());
+    // Prepare the report before publication so an allocation failure
+    // cannot make the caller retry an already completed revision.
+    ex::publish_study(next, target, message_of(err), message_size(err), how);
     tell_of(target, told);
-    put(appended, count_of(rows.rows.size()));
+    put(appended, n);
     return 0;
   } catch (...) {
     return fail(err);
@@ -2081,6 +2107,7 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
         names_in(status_categories, n_status, kAnyCount, "status categories");
     for (std::size_t k = 0; k < rows.size(); ++k) how.status.emplace_back(rows[k], categories[k]);
     if (options != nullptr) how.stated = options->stated;
+    need(!how.stated.fill_missing_results, "fill_missing_results is for append and create_revision");
     const ex::WriteOptions how_written = write_options(options, true);
     const ex::AddedResults out =
         ex::add_results(own_study(base), own_study(results), revision, how);

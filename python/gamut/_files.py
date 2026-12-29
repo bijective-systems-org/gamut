@@ -7,17 +7,24 @@ import ctypes
 import os
 from typing import Any
 
-from ._lib import Selection, b, call, file_path
+from ._lib import Selection, call, file_path
 
 
-def append(dst: str, src: Any, marking: str | None = None) -> int:
+def append(dst: str, src: Any, marking: str | None = None, *, marking_from: str | None = None,
+           fill_missing_results: bool = False) -> int:
     """Adds the rows of `src` to `dst` and returns how many. All files use
     the same format. Give one source or a list or tuple of sources in order.
     The destination gets every source's rows or none.
 
     In `gamut/2`, one new revision replaces `dst`. Every source must have
     runs, with IDs distinct across all files. The files must agree on
-    their declarations and marking. Omit `marking`.
+    their declarations. When markings differ, give the output `marking`
+    or take it from a marked file with `marking_from="destination"`,
+    `"source"` for one source, or `"source:2"` for the second of several.
+
+    With `fill_missing_results=True`, a declared floating-point result
+    missing from one file gets NaN and the reason "unspecified" on its
+    rows. Inputs, supports and axes must still match.
 
     In `gamut/1`, the rows get
     new ids continuing dst's; category tables merge by name. Both files
@@ -35,7 +42,7 @@ def append(dst: str, src: Any, marking: str | None = None) -> int:
     note on that KeyboardInterrupt says when the rows were added."""
     n = ctypes.c_int64()
     try:
-        _append(n, dst, src, marking)
+        _append(n, dst, src, marking, marking_from, fill_missing_results)
     except KeyboardInterrupt as e:
         if n.value:
             e.add_note(f"{n.value} rows were already added to {os.fspath(dst)}; do not append them again")
@@ -43,15 +50,16 @@ def append(dst: str, src: Any, marking: str | None = None) -> int:
     return n.value
 
 
-def _append(n: ctypes.c_int64, dst: str, src: Any, marking: str | None) -> None:
-    if isinstance(src, (list, tuple)):
-        paths = (ctypes.c_char_p * max(len(src), 1))(*[file_path(p) for p in src])
-        call("gamut_append_files", file_path(dst), paths, len(src),
-             None if marking is None else b(marking), ctypes.byref(n))
-    elif marking is None:
-        call("gamut_append", file_path(dst), file_path(src), ctypes.byref(n))
-    else:
-        call("gamut_append_marked", file_path(dst), file_path(src), b(marking), ctypes.byref(n))
+def _append(n: ctypes.c_int64, dst: str, src: Any, marking: str | None, marking_from: str | None,
+            fill_missing_results: bool) -> None:
+    from ._exchange import _Options
+    from .exchange import _library
+
+    sources = src if isinstance(src, (list, tuple)) else [src]
+    paths = (ctypes.c_char_p * max(len(sources), 1))(*[file_path(p) for p in sources])
+    with _Options(_library, marking=marking, marking_from=marking_from,
+                  fill_missing_results=fill_missing_results) as options:
+        call("gamut_append_files_with", file_path(dst), paths, len(sources), options, ctypes.byref(n))
 
 
 def extract(src: str, dst: str, rows: Any) -> None:

@@ -92,7 +92,9 @@ The second argument is the number of the new revision.
 
 A study with only the new rows, a batch, becomes the next revision with
 `create_revision`. It has the same quantities, labels and meshes as the study,
-and its rows have IDs that the study does not have.
+and its rows have IDs that the study does not have. If the jobs intentionally
+saved different results, [fill only the absent result columns](09-combining-files.md#when-jobs-return-different-results)
+with `fill_missing_results=True`.
 
 ```python
 with gamut.create("batch.gamut", format="gamut/2",

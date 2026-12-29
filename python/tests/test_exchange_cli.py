@@ -80,6 +80,28 @@ def write_prediction(path, study, contract):
     return path
 
 
+@pytest.mark.parametrize("choice,expected", [({"marking": "Combined"}, "Combined"),
+                                             ({"marking_from": "query"}, "Measured"),
+                                             ({"marking_from": "model"}, "Fitted")])
+def test_the_prediction_has_the_chosen_marking(tmp_path, choice, expected):
+    study = write_study(tmp_path / "study", marking="Measured")
+    contract = write_contract(tmp_path / "contract", marking="Fitted")
+    before = study.read_bytes(), contract.read_bytes()
+    with exchange.open_study(study) as s, exchange.open_contract(contract) as model:
+        for wrong in ({}, {"marking_from": "base"}, {"marking": "X", "marking_from": "query"}):
+            with pytest.raises(gamut.GamutError, match="marking") as e:
+                model.prepare_request(s, ids(LARGE), "lift-answers", 1, **wrong)
+            assert e.value.rule == "P4"
+        request = model.prepare_request(s, ids(LARGE), "lift-answers", 1, **choice)
+    with request:
+        result, = request.expected()
+        answer = exchange.Answer(result.result, result.units, result.dimensions, result.entities, np.array([0.5]))
+        request.publish(request.rows(), [answer], tmp_path / "out")
+    with exchange.open_study(tmp_path / "out") as out:
+        assert out.text("marking") == expected
+    assert (study.read_bytes(), contract.read_bytes()) == before
+
+
 def write_gamut1(path, **settings):
     with gamut.create(str(path), writer="tests", parameters={"alpha": "degree"},
                       scalars={"cl": "1"}, **settings) as s:

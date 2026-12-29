@@ -449,6 +449,20 @@ def _part(path, row, member, *, units="Pa", marking="Design team", offset=0):
         return study.describe()
 
 
+def test_append_fills_only_absent_result_columns_on_request(tmp_path, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for path, row, name in ((a, 1, "lift"), (b, 3, "drag")):
+        with gamut.create(path, results={name: "N"}) as study:
+            study.add_run({name: float(row)}, row_id=row)
+    code, _, _ = run(capsys, "append", str(a), str(b))
+    assert code == 2
+    code, report, _ = run(capsys, "append", str(a), str(b), "--fill-missing-results", "--json")
+    assert code == 0 and json.loads(report)["rows"] == 1
+    with gamut.open(a) as study:
+        assert study.reasons("lift").tolist() == ["", "unspecified"]
+        assert study.reasons("drag").tolist() == ["unspecified", ""]
+
+
 def test_append_parallel_studies(tmp_path, capsys):
     dst, a, b = (tmp_path / name for name in ("family.gamut", "second.nc", "third"))
     big = 2**53 + 1
@@ -515,14 +529,58 @@ def test_append_refuses_the_whole_batch(tmp_path, capsys, problem, rule):
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
 
 
-def test_append_keeps_recovery_files_and_refuses_legacy_options(tmp_path, capsys):
+@pytest.mark.parametrize("option,choice,expected", [("--marking", "Shared", "Shared"),
+                                                  ("--marking-from", "destination", "Original"),
+                                                  ("--marking-from", "source:2", "Later")])
+def test_append_selects_a_marking_for_all_sources(tmp_path, capsys, option, choice, expected):
+    dst, a, b = (tmp_path / name for name in ("family.gamut", "a.gamut", "b.gamut"))
+    _part(dst, 0, "root", marking="Original")
+    _part(a, 1, "tip", offset=1, marking=None)
+    _part(b, 2, "mid", offset=2, marking="Later")
+    before = dst.read_bytes(), a.read_bytes(), b.read_bytes()
+    for selected in ("source", "source:0", "source:1", "source:3", "batch", ""):
+        code, _, _ = run(capsys, "append", str(dst), str(a), str(b), "--marking-from", selected)
+        assert code == 2 and (dst.read_bytes(), a.read_bytes(), b.read_bytes()) == before
+    code, out, err = run(capsys, "append", str(dst), str(a), str(b), option, choice, "--json")
+    assert code == 0 and json.loads(out)["rows"] == 2, err
+    with gamut.open(dst) as joined:
+        assert joined.describe().portion_marking == expected
+        assert joined.row_ids.tolist() == [0, 1, 2]
+    assert (a.read_bytes(), b.read_bytes()) == before[1:]
+
+
+@pytest.mark.parametrize("invalid", ["  ", None])
+def test_append_names_the_source_of_an_invalid_marking(tmp_path, capsys, invalid):
+    dst, a, b = (tmp_path / name for name in ("dst", "a", "b"))
+    _part(dst, 0, "root")
+    _part(a, 1, "tip", offset=1)
+    _part(b, 2, "mid", offset=2, marking=invalid)
+    before = dst.read_bytes(), a.read_bytes(), b.read_bytes()
+    code, out, _ = run(capsys, "append", str(dst), str(a), str(b), "--marking-from", "source:2", "--json")
+    problem, = json.loads(out)["problems"]
+    assert code == 2 and problem["rule"] == "R2" and "source 2 of 2" in problem["message"]
+    assert (dst.read_bytes(), a.read_bytes(), b.read_bytes()) == before
+
+
+def test_append_rejects_a_blank_choice_even_when_markings_agree(tmp_path, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    _part(a, 0, "root")
+    _part(b, 1, "tip", offset=1)
+    before = a.read_bytes(), b.read_bytes()
+    for option, expected in (("--marking", "nonblank"), ("--marking-from", "destination")):
+        code, out, _ = run(capsys, "append", str(a), str(b), option, "", "--json")
+        assert code == 2 and expected in json.loads(out)["problems"][0]["message"]
+        assert (a.read_bytes(), b.read_bytes()) == before
+
+
+def test_append_keeps_recovery_files_and_refuses_ambiguous_choices(tmp_path, capsys):
     dst, src = tmp_path / "a.gamut", tmp_path / "b.gamut"
     _part(dst, 1, "a")
     _part(src, 2, "b")
     doc = tmp_path / "rows.json"
     doc.write_text("{}")
     before = dst.read_bytes()
-    for args in [(src, "--marking", "Other"), (doc,), (src, src), (dst,)]:
+    for args in [(src, "--marking", "Other", "--marking-from", "destination"), (doc,), (src, src), (dst,)]:
         code, out, _ = run(capsys, "append", str(dst), *map(str, args), "--json")
         assert code == 2 and json.loads(out)["problems"]
         assert dst.read_bytes() == before
@@ -541,6 +599,8 @@ def test_appending_files_that_do_not_fit_together_is_a_usage_error(tmp_path, cap
         s.add_runs({"x": [2.0], "y": [3.0]})
     code, out, _ = run(capsys, "append", a, b, "--json")
     assert code == 2 and "only in the source" in json.loads(out)["problems"][0]["message"], out
+    code, out, _ = run(capsys, "append", a, b, "--marking-from", "source", "--json")
+    assert code == 2 and "gamut/2" in json.loads(out)["problems"][0]["message"]
 
 
 
@@ -1162,7 +1222,7 @@ import os, signal, sys
 from gamut import cli, _files
 done = _files.call
 def interrupted(*args):
-    if args[0] == "gamut_append":
+    if args[0] == "gamut_append_files_with":
         os.kill(os.getpid(), signal.SIGINT)
     done(*args)
     if args[0] == "gamut_extract":

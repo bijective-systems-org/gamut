@@ -25,8 +25,8 @@ give each run a distinct ID and use a group label for the member.
 The command writes one new revision and replaces the destination only
 after checking it. The original row IDs stay with their values. Group
 labels match by name, even when the codes differ. A member shared by two
-files must have the same geometry. The files must agree on units, frames,
-reference values and marking. Each source must have at least one new row
+files must have the same geometry. The files must agree on units, frames
+and reference values. Each source must have at least one new row
 and no repeated IDs. Finish any interrupted writes first.
 
 Check the combined file against the list of jobs. For a group label
@@ -41,6 +41,58 @@ row ID. Check the missing coordinates before comparing those moments.
 Use [`create_revision`](exchange.md#add-runs) to keep the base at its original
 path or to supply updated notes. To fill in results for existing rows,
 use [`add_results`](exchange.md#add-results-that-arrive-later).
+
+### When jobs return different results
+
+Suppose job 1 saved lift and job 2 saved drag for different runs.
+Ordinary append refuses the join because a missing column can be a
+mistake in an export. If you expect these gaps, use
+`gamut append combined.gamut job2.gamut --fill-missing-results` on
+a copy of job 1.
+
+| Run | Lift (N) | Drag (N) |
+|---|---:|---:|
+| 17 from job 1 | 13 | missing |
+| 3 from job 2 | missing | 2 |
+
+The two missing entries are NaN. Their reason is `unspecified`.
+Gamut reports which columns it filled on each side. Keep that report if
+you need to tell these gaps from entries already marked `unspecified`.
+An existing reason such as `failed` stays as it was. Only floating-point
+columns explicitly declared as results can be filled. Both jobs still
+need matching inputs, labels, meshes and axes. A field gets one missing
+value per position on that run's own mesh.
+
+In Python use `fill_missing_results=True` with `gamut.append` or
+`create_revision`. For an answer to a run already in the file, use
+`add_results` with that run's ID.
+
+### Choose the marking for the whole file
+
+If every file carries the same distribution statement, Gamut keeps it.
+If none has one, the result has none. Otherwise the join stops until you
+choose. Check which statement applies to the combined data.
+
+- Give the text with `--marking "Example data for the design team"`.
+- Use `--marking-from destination` to keep the destination's marking.
+- Use `--marking-from source:2` to take the second source's marking.
+  Count the sources from 1, excluding the destination. With a single
+  source you can also say `--marking-from source`.
+
+Choose one option. A blank statement or an unmarked file cannot be used
+to clear a marking. The file stores the resulting text. The person
+distributing it decides who may receive it.
+
+The same choice is available in the library. In Python use `marking`
+or `marking_from`. For example, `gamut.append(dst, [a, b], marking_from="source:2")`
+takes the marking of `b`. For a new path, late results or a prediction,
+the input names follow the call.
+
+| Call | Inputs for `marking_from` |
+|---|---|
+| `create_revision` | `base` or `batch` |
+| `add_results` | `base` or `results` |
+| `prepare_request` | `model` or `query` |
 
 ## Copies and new row IDs in `gamut/1`
 

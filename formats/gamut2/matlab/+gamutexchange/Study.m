@@ -342,6 +342,7 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
             %   category of the status label, an n x 2 cell array of int64
             %   row ID and category. The other options are those of
             %   createRevision, for the texts and notes of the new file.
+            %   For 'markingFrom' use 'base' or 'results'.
             %
             %   added holds values, the number this study did not have,
             %   repeated, the number it had and was given again, compared,
@@ -384,9 +385,11 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
         function [appended, notice] = createRevision(s, batch, revision, path, varargin)
             %CREATEREVISION Revision revision of this study, which has a
             %   file_id and a lower revision, with the new rows of batch, a
-            %   gamutexchange.Study or gamut.OpenStudy of the same declarations
-            %   and no identity: this study's rows, then batch's. appended is the
-            %   number of rows batch added.
+            %   gamutexchange.Study or gamut.OpenStudy with matching declarations.
+            %   appended is the number of rows batch added. If markings differ,
+            %   give 'marking' or set 'markingFrom' to 'base' or 'batch'.
+            %   'fillMissingResults', true fills absent floating-point result
+            %   columns with NaN and the reason unspecified.
             %   The new file has one title, license, references and source. Where
             %   batch says another than this study, give the text that holds for all
             %   rows, such as 'source', 'solver A for runs 1 to 40, solver B for 41 to 60'.

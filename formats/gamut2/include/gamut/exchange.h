@@ -167,6 +167,16 @@ GAMUT_API const char* gamut_exchange_format(void);
  * title, license, references, source: where two studies are joined, the text of the
  *              joined file.  Needed where the added study has another than the
  *              study it is added to; other calls refuse them
+ * fill_missing_results "1": append and create_revision may join studies
+ *              with different declared floating-point result columns.
+ *              Missing columns get NaN and GAMUT_EXCHANGE_UNSPECIFIED.
+ *              "0" (default) requires matching columns.
+ * marking      output marking for a revision, late results, append or
+ *              prediction request. Must be nonblank. Without a choice
+ *              all inputs must agree, including on absence.
+ * marking_from take the marking of a named input instead: base or batch
+ *              for a revision, base or results for late results, model
+ *              or query for a request. For append see gamut_append_files_with.
  * use_model_constants "1": gamut_exchange_prepare_request_with takes the contract's
  *              constants, and the supports and axes of results, where the query
  *              states others; "0", the default, refuses such a query (P2)
@@ -177,6 +187,14 @@ GAMUT_API int gamut_exchange_options_new(gamut_exchange_options** out, gamut_err
 GAMUT_API int gamut_exchange_options_set(gamut_exchange_options* o, const char* key,
                                          const char* value, gamut_error* err);
 GAMUT_API void gamut_exchange_options_release(gamut_exchange_options* o);
+
+/* Like gamut_append_files. With gamut/2, marking_from is "destination",
+ * "source" for a single source, or "source:N" for the Nth source from 1.
+ * The selected input must carry a marking. Do not also give marking.
+ * fill_missing_results is available for gamut/2 only. */
+GAMUT_API int gamut_append_files_with(const char* dst_path, const char* const* src_paths,
+                                     int64_t count, const gamut_exchange_options* options,
+                                     int64_t* rows_added, gamut_error* err);
 
 /* The readers gamut_exchange_identify selects.  Both gamut/1 kinds use
  * gamut_open.  A gamut/2 prediction is a study: check
@@ -929,12 +947,13 @@ GAMUT_API int gamut_exchange_checked(const gamut_exchange* s, int* all, gamut_er
 /* --- Revisions (SPEC.md section 6) ----------------------------------------
  * Writes to a new file at path revision `revision` of base: base's rows
  * and then batch's, with base's file_id, note, keyed notes, description
- * and marking. The base's revision is below `revision` and becomes the
+ * and, by default, marking. The base's revision is below `revision` and becomes the
  * parent. A base without file_id gets a new one and counts as revision 1.  The batch's own identity is left behind.  It has
- * no note or keyed notes and the same marking as base (R2).  A title, license,
+ * no conflicting note. Differences in keyed notes or marking require an
+ * explicit choice in the options (R2). A title, license,
  * references or source that differs from base's is settled by the option of that name (R2). Supply new row IDs and the same supports,
- * axes, quantities (including input declarations, run groups, relationships,
- * vector components, reference values and declared precision), correspondences, row
+ * axes, quantities (unless fill_missing_results applies), input declarations, run groups, relationships,
+ * vector components, reference values, declared precision, correspondences, row
  * labels (role), frames and generalisation group (rules R1 to R4).  A frame or a
  * reference value that only one of the two states is a difference (R3).  Categories are matched
  * by name: the revision has base's and then those that only batch has, and the codes
@@ -1429,7 +1448,8 @@ GAMUT_API void gamut_exchange_contract_release(gamut_exchange_contract* c);
  * says is a remark.  A row label has the same categories in order.  Nothing is
  * realigned or converted, and nothing else of query is used, results and
  * their namesakes included.  The whole of query is checked first.  It has a file_id and revision, and the
- * pair is not the contract's (P1); its marking is the contract's (P4).
+ * pair is not the contract's (P1). When markings differ, choose the
+ * prediction's marking in the options (P4).
  * Each row is a row of query, requested once, at least one (P3), with every
  * input value present (P8).  result_id is neither source's file_id (P5).
  * The result's size is within the format's limits (X11).

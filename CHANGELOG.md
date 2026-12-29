@@ -16,8 +16,14 @@ can hardly want, they now say so; the list is under "What changed for existing p
 ### One set of calls for both formats
 
 - `gamut append` joins `gamut/2` studies in one revision. Each job must
-  use distinct row IDs. A repeated ID or a different marking stops the
-  whole join. The library calls use the same rules.
+  use distinct row IDs. A repeated ID stops the whole join. Use
+  `--fill-missing-results` to combine runs with different floating-point
+  result columns. Their missing entries have reason `unspecified`.
+  Without that choice all files must declare the same quantities.
+- When markings differ, give the output marking or select a marked
+  input. This applies to append, revisions, late results and prediction
+  requests in `gamut/2`. On the command line use `--marking` or
+  `--marking-from`.
 - `gamut.open(path, "a")` also adds runs to a `gamut/2` study. It picks up
   completed runs after an interruption. Check `study.row_ids` before
   continuing. Closing the study writes one revision for the new runs.

@@ -5,8 +5,10 @@
 #ifndef GAMUT_EXCHANGE_ALIGN_HPP
 #define GAMUT_EXCHANGE_ALIGN_HPP
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -26,6 +28,23 @@ const T* named(const std::vector<T>& items, const std::string& name) {
     if (item.name == name) return &item;
   }
   return nullptr;
+}
+
+// What came after the first `known` of a study read from a file has the places
+// after theirs, or none where they state none.
+template <class T>
+void place(std::vector<T>& items, std::size_t known) {
+  std::optional<std::int64_t> last = -1;
+  for (std::size_t i = 0; i < items.size(); ++i) {
+    std::optional<std::int64_t>& at = items[i].shown.place;
+    if (i < known) {
+      if (!at) last.reset();
+      if (last) last = std::max(*last, *at);
+    } else {
+      if (last == std::numeric_limits<std::int64_t>::max()) last.reset();
+      at = last ? std::optional<std::int64_t>(++*last) : std::nullopt;
+    }
+  }
 }
 
 using SiteIndex = std::vector<std::pair<std::int64_t, std::size_t>>;

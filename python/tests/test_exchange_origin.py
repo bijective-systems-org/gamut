@@ -146,6 +146,29 @@ def test_descriptions(tmp_path, capfd):
     assert old.text("format_version") == "3.0" and shown(old, "mach").description is None
 
 
+@pytest.mark.parametrize("late", [False, True])
+def test_the_new_revision_takes_a_marking_only_by_choice(tmp_path, late):
+    other = "results" if late else "batch"
+    with runs(1) as base, (runs(1, said=("drag",), drag=[.3]) if late else runs(2)) as batch:
+        batch.set_text("marking", "Test team")
+        call = base.add_results if late else base.create_revision
+        settings = {"assume_same_study": True} if late else {}
+        for wrong in ({}, {"marking_from": "base"}, {"marking_from": "query"}, {"marking": ""},
+                      {"marking": "  "}, {"marking": "X", "marking_from": other}):
+            with pytest.raises(gamut.GamutError, match="marking"):
+                call(batch, 2, tmp_path / "refused", **settings, **wrong)
+            assert not (tmp_path / "refused").exists()
+        for k, (choice, expected) in enumerate((({"marking_from": other}, "Test team"), ({"marking": "Shared"}, "Shared"))):
+            call(batch, 2, tmp_path / str(k), **settings, **choice)
+            with exchange.open_study(tmp_path / str(k)) as result:
+                assert result.text("marking") == expected
+        assert not base.text("marking") and batch.text("marking") == "Test team"
+        batch.set_text("marking", "  ")
+        with pytest.raises(gamut.GamutError, match="nonblank"):
+            call(batch, 2, tmp_path / "blank", marking_from=other, **settings)
+        assert not (tmp_path / "blank").exists()
+
+
 def test_a_revision_names_the_files_it_was_made_of(tmp_path, capfd):
     a = saved(runs(1, 2), tmp_path / "a.gamut")
     b1 = saved(runs(3), tmp_path / "b1.gamut")

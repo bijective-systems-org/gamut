@@ -346,8 +346,10 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
   the copy that has the added runs.
 - `gamut_validate`, `gamut_append`, `gamut_extract` and `gamut_write_copy` work on
   paths. [Appending `gamut/2` studies](../guide/09-combining-files.md#join-runs-from-parallel-jobs)
-  preserves row IDs and needs matching markings. In `gamut/1`,
-  `gamut_append_marked` states the marking the result carries.
+  preserves row IDs. `gamut_append_marked` states the marking the result
+  carries in either format. For `gamut/2`, `gamut_append_files_with`
+  also accepts `marking_from` through the exchange options. Its C++
+  counterpart is `gamut::exchange::append_files_with`.
   Appending `gamut/1` needs the same `evaluated_from` in both
   files, a missing one counting as empty
   ([`gamut append`](command-line.md#building-a-file)).

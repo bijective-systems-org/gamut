@@ -463,6 +463,26 @@ fn a_run_without_a_mesh_says_why() {
 }
 
 #[test]
+fn fill_absent_results() -> gamut::Result<()> {
+    use gamut::exchange::{append_files_with, Options};
+    let folder = Folder::new("fill");
+    let (a, b) = (folder.path("a"), folder.path("b"));
+    for (path, row, name) in [(&a, 7, "lift"), (&b, 3, "drag")] {
+        let mut s = study::create_with_format(path, "gamut/2")?;
+        s.set_row_ids(&[row])?;
+        let result = [("units", "N".into()), ("role", "result".into())];
+        s.add_quantity(name, &result, &vec![1.0].into(), &[])?;
+        s.close()?;
+    }
+    let options = Options::new().fill_missing_results();
+    assert_eq!(append_files_with(&a, &[&b], &options)?, 1);
+    let r = study::open(&a)?;
+    assert_eq!(r.reasons("lift", ..)?.values, [Reason::Present, Reason::Unspecified]);
+    assert_eq!(r.reasons("drag", ..)?.values, [Reason::Unspecified, Reason::Present]);
+    Ok(())
+}
+
+#[test]
 fn columns() {
     let folder = Folder::new("columns");
     let path = folder.path("columns");

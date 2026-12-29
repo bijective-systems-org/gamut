@@ -375,12 +375,19 @@ inline void set_option(gamut_exchange_options& o, const std::string& key,
     o.strict = option_number(key, value, 0, 1) == 1;
   } else if (key == "use_model_constants") {
     o.use_model_constants = option_number(key, value, 0, 1) == 1;
+  } else if (key == "fill_missing_results") {
+    o.stated.fill_missing_results = option_number(key, value, 0, 1) == 1;
+  } else if (key == "marking") {
+    o.stated.marking.value = value;
+  } else if (key == "marking_from") {
+    o.stated.marking.from = value;
   } else if (key == "title" || key == "license" || key == "references" || key == "source") {
     o.stated.texts[key] = value;
   } else {
     throw Error("", "\"" + key + "\" is not an option; the options are compression, "
-                    "check, memory, use_model_constants and strict, for gamut_exchange_repack also "
-                    "for_reader, and where two studies are joined title, license, references and source");
+                    "check, memory, use_model_constants, strict, fill_missing_results, for gamut_exchange_repack also "
+                    "for_reader, marking and marking_from for joins and requests, and where two studies are "
+                    "joined title, license, references and source");
   }
 }
 
@@ -388,6 +395,8 @@ inline void set_option(gamut_exchange_options& o, const std::string& key,
 inline WriteOptions write_options(const gamut_exchange_options* o, bool joins = false, bool repacks = false) {
   WriteOptions out;
   if (o == nullptr) return out;
+  need(joins || !o->stated.fill_missing_results, "fill_missing_results is for append and create_revision");
+  need(joins || !o->stated.marking.given(), "set marking or marking_from when joining studies or preparing a request");
   need(joins || o->stated.notes.empty(), "notes are an option of a call that joins two studies; elsewhere the study has them");
   need(joins || o->stated.texts.empty(), "title, license, references and source are options of a call that joins two "
                                   "studies; elsewhere they are texts of the study");
@@ -402,6 +411,8 @@ inline ReadOptions read_options(const gamut_exchange_options* o) {
   ReadOptions out;
   out.as_read = true;   // unless the caller asks for the whole file at once
   if (o == nullptr) return out;
+  need(!o->stated.marking.given(), "marking and marking_from choose an output marking. Omit them when opening a file");
+  need(!o->stated.fill_missing_results, "fill_missing_results is for append and create_revision");
   if (o->memory) out.memory = *o->memory;
   if (o->as_read) out.as_read = *o->as_read;
   return out;
