@@ -127,10 +127,8 @@ def test_nan_is_a_missing_result_and_is_counted(tmp_path, capfd):
         study.add_run({"alpha": 2.0, **FULL, "cp": NAN})       # one NaN for a whole field, as in gamut/1
         assert "NaN" not in capfd.readouterr().err
     said = capfd.readouterr().err.splitlines()
-    assert said == ['gamut: 1 value of cl is NaN and nothing says why, so the file has the reason "unspecified"',
-                    'gamut: 6 values of cp are NaN and nothing says why, so the file has the reason "unspecified" for them',
-                    'gamut: 1 value of cp_std is NaN and nothing says why, so the file has the reason "unspecified"',
-                    'gamut: 1 value of u is NaN and nothing says why, so the file has the reason "unspecified"']
+    assert said == ['gamut: 9 values of cl, cp, cp_std and 1 more are NaN without a reason, first in run 1, and stored as "unspecified". '
+                    'To say why, give "failed" or another reason in place of a value, or reasons beside an array']
     study = gamut.open(path)
     x = "unspecified"
     assert study.reasons("cl").tolist() == ["", x, ""]
@@ -150,11 +148,11 @@ def test_reasons_beside_the_values(tmp_path, capfd, dtype):
         study.add_run({"alpha": 0.0, **FULL, "cp": cp, "u": u, "peaks": [1.0, NAN, NAN]}, mesh=square(2),
                       reasons={"cp": ["", "failed", "", "withheld"], "u": "not observed", "peaks": [0, 5, 5]})
         # One word for a result that misses nothing in this run says what a missing one would have been.
-        study.add_run({"alpha": 1.0, **FULL}, reasons={"cp": "failed", "cl": "failed"})
+        study.add_run({"alpha": 1.0, **FULL}, reasons={"cp": "failed"})
         study.add_run({"alpha": 2.0, **FULL, "cl": NAN, "cp": NAN}, reasons={"cp": "failed", "cl": "not applicable"})
         study.add_run({"alpha": 3.0, **{k: v for k, v in FULL.items() if k != "cp"}},
                       mesh=square(2, point_data={"cp": cp}), reasons={"cp": ["", "failed", "", "withheld"]})
-    assert "nothing says why" not in capfd.readouterr().err
+    assert "NaN without a reason" not in capfd.readouterr().err
     study = gamut.open(path)
     assert study.reasons("cp").tolist() == [["", "failed", "", "withheld"], [""] * 4, ["failed"] * 4, ["", "failed", "", "withheld"]]
     assert study.reasons("u", rows=0).tolist() == [["", ""], ["", ""], ["", "not observed"], ["", ""]]
@@ -197,7 +195,6 @@ def test_a_column_takes_them_in_the_same_way(tmp_path, capfd):
     cp = np.array([[0.0, NAN], [1.0, 2.0], [NAN, NAN]])
     with gamut.create(path, format="gamut/2", n_rows=3, axes={"k": 2}) as study:
         study.add_quantity("a", "1", cp, axes=["k"], role="result")
-        assert '3 values of a are NaN' in capfd.readouterr().err
         study.add_quantity("b", "1", cp, axes=["k"], role="result", reasons="failed")
         study.add_quantity("c", "1", iter(cp), axes=["k"], role="result", reasons="failed")
         study.add_quantity("d", "1", iter([(cp[:2], "withheld"), (cp[2:], [["failed", "not observed"]])]), axes=["k"])
@@ -207,6 +204,7 @@ def test_a_column_takes_them_in_the_same_way(tmp_path, capfd):
         refused("its reasons have none there", study.add_quantity, "e", "1", [NAN, 1.0, 2.0], role="result", reasons=["", "", ""])
         refused("lost", study.add_quantity, "e", "1", [NAN, 1.0, 2.0], reasons="lost")
         study.add_quantity("e", "1", [NAN, 1.0, 2.0], reasons="not applicable")
+    assert "3 values of a are NaN without a reason, and stored" in capfd.readouterr().err
     study = gamut.open(path)
     x, f = "unspecified", "failed"
     assert study.reasons("a").tolist() == [["", x], ["", ""], [x, x]]
@@ -510,12 +508,17 @@ def test_what_two_files_share_by_name_or_number_alone_is_said(tmp_path, capfd):
 
 
 def test_a_reason_that_no_value_took_is_said(tmp_path, capfd):
+    field = {"cl": {**CL, "axes": ["k"]}}
+
     def study(name, *values):
-        runs(tmp_path / name, {k: ({"cl": v}, {"reasons": {"cl": "failed"}}) for k, v in enumerate(values)}).close()
+        runs(tmp_path / name, {k: ({"cl": v}, {"reasons": {"cl": "failed"}}) for k, v in enumerate(values)}, field, axes={"k": 2}).close()
         return capfd.readouterr().err
 
     said = 'the reason "failed" is given for cl, and none of its values is NaN'
-    assert study("a", 0.0, 0.0).count(said) == 1 and said not in study("b", 0.0, NAN)
+    assert study("a", [0.0, 1.0], [0.0, 1.0]).count(said) == 1 and said not in study("b", [0.0, 1.0], [NAN, 1.0])
+    with pytest.raises(gamut.GamutError, match='cl is given a value and the reason "failed" for having none. Give NaN'):
+        runs(tmp_path / "one", {0: ({"cl": 87.3}, {"reasons": {"cl": "failed"}})})
+    runs(tmp_path / "none", {0: ({"cl": NAN}, {"reasons": {"cl": "failed"}})}).close()
     for name, values in (("c", np.zeros(2)), ("d", np.array([0.0, NAN]))):
         with gamut.create(tmp_path / name, format="gamut/2", n_rows=2) as s:
             s.add_quantity("cl", "1", values, role="result", reasons="failed")

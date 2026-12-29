@@ -1398,3 +1398,17 @@ def test_a_document_that_does_not_say_what_is_built(tmp_path, capsys):
         "writer": "t", "parameters": {"a": "1", "b": {"units": "1"}, "c": {"units": "1", "role": "condition"}}, "runs": "r.csv"}))
     code, _, err = run(capsys, "build", str(tmp_path / "d.json"), "-o", str(tmp_path / "s.gamut"))
     assert code == 0 and 'note: a, b: no role is given, so it is "design"' in err
+
+
+def test_appending_a_document_says_what_the_file_does_not_take(tmp_path, capsys):
+    (tmp_path / "r.csv").write_text("a,cl\n1,2\n")
+    doc = {"writer": "t", "parameters": {"a": {"units": "1", "role": "design"}}, "scalars": {"cl": "1"}, "runs": "r.csv"}
+    p, d = str(tmp_path / "s.gamut"), tmp_path / "d.json"
+    d.write_text(json.dumps({**doc, "title": "first", "source": "A"}))
+    assert run(capsys, "build", str(d), "-o", p)[0] == 0
+    d.write_text(json.dumps({**doc, "title": "second", "source": "B"}))
+    code, _, err = run(capsys, "append", p, str(d))
+    assert code == 0 and "which has its own or none: title, source" in err and "no source" not in err
+    d.write_text(json.dumps(doc))
+    code, _, err = run(capsys, "append", p, str(d))
+    assert code == 0 and 'the document has no source, and its runs now stand under that of' in err and '"A"' in err

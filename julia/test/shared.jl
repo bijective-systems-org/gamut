@@ -748,8 +748,7 @@ mktempdir() do folder
         study = G.create(path; format="gamut/2", declared...)
         G.add_run!(study, run(; cl=NaN, cp); mesh=quad())
         @test_logs G.add_run!(study, run(; cp=NaN))
-        @test_logs((:info, r"gamut: 1 value of cl is NaN and nothing says why"),
-                   (:info, r"gamut: 6 values of cp are NaN and nothing says why, so the file has the reason \"unspecified\" for them"), close(study))
+        @test_logs (:info, r"gamut: 7 values of cl and cp are NaN without a reason, first in run 1, and stored as \"unspecified\"") close(study)
         x = "unspecified"
         G.open(s -> (@test G.reasons(s, "cp") == ["" x "" x; x x x x] && G.reasons(s, "cl") == [x, ""]), path)
         rm(path)
@@ -766,7 +765,7 @@ mktempdir() do folder
         a = [0.0 NaN; 1 2; NaN NaN]
         G.create(path; format="gamut/2", n_rows=3, axes=(k=2,)) do study
             words = (axes=["k"], role="result")
-            @test_logs (:info, r"3 values of a are NaN and nothing says why") G.add_quantity!(study, "a", "1", a; words...)
+            @test_logs G.add_quantity!(study, "a", "1", a; words...)          # close says it of all
             @test_logs G.add_quantity!(study, "b", "1", a; words..., reasons="failed")
             @test_logs G.add_quantity!(study, "c", "1", (a[k, :] for k in 1:3); words..., reasons="failed")
             @test_logs G.add_quantity!(study, "d", "1", ((a[1:2, :], "withheld"), (a[3:3, :], ["failed" "not observed"])); words...)
@@ -806,7 +805,7 @@ mktempdir() do folder
             @test isempty(values(study, "p"; rows=1)) && isempty(G.reasons(study, "q"; rows=3)) && values(study, "p"; rows=4) == [1, 2, 3]
             @test values(study, "patch"; rows=4) == ["wall", "wall", "hole"] && G.mesh(study; row=2).n_cells == 3
             @test G.reasons(study, "flap") == ["", "not applicable", "not applicable", "not applicable"] && isnan(values(study, "flap"; rows=2))
-            @test refused(() -> G.mesh(study; row=1), "row 1 has no part, for the reason \"failed\"")
+            @test refused(() -> G.mesh(study; row=1), "row 1 (ID 0) has no part, for the reason \"failed\"")
         end
         # Several runs can share a shape that is missing.
         shared = (results=(y="1",), meshes=(part=(units="m", varies="mesh"),))

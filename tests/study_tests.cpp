@@ -311,10 +311,8 @@ void test_missing_values() {
     s.add_run({{"a", 2.0}, {"cl", 1.0}, {"cp", nan}, {"u", u}});
     s.close();
   });
-  CHECK(said.size() == 3 && s.remarks().empty());
-  for (const char* what : {"1 value of cl is NaN and nothing says why", "6 values of cp are NaN", "2 values of u are NaN"}) {
-    CHECK(std::any_of(said.begin(), said.end(), [&](const std::string& x) { return x.find(what) != std::string::npos; }));
-  }
+  CHECK(said.size() == 1 && s.remarks().empty());
+  CHECK(said.at(0).find("9 values of cl, cp and u are NaN without a reason, first in run 0") != std::string::npos);
   const std::string x = "unspecified", f = "failed", none;
   CHECK(why(gamut::open_study(path), "cp") == (Texts{none, x, none, x, x, x, x, x}));
 
@@ -328,12 +326,14 @@ void test_missing_values() {
     m.point_data.clear();
     s.close();
   }).empty());
+  {                                                   // closed again, since Windows removes no file that is open
   const gamut::OpenStudy r = gamut::open_study(path);
   CHECK(why(r, "cl") == (Texts{"not applicable", f, none}) && r.reasons("cl")[0] == GAMUT_EXCHANGE_NOT_APPLICABLE);
   CHECK(why(r, "cp") == (Texts{none, f, none, "withheld", none, f, none, "not applicable", none, f, none, f}));
   CHECK(why(r, "u", gamut::row(0)) == (Texts{none, none, none, none, none, "not observed", none, none}));
   CHECK(why(r, "u", gamut::row(1))[5] == f && why(r, "u", gamut::row(2))[5] == "withheld");
   CHECK(std::isnan(r.values("cp", gamut::row(0).node(1))[0]) && r.values("cp", gamut::row(0).node(2))[0] == 2);
+  }
 
   s = declared(path);
   const auto wrong = [&](const std::string& words, const gamut::Named<gamut::Reasons>& reasons) {
@@ -371,8 +371,7 @@ void test_missing_values() {
       return true;
     };
   };
-  const Texts column = noticed([&] { c.add_quantity("b", on, two); });
-  CHECK(column.size() == 1 && column[0].find("3 values of b are NaN and nothing says why") != std::string::npos);
+  CHECK(noticed([&] { c.add_quantity("b", on, two); }).empty());        // close says it of all
   CHECK(noticed([&] {
     c.add_quantity("c", on, two, "failed");
     c.add_quantity("d", on, two, gamut::Array<std::string>{{2, 2}, {"", "failed", "withheld", "not applicable"}});
@@ -384,7 +383,8 @@ void test_missing_values() {
     CHECK(refused("an input is a number", [&] { c.add_quantity("f", {{"units", "1"}, {"role", "design"}}, Reals{1, nan}); }));
     c.add_quantity("f", {{"units", "1"}}, Reals{1, nan}, "not applicable");
   }).empty());
-  c.close();
+  const Texts column = noticed([&] { c.close(); });
+  CHECK(column.size() == 1 && column[0].find("3 values of b are NaN without a reason, and stored") != std::string::npos);
   const gamut::OpenStudy q = gamut::open_study(path);
   CHECK(why(q, "b") == (Texts{none, x, x, x}) && why(q, "c") == (Texts{none, f, f, f}) && why(q, "f") == (Texts{none, "not applicable"}));
   CHECK(why(q, "d") == (Texts{none, f, "withheld", "not applicable"}) && why(q, "e") == (Texts{none, f, "withheld", "not observed"}));
@@ -426,12 +426,14 @@ void test_runs_without_a_mesh() {
   }));
   CHECK(refused("NULL", [&] { s.add_run(run, static_cast<const char*>(nullptr)); }));
   s.close();
+  {
   const gamut::OpenStudy r = gamut::open_study(path);
   CHECK(why(r, "part") == (Texts{"failed", "", "not observed", "withheld", "failed"}) && r.describe("part").n_shapes == 4);
   CHECK(r.reasons("part", gamut::row(2)).shape.empty() && r.reasons("part", gamut::row_id(12))[0] == GAMUT_EXCHANGE_NOT_OBSERVED);
   CHECK(r.values("pressure", gamut::row(0)).shape == Ints{0} && r.values("pressure", gamut::row(1)).values == (Reals{5, 6}));
   CHECK(r.mesh("part", gamut::row(1)).missing.empty());
-  CHECK(refused("row 0 has no part, for the reason \"failed\"", [&] { r.mesh("part", gamut::row(0)); }));
+  CHECK(refused("row 0 (ID 10) has no part, for the reason \"failed\"", [&] { r.mesh("part", gamut::row(0)); }));
+  }
 
   CHECK(refused("the same in every run", [&] { declared("x.gamut", nullptr).add_run(run, "failed"); }));
   CHECK(refused("Declare varies as \"mesh\"", [&] { declared("x.gamut", "points").add_run(run, "failed"); }));
@@ -1077,7 +1079,7 @@ void test_said() {
   std::ifstream in("said.txt");
   const std::string said((std::istreambuf_iterator<char>(in)), {});
   const auto lines = std::count(said.begin(), said.end(), '\n');
-  CHECK(lines == 4 && said.find("1 value of cl is NaN and nothing says why") != std::string::npos);
+  CHECK(lines == 4 && said.find("1 value of cl is NaN without a reason, in run 0") != std::string::npos);
   CHECK(said.find("lost.gamut was not written") != std::string::npos);
   CHECK(said.find("lost_too.gamut was not written") != std::string::npos);
   CHECK(said.find("lost_columns.gamut was not written") != std::string::npos);

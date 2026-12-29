@@ -120,7 +120,8 @@ brackets.close()?;
 - **A whole result** has the reason in place of its value.
 - **Some values of a result** are NaN, and `reasons` says why. Give one word for
   all that are NaN, or an array in the shape of the values with a reason where
-  one is missing and `""` elsewhere.
+  one is missing and `""` elsewhere. A single number with a reason beside it is
+  refused, since it cannot be both.
 - **A run without a mesh** has the reason in place of the mesh, and the results on
   that mesh are left out. This is for a mesh declared with `"varies": "mesh"`. A
   run that says nothing about its mesh is refused. This version of Gamut cannot add the mesh
@@ -339,7 +340,8 @@ hole: not applicable, 6 mm, 8 mm
 `create` is told the number of rows, or your own numbers for them in `row_ids`,
 and each quantity, label and mesh is then added with its values for all rows.
 This suits irregular data that is at hand in arrays or tables. It is also the
-way to write [studies larger than memory](large-studies.md).
+way to write [studies larger than memory](large-studies.md). Where a row has no
+mesh, its values on that mesh are an empty array, or in Python the reason itself, such as `"failed"`.
 
 A number that a fit should not take goes the same way. In a wind tunnel study
 where the measured Mach number is the input, add the set Mach number without a

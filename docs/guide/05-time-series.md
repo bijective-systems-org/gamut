@@ -218,7 +218,8 @@ Study 'transient.gamut' (gamut/1)
 ## Notes
 
 - Runs may differ in length and in their save times, and their rows need
-  not be contiguous. Two rows of one run at the same time are reported.
+  not be contiguous. `gamut validate` reports two rows of one run at the same time in a
+  `gamut/1` file.
 - A history is one row per time step, also where every run is sampled at the same
   times. Do not store it on a mesh whose points are seconds. With a mesh, every step
   brings its fields like any other row.

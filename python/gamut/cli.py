@@ -1258,6 +1258,9 @@ def cmd_append(args: argparse.Namespace) -> int:
             n, columns, arrays, points, cells = _rows(doc, base, _file_kinds(f), f._mesh_kind,
                                                       f._per, stored, os.path.basename(args.file))
             before = f.row_count
+            about = f.describe()
+            left = [k for k in ("title", "license", "references", "source") if doc.get(k) and doc[k] != getattr(about, k)]
+            unsaid = about.source if not doc.get("source") else None
             try:
                 _lib.call("gamut_check_marking", f._handle(), _lib.b(doc.get("portion_marking")),
                           _lib.b(args.marking))
@@ -1289,6 +1292,10 @@ def cmd_append(args: argparse.Namespace) -> int:
         raise
     except Exception as e:      # as for build: the document's
         return _report_problems(args, [("document", _what_failed(e))])
+    if left:
+        print(_text(f"note: of the document these are not in {args.file}, which has its own or none: {', '.join(left)}"), file=sys.stderr)
+    if unsaid:
+        print(_text(f"note: the document has no source, and its runs now stand under that of {args.file}, \"{unsaid}\""), file=sys.stderr)
     _emit(args, {"appended": args.file, "rows": n},
           f"appended {_counted(n, 'run')} to {args.file}")
     return 0

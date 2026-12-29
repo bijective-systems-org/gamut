@@ -27,13 +27,14 @@ can hardly want, they now say so; the list is under "What changed for existing p
 - A result that a run does not have is NaN in both formats. `gamut/2` keeps the
   reason, given in place of the value, as `"failed"`, or beside an array that misses
   some values, as `reasons={"cp": "failed"}`. A NaN without a reason is stored as
-  `"unspecified"`, and a line says how many there are.
+  `"unspecified"`, and one line says how many there are and how to give the reason.
 - `gamut/2` has one more reason, `"not applicable"`: the run has nothing that
   could have a value, such as the force in a bolt of a design without bolts.
   [Missing values](https://bijective-systems-org.github.io/gamut/guide/12-missing-values.html)
   explains the five reasons.
 - A `gamut/2` study keeps a run whose mesh failed: `add_run(..., mesh="failed")`,
   where each run has a mesh of its own. `study.reasons("wing")` says why a run has none.
+  By column, a row that has nothing of a field gives the reason in place of its values.
 - `"group": "member"` in `meshes` stores one shape, or one mesh, for all runs of a member of
   that label, in both formats. In 3.0 this took `per="group:member"` in `gamut/1`.
 - `study.create_revision` and `study.add_results` are there on a `gamut/2` study from
@@ -80,6 +81,15 @@ has a table of each call and what it is now. The calls of `gamut.exchange` that
 
 What changed for existing programs:
 
+- `create_revision` refuses a batch without a `source` where the study has one, since its runs would stand
+  under a source that nobody stated for them. Give the source of the new file with the call, as
+  `create_revision(batch, 2, path, source="solver A")`, which can be the study's own. From C that is
+  `gamut_exchange_create_revision_with`. In 3.0 the study's source covered them without a word.
+- `gamut append` says once the runs are in the file which `source`, title, license, references and notes of the
+  other file or document it does not take, and whose source the runs now stand under.
+- A label with listed `categories` says when a run brings another one, which is stored as before.
+- A `gamut/1` file whose program was stopped opens with the runs it has and says so. 3.0 refused it.
+- In Rust, `Reason` has one more variant, `NotApplicable`. A `match` that names them all needs it.
 - Adding runs to a `gamut/1` file with `gamut.open(path, "a")` says once when a result is left out, infinity or
   a negative standard deviation is stored, or float64 values are rounded to the float32 of the file. A
   whole number that float32 cannot hold is refused.

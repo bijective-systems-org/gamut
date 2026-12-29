@@ -268,10 +268,8 @@ fn values_that_are_missing_say_why() {
         s.add_run(&[("a", 2.0.into()), ("cl", 1.0.into()), ("cp", nan.into()), ("u", u.clone().into())], &[]).unwrap();
         s.close().unwrap();
     });
-    assert_eq!(said.len(), 3, "{said:?}");
-    for (line, what) in said.iter().zip(["1 value of cl is NaN and nothing says why", "6 values of cp are NaN", "2 values of u are NaN"]) {
-        assert!(line.contains(what), "{line}");
-    }
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("9 values of cl, cp and u are NaN without a reason, first in run 0"), "{said:?}");
     let r = study::open(&folder.path("counted")).unwrap();
     assert_eq!((why(&r, "cl"), why(&r, "cp")[..4].to_vec()), (vec!["unspecified", ""], vec!["", "unspecified", "", "unspecified"]));
 
@@ -331,8 +329,7 @@ fn values_that_are_missing_say_why() {
     let on = [("units", "1".into()), ("axes", ["k"].into()), ("role", "result".into())];
     let two = Array { shape: vec![2, 2], values: vec![0.0, nan, nan, nan] };
     let said = noticed(&folder, || s.add_quantity("b", &on, &two, &[]).unwrap());
-    assert_eq!(said.len(), 1);
-    assert!(said[0].contains("3 values of b are NaN and nothing says why"), "{said:?}");
+    assert!(said.is_empty(), "close says it of all: {said:?}");
     let each = Array { shape: vec![2, 2], values: vec![Present, Failed, Withheld, NotApplicable] };
     let said = noticed(&folder, || {
         s.add_quantity("c", &on, &two, "failed").unwrap();
@@ -352,7 +349,8 @@ fn values_that_are_missing_say_why() {
         s.add_quantity("f", "1", &vec![1.0, nan].into(), "not applicable").unwrap();
     });
     assert_eq!(said, [""; 0]);
-    s.close().unwrap();
+    let said = noticed(&folder, || s.close().unwrap());
+    assert!(said.len() == 1 && said[0].contains("3 values of b are NaN without a reason, and stored"), "{said:?}");
     let r = study::open(&folder.path("columns")).unwrap();
     assert_eq!((why(&r, "b"), why(&r, "c")), (vec!["", "unspecified", "unspecified", "unspecified"], vec!["", "failed", "failed", "failed"]));
     assert_eq!((r.reasons("d", ..).unwrap(), why(&r, "e")), (each, vec!["", "failed", "withheld", "not applicable"]));

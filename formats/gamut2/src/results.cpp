@@ -1,6 +1,7 @@
 #include "results.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -990,7 +991,12 @@ std::string shown(const NoteValue& value) {
 
 bool same_note(const NoteValue& a, const NoteValue& b) {
   const double *x = std::get_if<double>(&a), *y = std::get_if<double>(&b);
-  return x != nullptr && y != nullptr ? equal_bits(*x, *y) : a == b;
+  if ((x == nullptr) == (y == nullptr)) return x != nullptr ? equal_bits(*x, *y) : a == b;
+  // 3 from one language is 3.0 from another.
+  const double real = x != nullptr ? *x : *y;
+  const auto* whole = std::get_if<std::int64_t>(x != nullptr ? &b : &a);
+  return whole != nullptr && std::abs(real) < 9223372036854775808.0 && real == std::floor(real) &&
+         static_cast<std::int64_t>(real) == *whole;
 }
 
 // The notes of the joined file: the study's, and those that the caller gives.  One of the added file

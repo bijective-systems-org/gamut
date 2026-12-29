@@ -1056,7 +1056,7 @@ ok(isequal(s.block('blocks', s.rows()), blocks) && isequal(gamut.OpenStudy(s).va
 s.addSupport('floor', 'm', int64([1; 2]), [0 0; 1 0]);
 ok(isequal(s.names('quantities'), {'lift_to_drag'; 'p'; 'w'; 'blocks'}), 'a refused quantity leaves nothing behind');
 said = regexprep(evalc('s.addQuantity(''gap'', ''1'', [NaN; 1]);'), '\s+', ' ');
-ok(count(said, '1 value of gap is NaN and nothing says why') == 1, 'a NaN without a reason is told once');
+ok(count(said, '1 value of gap is NaN without a reason') == 1, 'a NaN without a reason is told once');
 said = evalc('s.addQuantity(''none'', ''1'', [NaN; 1], ''reasons'', ''not applicable'');');
 [~, codes] = s.reasons('none');
 ok(isempty(said) && isequal(codes, uint8([5; 0])), 'one reason for all that are NaN');

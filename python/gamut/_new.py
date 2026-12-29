@@ -342,8 +342,9 @@ class Columns:
         A missing value is NaN. `reasons` says why, for each in an array of the same shape, ""
         where there is a value: "not observed", "failed", "withheld", "unspecified" or
         "not applicable", or the codes of `gamut.exchange`; or one of them, which all the
-        values that are NaN have. Of parts, each can be a pair, (values, reasons). A NaN
-        without a reason is stored as "unspecified", and a notice says how many there are.
+        values that are NaN have. Of parts, each can be a pair, (values, reasons), or for a row that
+        has nothing, also for want of a mesh, the reason alone. A NaN
+        without a reason is stored as "unspecified", and `close` says how many there are.
 
         The other words are those of a declaration in `create`."""
         self._need_columns()
@@ -363,10 +364,12 @@ class Columns:
         if in_parts and reasons is not None and every is None:
             raise GamutError("", f"{name}: give the reasons of parts with each part, as (values, reasons)")
         parts = iter(values) if in_parts else iter([(values, None if every else reasons)])
-        code, first = _lib.GAMUT_FLOAT64, None
-        if dtype is None and (part := next(parts, None)) is not None:
-            first = self._part(name, part)        # its type is that of the quantity
-            code = _lib.dtype_code(first[0])
+        code, first = _lib.GAMUT_FLOAT64, []
+        while dtype is None and (part := next(parts, None)) is not None:
+            first.append(self._part(name, part))
+            if not isinstance(part, str):         # its type is that of the quantity
+                code = _lib.dtype_code(first[-1][0])
+                break
         begun = ended = False
         try:
             with _Tree(entries) as tree:
@@ -374,7 +377,7 @@ class Columns:
             begun = True
             if every is not None:
                 self._call("gamut_writer_reason", b(name), b(every))
-            for a, codes in itertools.chain([first] * (first is not None), (self._part(name, part) for part in parts)):
+            for a, codes in itertools.chain(first, (self._part(name, part) for part in parts)):
                 self._call("gamut_writer_part", _lib.dtype_code(a), a.ndim, _extents(a), _pointer(a), _pointer(codes))
             ended = True
             self._call("gamut_writer_end")
@@ -388,6 +391,8 @@ class Columns:
 
     @staticmethod
     def _part(name: str, part: Any) -> tuple[np.ndarray, np.ndarray | None]:
+        if isinstance(part, str):                 # why a row has nothing
+            return np.array(np.nan), np.asarray(_reasons(name, part))
         values, reasons = part if isinstance(part, tuple) and len(part) == 2 else (part, None)
         a = _numbers(name, values)
         if isinstance(reasons, str):
@@ -463,7 +468,7 @@ class Runs:
         A field can miss some of its values, which are then NaN. In gamut/2 `reasons` says
         why, by name: an array of these words in the shape of the values, "" where there is
         one; or one word for all that are NaN. A NaN without a reason is stored as
-        "unspecified", and `close` says how many there are of each result.
+        "unspecified", and `close` says how many there are.
 
         `mesh` is the mesh of the run, a `gamut.Mesh` or a PyVista mesh, or `meshes` gives
         each by name where the study has several. A declared result that is an

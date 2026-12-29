@@ -130,7 +130,7 @@ def test_a_run_that_does_not_match_what_was_declared_is_refused_whole(tmp_path, 
                 (f"{name}", {"angle": 2.0, "cl": 0.2}, solved(2.0, n=4)),
                 ("mach", {"angle": 2.0, "cl": 0.2, "mach": 0.3}, solved(2.0)),
                 ("given twice", {"angle": 2.0, "cl": 0.2, "pressure": np.zeros(8)}, solved(2.0)),
-                ("given twice", {"angle": 2.0, "cl": 0.2, "pressure": "failed"}, solved(2.0)),
+                ("given twice", {"angle": 2.0, "cl": 0.2, "pressure": NAN}, solved(2.0)),
                 ("angle", {"cl": 0.2}, solved(2.0)),
                 ("cl", {"angle": 2.0}, solved(2.0)),
                 ("angle", {"angle": NAN, "cl": 0.2}, solved(2.0)),
@@ -1466,7 +1466,11 @@ def test_a_gamut_1_study_says_that_it_has_no_revisions(tmp_path, capfd):
     capfd.readouterr()
     gamut.append(tmp_path / "a.gamut", tmp_path / "b.gamut")
     said = capfd.readouterr().err
-    assert 'its source, "solver B", is not in' in said and "these are not in" not in said
+    assert 'b.gamut", "solver B", is not in' in said and "these are not in" not in said
+    with gamut.create(tmp_path / "silent.gamut", results={"cl": "1"}) as s:
+        s.add_run({"cl": 1.0})
+    gamut.append(tmp_path / "a.gamut", tmp_path / "silent.gamut")
+    assert 'silent.gamut" does not say where its runs come from' in capfd.readouterr().err
     for name, more in (("c.gamut", {"title": "T", "notes": {"k": 1, "same": "x"}}), ("d.gamut", {"title": "U", "notes": {"k": 2, "same": "x"}})):
         with gamut.create(tmp_path / name, results={"cl": "1"}, **more) as s:
             s.add_run({"cl": 1.0})
@@ -1475,14 +1479,14 @@ def test_a_gamut_1_study_says_that_it_has_no_revisions(tmp_path, capfd):
 
 
 @BOTH
-def test_a_status_that_nobody_listed_is_said(tmp_path, fmt):
+def test_a_category_that_nobody_listed_is_said(tmp_path, fmt):
     with gamut.create(tmp_path / "s.gamut", format=fmt, results={"cl": "1"},
-                      labels={"status": {"role": "status", "categories": ["converged", "failed"]}, "shape": {"categories": ["a"]}}) as s:
+                      labels={"status": {"role": "status", "categories": ["converged", "failed"]}, "shape": {"categories": ["a"]}, "tool": "categorical"}) as s:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            s.add_run({"cl": 1.0, "status": "converged", "shape": "b"})
+            s.add_run({"cl": 1.0, "status": "converged", "shape": "a", "tool": "x"})
         with pytest.warns(UserWarning, match='"convergd" was not among its categories, "converged" and "failed", and is one now'):
-            s.add_run({"cl": 1.0, "status": "convergd", "shape": "c"})
+            s.add_run({"cl": 1.0, "status": "convergd", "shape": "a", "tool": "y"})
     with gamut.open(tmp_path / "s.gamut") as s:
         assert s.values("status").tolist() == ["converged", "convergd"]
         with pytest.raises(TypeError, match=r"values\('cl'\)"):

@@ -1371,6 +1371,11 @@ Found find_mesh(const gamut_study& s, const char* asked, int which, std::int64_t
   if (f.shape_id) {
     require(m.selecting(), f.name + (m.fixed() ? " is the same in every row" : " takes its points from " + m.position_vector) +
                                ", so its shapes have no IDs", f.name);
+    for (std::size_t k = 0; !m.reasons.empty() && k < m.instance_ids.size(); ++k) {
+      if (m.instance_ids[k] != *f.shape_id) continue;
+      require(m.reasons[k] == ex::kPresent, "the shape " + std::to_string(*f.shape_id) + " of " + f.name + " has no points, for the reason \"" +
+                                                ex::reason_name(m.reasons[k]) + "\"", f.name);
+    }
   }
   if (m.position_fields()) {
     f.n_points = static_cast<std::int64_t>(m.site_ids.size());
@@ -1385,7 +1390,9 @@ Found find_mesh(const gamut_study& s, const char* asked, int which, std::int64_t
     m.instance_ids.read(instance_at(m, static_cast<std::size_t>(f.row)), 1, &id);
     f.shape_id = id;
     const std::uint8_t why = why_none(m, static_cast<std::size_t>(f.row));
-    require(why == ex::kPresent, "row " + std::to_string(f.row + s.first) + " has no " + f.name + ", for the reason \"" +
+    const std::int64_t own = row_ids(s)[static_cast<std::size_t>(f.row)], place = f.row + s.first;
+    require(why == ex::kPresent, "row " + std::to_string(place) + (own == place ? "" : " (ID " + std::to_string(own) + ")") + " has no " +
+                                     f.name + ", for the reason \"" +
                                      ex::reason_name(why) + "\". The reasons of " + f.name + " say it for every row", f.name);
   }
   call([&](gamut_error* e) {

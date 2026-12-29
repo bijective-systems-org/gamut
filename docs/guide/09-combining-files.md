@@ -257,7 +257,8 @@ lists the cases.
   seconds for readers to let go of the file, then says it is in use:
   calling `close` again retries, while a `with` or `do` block gives the
   session up and leaves the file as it was. A process killed while it
-  creates a new file leaves that file with every run that was added. One killed while
+  creates a new file leaves that file with every run that was added, except in [one short
+  moment](../concepts/formats.md#a-long-sweep) that can cost the file. One killed while
   it appends can leave its copy beside the file, named after it with
   `.appending-` and eight more characters, and a lock file named after
   it with `.appending`; the next append removes both.

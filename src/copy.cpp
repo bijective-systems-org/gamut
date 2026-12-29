@@ -873,6 +873,7 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
       }
     }
     if (marking) w->set_attribute("portion_marking", *marking);
+    std::vector<std::string> said;   // once the runs are in the file
     for (std::size_t k = 0; k < srcs.size(); ++k) {
       about(k, [&] {
         const auto s = Reader::open(srcs[k]);
@@ -881,8 +882,12 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
         copy_rows(*s, *w, positions(Selection::all(), n), false, maps, false, &known);
         total += n;
         if (!s->schema().source.empty() && s->schema().source != d->schema().source) {
-          tell(dst, "the runs of \"" + srcs[k] + "\" were added; its source, \"" + s->schema().source +
-                        "\", is not in \"" + dst + "\". Where it matters which runs came from where, say it in a label");
+          said.push_back("the source of \"" + srcs[k] + "\", \"" + s->schema().source + "\", is not in \"" + dst +
+                         "\", where its runs now are. A note can say which runs came from where");
+        }
+        if (s->schema().source.empty() && !d->schema().source.empty()) {
+          said.push_back("\"" + srcs[k] + "\" does not say where its runs come from, and in \"" + dst + "\" they now stand under the source \"" +
+                         d->schema().source + "\". Where that is not true of them, say so in a note");
         }
         // The file keeps what it says of itself, which can be out of date now.
         const Schema &mine = d->schema(), &theirs = s->schema();
@@ -896,13 +901,14 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
           if (std::find(has.begin(), has.end(), note) == has.end()) also("note \"" + note.first + "\"");
         }
         if (!left.empty()) {
-          tell(dst, "of \"" + srcs[k] + "\" these are not in \"" + dst + "\", which has its own or none: " + left +
-                        ". Its notes can be changed while it is open to add runs");
+          said.push_back("of \"" + srcs[k] + "\" these are not in \"" + dst + "\", which has its own or none: " + left +
+                         ". Its notes can be changed while it is open to add runs");
         }
       });
     }
     d.reset();   // Windows replaces a file only while no one has it open
     w->close();
+    for (const std::string& line : said) tell(dst, line);
   } catch (...) {
     w->abandon(false);
     throw;

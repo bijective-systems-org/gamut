@@ -83,7 +83,7 @@ that `values` returns.
 | `add_row_label`, `add_mesh_label`, with codes | `study.add_label(name, values)`, with the categories as text |
 | `add_coordinate_axis`, `add_label_axis`, `add_index_axis`, `add_constant` | `axes=` and `constants=` of `gamut.create` |
 | `set_text("marking", ...)`, `set_text("title", ...)`, `set_text("file_id", ...)`, `set_revision` | `portion_marking=`, `title=`, `file_id=`, `revision=` and `parent_revision=` of `gamut.create` |
-| `study.create_revision(batch, revision, path)` | the same call on a study from `gamut.open` |
+| `study.create_revision(batch, revision, path)` | the same call on a study from `gamut.open`; with `source="..."` where the study has a `source` and the batch has none |
 
 ### What stays in gamut.exchange
 

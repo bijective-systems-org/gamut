@@ -1027,7 +1027,7 @@ study.addRun(with('cl', NaN, 'cp', cp), mesh=square);
 said = evalc('study.addRun(with(''cp'', NaN));');
 ok(isempty(said), 'a run with NaN is taken without a word');
 said = printed(@() study.close());
-ok(count(said, '1 value of cl is NaN and nothing says why') == 1 && count(said, '6 values of cp are NaN and nothing says why') == 1, ...
+ok(count(said, '7 values of cl and cp are NaN without a reason, first in run 1') == 1, ...
     ['the NaN without a reason are counted once: ' said]);
 study = gamut.open(path);
 ok(isequal(study.reasons('cp'), ["" x "" x; x x x x]) && isequal(study.reasons('cl'), [x; ""]), 'and are unspecified');
@@ -1054,7 +1054,7 @@ a = [0 NaN; 1 2; NaN NaN];
 f = "failed"; w = "withheld"; x = "unspecified";
 study = gamut.create(path, format="gamut/2", nRows=3, axes=struct('k', 2));
 said = printed(@() study.addQuantity('a', '1', a, axes="k", role="result"));
-ok(count(said, '3 values of a are NaN and nothing says why') == 1, ['a column says how many: ' said]);
+ok(isempty(said), ['close says it of all columns: ' said]);
 said = evalc(['study.addQuantity(''b'', ''1'', a, axes="k", reasons="failed");' ...
     'study.addQuantity(''c'', ''1'', @(k) a(k, :), axes="k", reasons=''failed'');' ...
     'study.addQuantity(''d'', ''1'', {{a(1:2, :), "withheld"}, {a(3, :), ["failed" "not observed"]}}, axes="k");']);
@@ -1096,7 +1096,7 @@ ok(isempty(study.values('p', rows=1)) && isempty(study.reasons('q', rows=3)) && 
 [why, codes] = study.reasons('flap');
 ok(isequal(why, [""; "not applicable"; "not applicable"; "not applicable"]) && same(codes, uint8([0; 5; 5; 5])) && ...
     isnan(study.values('flap', rows=2)), 'what does not apply to a run');
-no('row 1 has no part, for the reason "failed"', @() study.mesh(row=1));
+no('row 1 (ID 0) has no part, for the reason "failed"', @() study.mesh(row=1));
 study.close();
 
 % Several runs can share a shape that is missing.
