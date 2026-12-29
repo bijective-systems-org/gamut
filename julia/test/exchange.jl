@@ -733,7 +733,7 @@ mktempdir() do tmp
         triangle = [0.0 0.0; 1.0 0.0; 0.0 1.0]
         meshes = [GamutFile.Mesh(triangle, ([5], [1, 4], [1, 2, 3]); point_ids=[7, 8, 9], cell_ids=[4]),
                   GamutFile.Mesh([5.0 5.0; 6.0 6.0]; point_ids=[7, 1])]
-        s = X.new_study(path; compression=1)
+        s = X.new_study()
         X.set_text!(s, "file_id", "parts")
         X.set_revision!(s, 1)
         X.set_rows!(s, Int64[5, 9])
@@ -761,12 +761,19 @@ mktempdir() do tmp
             GamutFile.add_quantity!(s, name, "Pa", parts; mesh="wing")
             @test X.block(s, name, X.rows(s)).values == whole
         end
-        @test published(X.create(s, path))
+        @test published(X.create(s, path; compression=1))
         X.release(s)
 
         @test X.open_study(X.checked, path; check="all")
         s = X.open_study(path)
         @test !X.checked(s) && X.text(s, "format_version") == "3.1"
+        # Its rows are IDs in the calls of Exchange, so none is taken by its position here either.
+        for (call, id) in ((() -> values(s, "q3"; rows=2), "row_ids"), (() -> GamutFile.reasons(s, "p"; rows=[2]), "row_ids"), (() -> GamutFile.mesh(s, "mesh"; row=2), "row_id"))
+            e = refusal(call)
+            @test e isa GamutError && occursin("has its rows by their IDs: give $id, or read the file with GamutFile.open", e.message)
+        end
+        @test values(s, "lift_to_drag") == [10, 12] && values(s, "lift_to_drag"; row_ids=9) === 12.0 && GamutFile.reasons(s, "p"; row_ids=9) == ["", "failed", ""]
+        @test GamutFile.mesh(s, "mesh"; row_id=9).point_data["p"][3] === 4.0f0 && GamutFile.mesh(s, "mesh"; shape_id=30).n_points == 2
         view = GamutFile.OpenStudy(s)
         g = GamutFile.mesh(view, "mesh"; row_id=9)
         @test g.shape_id == 20 && g.point_ids == [7, 8, 9] && g.points == triangle && g.cell_ids == [4]
@@ -802,9 +809,10 @@ mktempdir() do tmp
         X.new_study() do p
             X.set_rows!(p, Int64[1])
             X.add_typed_quantity!(p, "p", "Pa", [1.5])
-            X.create(p, file("old.gamut"); for_reader="3.0")
+            X.create(p, file("now.gamut"))
             @test rule(() -> X.create(p, file("x.gamut"); compression=10)) == ""
         end
+        X.repack(file("now.gamut"), file("old.gamut"); for_reader="3.0")
         @test X.open_study(p -> X.text(p, "format_version"), file("old.gamut")) == "3.0"
         @test published(X.repack(file("old.gamut"), file("new.gamut")))
         @test X.open_study(p -> X.block(p, "p", Int64[1]).values, file("new.gamut")) == [1.5]

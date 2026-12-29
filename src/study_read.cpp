@@ -1772,7 +1772,7 @@ int gamut_study_open(const char* path, const gamut_exchange_options* options, ga
       s->two = s->own_two;
     } else {
       require(options == nullptr || (!options->memory && !options->as_read && !options->version && !options->level &&
-                                     !options->shuffle && !options->strict && !options->use_model_constants),
+                                     !options->strict && !options->use_model_constants),
               "\"" + s->path + "\" is a gamut/1 file, which is always read as it is asked for; options are for gamut/2");
       call([&](gamut_error* e) { return gamut_open(path, &s->own_one, e); });
       s->one = s->own_one;

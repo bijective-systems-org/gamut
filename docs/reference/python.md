@@ -112,9 +112,9 @@ Its study also keeps the calls of 3.0. To write and read a study, use the
 calls above, and to move code to them see
 [earlier calls](earlier-calls.md#from-gamutexchange-of-30).
 
-**`rows` in the calls of 3.0, such as `block` and `prepare_request`, are row IDs.**
-In `values`, `reasons` and `mesh`, which a study of `gamut.exchange` also has, they
-are positions, as everywhere else.
+**`rows` in these calls, such as `block` and `prepare_request`, are row IDs.** A study
+of `gamut.exchange` also has `values`, `reasons` and `mesh`. There they take
+`row_ids` and `row_id` and refuse positions, `rows` and `row`.
 
 Open a model with `open_contract` and the study to evaluate with
 `open_study`. `Contract.prepare_request` checks the rows you ask for
@@ -123,8 +123,8 @@ computes the answers in the units the contract declares and passes them
 to `Request.publish`, which writes the prediction with both sources.
 `create_revision` adds rows as a new revision, and `add_results` adds results that
 arrived later. A `gamut/2` study from `gamut.open` has both. The calls that write a
-file take `for_reader="3.0"` for a receiver with Gamut 3.0, and
-`compression` and `shuffle`.
+file take `compression`. For a receiver with Gamut 3.0, `repack` the finished file with
+`for_reader="3.0"`.
 
 File, model and result IDs are text (`str`). Row, site, cell and instance
 IDs are signed 64-bit integers, passed as `int64` arrays. Except in

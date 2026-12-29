@@ -380,7 +380,6 @@ _SIGNATURES = {
         C.c_int, [_H, _H, _I64, _S, C.c_int, C.c_int, _I64P, _SP, _I64, _H, _I64P, _I64P,
                   _I64P, _ERR]),
     "gamut_exchange_repack": (C.c_int, [_S, _S, _SP, _I64, _H, _ERR]),
-    "gamut_exchange_new_at": (C.c_int, [_S, _H, _HP, _ERR]),
     "gamut_exchange_finish_quantity": (C.c_int, [_H, _ERR]),
     "gamut_exchange_discard_quantity": (C.c_int, [_H, _ERR]),
     "gamut_exchange_validate": (C.c_int, [_H, _ERR]),
@@ -476,7 +475,7 @@ def safe_message(text: str | bytes) -> str:
 
 
 # Python's names for what the library's messages name in C.
-_SPOKEN = {"new_at": "new_study", "new": "new_study", "typed_block": "block", "quantity_block": "block",
+_SPOKEN = {"new": "new_study", "typed_block": "block", "quantity_block": "block",
            "quantity_values": "quantity", "quantity_values_with_reasons": "block", "quantity_typed_values": "block",
            "quantity_info": "describe", "quantity_dimension": "describe", "quantity_dtype": "dtype",
            "support_sites": "support", "support_catalog": "catalog", "support_selection": "selection",
@@ -798,21 +797,10 @@ class Library:
                                 "text, a list of texts, a bool, int or float, None or a "
                                 "dictionary of these is required")
 
-    def new_study(self, path: str | os.PathLike[str] | None = None, *,
-                  compression: int | None = None, shuffle: bool | None = None) -> Study:
-        """An empty study to build. With `path` it is built straight into
-        that new file: values go to the disk as they are supplied, so the
-        study can be larger than memory, and create(path) finishes it. The
-        options are then given here and not to create."""
+    def new_study(self) -> Study:
+        """An empty study to build."""
         h = _H()
-        if path is None:
-            if compression is not None or shuffle is not None:
-                raise ValueError("compression and shuffle belong to a study built into a file; "
-                                 "give them to create, or give new_study a path")
-            self.call("gamut_exchange_new", C.byref(h))
-        else:
-            with _Options(self, compression=compression, shuffle=shuffle) as options:
-                self.call("gamut_exchange_new_at", _path(path), options, C.byref(h))
+        self.call("gamut_exchange_new", C.byref(h))
         return Study(self, h)
 
     def open_study(self, path: str | os.PathLike[str], *, check: str = "as_read",
@@ -838,8 +826,7 @@ class Library:
 
     def repack(self, source: str | os.PathLike[str], path: str | os.PathLike[str], *,
                complete: tuple[str, ...] = (), memory: int | None = None,
-               for_reader: str | None = None, compression: int | None = None,
-               shuffle: bool | None = None) -> str:
+               for_reader: str | None = None, compression: int | None = None) -> str:
         """Writes the study or model at `source` again to a new file at
         `path` as Gamut stores it, every value checked: a file that netCDF,
         xarray, h5py or h5repack saved, one of version 3.0 to compress, or
@@ -848,8 +835,7 @@ class Library:
         not show it; a refusal lists them. Returns the library's notice
         after publication."""
         names = _names(complete, "complete")
-        with _Options(self, memory=memory, for_reader=for_reader, compression=compression,
-                      shuffle=shuffle) as options:
+        with _Options(self, memory=memory, for_reader=for_reader, compression=compression) as options:
             err = self.call("gamut_exchange_repack", _path(source), _path(path), _strings(names),
                             len(names), options)
         return err.message.decode("utf-8", "replace")
@@ -958,28 +944,33 @@ class Study(_Handle):
     give a read-only view of the study held by that owner.
 
     `print(study)`, `values`, `reasons` and `mesh` are those of `gamut.OpenStudy`, by the same
-    names and positions."""
+    names. A row is chosen by its ID, as in the other calls here."""
 
     def __str__(self) -> str:
         return repr(self) if self._h is None else str(self._shared())
 
-    def _shared(self):
+    def _shared(self, **part):
         from ._open import OpenStudy
+        # `rows` are IDs in the calls beside these, so a position would pass for one.
+        for position, number in (("rows", "row_ids"), ("row", "row_id")):
+            if part.get(position) is not None:
+                raise GamutError("", f"a study of gamut.exchange has its rows by their IDs: give {number}, or read the "
+                                        f"file with gamut.open, where {position} counts from 0")
         return OpenStudy(self)
 
     def values(self, name: str, **part):
         """The values of a quantity, label, axis or mesh label, as
-        `gamut.OpenStudy.values` reads them, with its rows, row_ids, nodes and cells."""
-        return self._shared().values(name, **part)
+        `gamut.OpenStudy.values` reads them, with its row_ids, nodes and cells."""
+        return self._shared(**part).values(name, **part)
 
     def reasons(self, name: str, **part):
         """Why values are missing, as `gamut.OpenStudy.reasons` says it."""
-        return self._shared().reasons(name, **part)
+        return self._shared(**part).reasons(name, **part)
 
     def mesh(self, name: str | None = None, **which):
         """The mesh of a row, with the values on it, as `gamut.OpenStudy.mesh`
         reads it."""
-        return self._shared().mesh(name, **which)
+        return self._shared(**which).mesh(name, **which)
 
     _release, _what = "gamut_exchange_release", "study"
     _added = None                                 # what adds columns by the words of gamut.create
@@ -1443,27 +1434,22 @@ class Study(_Handle):
 
     # Files
 
-    def create(self, path: str | os.PathLike[str], *, for_reader: str | None = None,
-               compression: int | None = None, shuffle: bool | None = None) -> str:
+    def create(self, path: str | os.PathLike[str], *, compression: int | None = None) -> str:
         """Publishes this study at a new path. Returns the library's notice
         after publication ("" when it has none); a failure raises and
         publishes nothing.
 
-        `for_reader` "3.0" writes a file that Gamut 3.0 opens, without
-        compression and within its limits. `compression` is the gzip level, 0
-        to 9 and 4 unless given; `shuffle` False compresses the values without
-        ordering their bytes first."""
-        with _Options(self._lib, for_reader=for_reader, compression=compression,
-                      shuffle=shuffle) as options:
+        `compression` is the gzip level, 0 to 9 and 4 unless given. For a receiver with
+        Gamut 3.0, write the file and then `exchange.repack` it with for_reader="3.0"."""
+        with _Options(self._lib, compression=compression) as options:
             err = self._call("gamut_exchange_create_with", _path(path), options)
         return err.message.decode("utf-8", "replace")
 
     def create_revision(self, batch: Study, revision: int,
                         path: str | os.PathLike[str], *, title: str | None = None, license: str | None = None,
                         references: str | None = None, source: str | None = None,
-                        notes: Mapping[str, str | int | float] | None = None, for_reader: str | None = None,
-                        compression: int | None = None,
-                        shuffle: bool | None = None) -> tuple[int, str]:
+                        notes: Mapping[str, str | int | float] | None = None,
+                        compression: int | None = None) -> tuple[int, str]:
         """Publishes revision `revision` of this study with batch's rows at a
         new path. Returns the rows added and the library's notice after
         publication ("" when it has none); a failure raises and publishes
@@ -1477,7 +1463,7 @@ class Study(_Handle):
         The other options are those of create."""
         appended = _I64(-1)
         with _Options(self._lib, title=title, license=license, references=references, source=source, notes=notes,
-                      for_reader=for_reader, compression=compression, shuffle=shuffle) as options:
+                      compression=compression) as options:
             err = self._call("gamut_exchange_create_revision_with", _study(batch, "batch"),
                              _int64(revision, "revision"), _path(path), options,
                              C.byref(appended))
@@ -1487,8 +1473,8 @@ class Study(_Handle):
                     assume_same_study: bool = False, missing: str | None = None,
                     status: dict[int, str] | None = None, title: str | None = None,
                     license: str | None = None, references: str | None = None, source: str | None = None,
-                    notes: Mapping[str, str | int | float] | None = None, for_reader: str | None = None,
-                    compression: int | None = None, shuffle: bool | None = None) -> Added:
+                    notes: Mapping[str, str | int | float] | None = None,
+                    compression: int | None = None) -> Added:
         """Publishes revision `revision` of this study at a new path with the
         results that another study, `results`, holds for some of
         its rows: quantities this study lacks, and values it is missing.
@@ -1518,7 +1504,7 @@ class Study(_Handle):
         categories = _names(list(changed.values()), "status categories")
         added, repeated, compared = _I64(), _I64(), _I64()
         with _Options(self._lib, title=title, license=license, references=references, source=source, notes=notes,
-                      for_reader=for_reader, compression=compression, shuffle=shuffle) as options:
+                      compression=compression) as options:
             err = self._call("gamut_exchange_add_results", _study(results, "results"),
                              _int64(revision, "revision"), _path(path), int(assume_same_study), reason,
                              _i64p(rows), _strings(categories), rows.size, options,
@@ -1535,8 +1521,7 @@ class Study(_Handle):
     def create_contract(self, model_id: str, revision: int,
                         operations: list[Operation] | tuple[Operation, ...],
                         path: str | os.PathLike[str], *, parent: int | None = None,
-                        for_reader: str | None = None, compression: int | None = None,
-                        shuffle: bool | None = None) -> str:
+                        compression: int | None = None) -> str:
         """Publishes a model contract at a new path. This study, without rows,
         is its layout, and each operation binds its quantities
         by name. Returns the library's notice after publication ("" when it
@@ -1566,8 +1551,7 @@ class Study(_Handle):
                                  _int64(revision, "revision"), parent is not None,
                                  0 if parent is None else _int64(parent, "parent"),
                                  ops, len(ops))
-            with _Options(self._lib, for_reader=for_reader, compression=compression,
-                          shuffle=shuffle) as options:
+            with _Options(self._lib, compression=compression) as options:
                 err = self._lib.call("gamut_exchange_create_contract_with", C.byref(spec),
                                      _path(path), options)
         finally:
@@ -2001,14 +1985,12 @@ class Contract(_Owner):
                 return {} if not op.numbers else self._lib._numbers(op.numbers)
         raise ValueError(f"the contract has no operation {safe(operation)}")
 
-    def copy(self, path: str | os.PathLike[str], *, for_reader: str | None = None,
-             compression: int | None = None, shuffle: bool | None = None) -> str:
+    def copy(self, path: str | os.PathLike[str], *, compression: int | None = None) -> str:
         """Publishes the whole contract unchanged at a new path. Returns the
         library's notice after publication ("" when it has none). The options
         are those of Study.create."""
         self._live()
-        with _Options(self._lib, for_reader=for_reader, compression=compression,
-                      shuffle=shuffle) as options:
+        with _Options(self._lib, compression=compression) as options:
             err = self._lib.call("gamut_exchange_create_contract_with", self._view, _path(path),
                                  options)
         return err.message.decode("utf-8", "replace")
@@ -2116,8 +2098,7 @@ class Request(_Owner):
         return info.result_id.decode("utf-8"), info.result_revision
 
     def publish(self, rows: np.ndarray, answers: list[Answer] | tuple[Answer, ...],
-                path: str | os.PathLike[str], *, for_reader: str | None = None,
-                compression: int | None = None, shuffle: bool | None = None) -> str:
+                path: str | os.PathLike[str], *, compression: int | None = None) -> str:
         """Publishes one answer per result, in any order, for the request's
         rows in its order, with an attribution naming both sources and every
         binding. Returns the library's notice after publication ("" when it
@@ -2148,8 +2129,7 @@ class Request(_Owner):
             slot.n_entities = 0 if entities is None else entities.size
             slot.dtype, slot.n_values, slot.values = code, a.values.size, a.values.ctypes.data
             keep.append((dims, dimensions, entities, a.values))
-        with _Options(self._lib, for_reader=for_reader, compression=compression,
-                      shuffle=shuffle) as options:
+        with _Options(self._lib, compression=compression) as options:
             err = self._lib.call("gamut_exchange_publish_prediction_with", self._live(),
                                  _i64p(rows), rows.size, given, len(given), _path(path), options)
         return err.message.decode("utf-8", "replace")

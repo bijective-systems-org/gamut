@@ -153,8 +153,8 @@ inline std::vector<gamut_exchange_note> notes_given(const std::map<std::string, 
 }  // namespace detail
 
 // How one call writes or reads a file; what is not set stays at its default.
-// for_reader "3.1" or "3.0" is the version to write; compression 0 to 9 and
-// shuffle how; check "as_read", the default, checks each value before it is
+// for_reader "3.1" or "3.0" is the version that repack writes; compression 0 to 9
+// is the gzip level; check "as_read", the default, checks each value before it is
 // returned, and "all" reads and checks a whole file as it opens; memory bounds the bytes
 // that values read may take together; use_model_constants takes the contract's
 // constants, and the supports and axes of results, where a query states
@@ -163,7 +163,6 @@ inline std::vector<gamut_exchange_note> notes_given(const std::map<std::string, 
 struct Options {
   std::optional<std::string> for_reader{};
   std::optional<int> compression{};
-  std::optional<bool> shuffle{};
   std::optional<std::string> check{};
   std::optional<int64_t> memory{};
   bool strict = false;
@@ -187,7 +186,6 @@ class Given {
     try {
       if (o.for_reader) set("for_reader", *o.for_reader);
       if (o.compression) set("compression", std::to_string(*o.compression));
-      if (o.shuffle) set("shuffle", *o.shuffle ? "1" : "0");
       if (o.check) set("check", *o.check);
       if (o.memory) set("memory", std::to_string(*o.memory));
       if (o.title) set("title", *o.title);
@@ -1272,22 +1270,14 @@ class StudyView {
 // which the builders refuse.
 class Study : public StudyView {
  public:
-  // An empty study: no rows, supports, quantities or metadata.
+  // An empty study: no rows, supports, quantities or metadata.  It is held in memory
+  // until it is published; gamut::create_study with its rows given first writes one
+  // larger than that.
   Study() : StudyView(nullptr) {
     gamut_exchange* s = nullptr;
     gamut_error e{};
     detail::check(gamut_exchange_new(&s, &e), e);
     s_ = s;
-  }
-  // An empty study built straight into the new file at `path`, for one larger
-  // than memory: values supplied in parts go to the disk as they come, and
-  // create(path) finishes and publishes it.
-  static Study at(const std::string& path, const Options& options = {}) {
-    const detail::Given given(options);
-    gamut_exchange* s = nullptr;
-    gamut_error e{};
-    detail::check(gamut_exchange_new_at(detail::text(path, "the path"), given.get(), &s, &e), e);
-    return Study(s);
   }
   // Takes ownership of a study gamut/exchange.h made.
   explicit Study(gamut_exchange* owned) noexcept : StudyView(owned) {}

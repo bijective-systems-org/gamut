@@ -252,7 +252,7 @@ refused(ok, 'wing', @() gamut.create(bad, results{:}, 'meshes', s('wing', 'm')))
 refused(ok, 'writer', @() gamut.create(bad, 'scalars', s('y', '1')));
 refused(ok, 'gamut/3', @() gamut.create(bad, 'format', 'gamut/3', results{:}));
 refused(ok, 'gamut/2', @() gamut.create(bad, 'nRows', 3));
-refused(ok, 'forReader is for gamut/2', @() gamut.create(bad, results{:}, 'forReader', '3.0'));
+refused(ok, 'no setting "forReader"', @() gamut.create(bad, results{:}, 'forReader', '3.0'));
 refused(ok, 'longName', @() gamut.create(bad, 'results', s('y', s('units', '1', 'longName', 'Y'))));
 two = {'format', 'gamut/2'};
 refused(ok, 'one list', @() gamut.create(bad, two{:}, 'rowIds', [1 2; 3 4]));

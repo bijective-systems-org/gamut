@@ -57,7 +57,6 @@ place holds names that no field can have, such as `p-mean`.
 | `compression` | `true`, `false` or a level from 0 to 9 |
 | `nRows` or `rowIds` | `gamut/2`: the study is written a column at a time, with this many rows, or with these numbers for them |
 | `fileId`, `revision`, `parentRevision`, `computedFromVersionId`, `derivedFromVersionIds` | `gamut/2`: where the study comes from |
-| `forReader` | `gamut/2`: `"3.0"` writes a file that Gamut 3.0 opens |
 
 All declarations are checked together before `create` returns. If one is refused, there
 is no file.
@@ -390,12 +389,12 @@ from source, [build both gateways and set the MATLAB path](../install.md).
 | `exchange.open_study(path)`, `exchange.new_study()` | `gamutexchange.openStudy(path)`, `gamutexchange.newStudy()` |
 | `study.block(name, rows)`, `study.attribution()` | `study.block(name, rows)`, `study.attribution()` |
 | `study.block(name, rows, {"wall": (4, 5)})` | `study.block(name, rows, {'wall', 5:9})`, positions from 1 |
-| `study.create(path, for_reader="3.0")` | `study.create(path, 'forReader', '3.0')` |
-| `exchange.repack(source, path)` | `gamutexchange.repack(source, path)` |
+| `study.create(path)` | `study.create(path)` |
+| `exchange.repack(source, path, for_reader="3.0")` | `gamutexchange.repack(source, path, 'forReader', '3.0')` |
 | `exchange.identify(path)` | `gamutexchange.identify(path)`: `'study'`, `'contract'`, `'v1_data'` or `'v1_model'` |
 
-**`rows` in the calls of 3.0, such as `block` and `prepareRequest`, are row IDs.** In `values`,
-`reasons` and `mesh`, which a `gamutexchange.Study` also has, they are positions. It takes `addMesh`,
+**A `gamutexchange.Study` has its rows by ID**, as `rows` in `block` and `prepareRequest`. Its
+`values`, `reasons` and `mesh` take `rowIds` or `rowId`, and refuse a position. It takes `addMesh`,
 `addQuantity` and `addLabel` too, once `setRows` has given the rows. `gamut.OpenStudy(study)`
 gives the other calls of an open study, such as `describe` with a role, and `prepareRequest`,
 `createRevision` and `addResults` take either kind of study.

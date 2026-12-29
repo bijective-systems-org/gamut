@@ -434,7 +434,7 @@ void test_refusals() {
     gamut_error err;
     const std::string path = file("itself.nc");
     CHECK(outcome(gamut_exchange_create_revision(base.get(), base.get(), 4, path.c_str(), nullptr,
-                                                 &err), err) == "R2");   // it has a note
+                                                 &err), err) == "R4");   // its rows are there
   }
 
   // R2: the base's marking, and no note of the batch's to lose.

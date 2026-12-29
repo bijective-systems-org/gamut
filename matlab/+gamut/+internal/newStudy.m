@@ -8,7 +8,7 @@ kinds = {'axes', 'axis', @axis; 'meshes', 'mesh', units
          'labels', 'label', @(name, given) entries(name, given, 'role')
          'meshLabels', 'mesh_label', @(name, given) entries(name, given, 'at')
          'inputs', 'input', units; 'results', 'result', units; 'constants', 'constant', @constant};
-texts = {'writer', 'title', 'license', 'references', 'source', 'portionMarking', 'generalisationGroup', 'forReader', ...
+texts = {'writer', 'title', 'license', 'references', 'source', 'portionMarking', 'generalisationGroup', ...
     'fileId', 'computedFromVersionId'};
 for name = given(1:2:end)
     if any(strcmpi(name{1}, older))

@@ -52,15 +52,10 @@ _library = _bind(_lib._lib, _lib.path)
 FORMAT = _library.format
 
 
-def new_study(path: str | os.PathLike[str] | None = None, *, compression: int | None = None,
-              shuffle: bool | None = None) -> Study:
-    """An empty study to build: no rows, supports, quantities or metadata.
-
-    With `path` it is built straight into that new file, so it can be larger
-    than memory: values go to the disk as they are supplied, and
-    Study.create(path) finishes and publishes it. `compression` (0 to 9) and
-    `shuffle` are then given here."""
-    return _library.new_study(path, compression=compression, shuffle=shuffle)
+def new_study() -> Study:
+    """An empty study to build: no rows, supports, quantities or metadata. One larger
+    than memory is written by column, from `gamut.create` with n_rows."""
+    return _library.new_study()
 
 
 def open_study(path: str | os.PathLike[str], *, check: str = "as_read",
@@ -83,8 +78,7 @@ def open_contract(path: str | os.PathLike[str], *, memory: int | None = None) ->
 
 def repack(source: str | os.PathLike[str], path: str | os.PathLike[str], *,
            complete: tuple[str, ...] = (), memory: int | None = None,
-           for_reader: str | None = None, compression: int | None = None,
-           shuffle: bool | None = None) -> str:
+           for_reader: str | None = None, compression: int | None = None) -> str:
     """Writes the study or model at `source` again to a new file at `path` as
     Gamut stores it, every value checked: a file that netCDF, xarray, h5py or
     h5repack saved, one of version 3.0 to compress, or one for a reader that
@@ -94,7 +88,7 @@ def repack(source: str | os.PathLike[str], path: str | os.PathLike[str], *,
     does not show it; a refusal lists them. Returns the library's notice after
     publication ("" when it has none)."""
     return _library.repack(source, path, complete=complete, memory=memory, for_reader=for_reader,
-                           compression=compression, shuffle=shuffle)
+                           compression=compression)
 
 
 def identify(path: str | os.PathLike[str]) -> int:

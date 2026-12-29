@@ -209,9 +209,9 @@ above.
 | `study.add_results(results, revision, path)` | `add_results(study, results, revision, path)` |
 | `exchange.open_study(path, check="all")` | `open_study(path; check="all")` |
 | `study.add_mesh(...)`, `study.add_quantity(...)` with the words of `create` | `GamutFile.add_mesh!(study, ...)`, `GamutFile.add_quantity!(study, ...)` |
-| `study.values(name)`, `reasons` and `mesh`, by position | `GamutFile.values(study, name)`, `reasons` and `mesh`, also `names` and `describe` |
-| `study.create(path, for_reader="3.0")` | `create(study, path; for_reader="3.0")` |
-| `exchange.repack(source, path)` | `repack(source, path)` |
+| `study.values(name, row_ids=ids)`, `reasons` and `mesh`, by row ID | `GamutFile.values(study, name; row_ids=ids)`, `reasons` and `mesh`, also `names` and `describe` |
+| `study.create(path)` | `create(study, path)` |
+| `exchange.repack(source, path, for_reader="3.0")` | `repack(source, path; for_reader="3.0")` |
 
 Values keep their element type, `Float64`, `Float32` or `Int64`, with
 their axes in logical order, `values[row, site, k]`. Row, site and cell

@@ -198,8 +198,9 @@ read a study, use `gamut::study`.
 | `exchange.open_study(path, check="all")` | `open_with(path, &Options::new().check_all())?` |
 | `study.add_mesh(...)`, `study.add_quantity(...)` with the words of `create` | `gamut::study::NewStudy::of(&mut study)?`, then its `add_mesh` and `add_quantity` |
 | `study.values(name)`, `reasons` and `mesh`, by position | `gamut::study::OpenStudy::of(&study)?` |
-| `study.create(path, for_reader="3.0")` | `study.create_with(path, &Options::new().for_reader("3.0"))?` |
+| `study.create(path, compression=9)` | `study.create_with(path, &Options::new().compression(9))?` |
 | `exchange.repack(source, path)` | `repack(source, path, &[], &Options::new())?` |
+| `exchange.repack(source, path, for_reader="3.0")` | `repack(source, path, &[], &Options::new().for_reader("3.0"))?` |
 
 Values keep their element type, `f64`, `f32` or `i64`, in C order with
 their shape, and row, site and cell IDs are `i64`. File, model and result

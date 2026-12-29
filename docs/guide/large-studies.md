@@ -172,10 +172,5 @@ Results that arrive after the study, such as those of run 17, are
 [added in a new file](exchange.md#add-results-that-arrive-later). Give the
 rows `row_ids` of your own if you expect this.
 
-For someone with Gamut 3.0, pass `for_reader="3.0"` to `create`, within the
-[limits of that version](../concepts/formats.md#files-for-gamut-30), or make a
-second file from the one you have:
-
-```bash
-gamut repack small.gamut -o small-3.0.gamut --for-reader 3.0
-```
+Someone with Gamut 3.0 needs [a file made for that version](../concepts/formats.md#files-for-gamut-30),
+which holds at most 2 GiB of values.

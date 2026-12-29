@@ -32,7 +32,7 @@ std::shared_ptr<Spool> Spool::in(const std::string& path, const std::string& sta
   spool->path_ = path;
   spool->staged_ = staged;
   spool->options_ = options;
-  auto file = std::make_shared<File>(File::create_marked(staged, options.level, options.shuffle));
+  auto file = std::make_shared<File>(File::create_marked(staged, options.level, true));
   file->read_marked();
   spool->open_ = std::make_shared<OpenFile>(std::move(file), default_memory());
   spool->open_->temporary = staged;

@@ -27,7 +27,7 @@ Start with `gamut/1`, unless a study needs something in the `gamut/2` column.
 | Models | [evaluated by one call](../guide/07-models.md) | take and give [fields and shapes](../guide/exchange.md#ask-a-model-for-a-prediction), through a request |
 | Derivatives with respect to node positions | yes | no |
 | Command line beyond `info` and `validate` | `get`, `build`, `append`, VTK import and export | `repack` |
-| Opens in | every version of Gamut | Gamut 3.1 and later, or 3.0 with `for_reader="3.0"` |
+| Opens in | every version of Gamut | Gamut 3.1 and later; a [copy for 3.0](#files-for-gamut-30) can be made |
 
 Changing the format later means writing the study again. Reading it run by
 run and giving each run to a new study is one way
@@ -82,10 +82,19 @@ A study of `gamut/1` also has [the calls of earlier versions](../reference/earli
 
 ## Files for Gamut 3.0
 
-Gamut 3.0 does not open the `gamut/2` files that Gamut 3.1 writes by default,
-and its error names the version they need. Pass `for_reader="3.0"` to
-`create` for a file that it opens. That file is not compressed, has no long
-names or descriptions, does not say which quantities are results, and has the
-[limits of version 3.0](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits),
-2 GiB of values among them. Gamut says what it left out.
+Gamut 3.0 does not open the `gamut/2` files that Gamut 3.1 writes, and its error
+names the version they need. For someone with 3.0, make a second file from the
+one you have, on the command line or with `exchange.repack(source, path,
+for_reader="3.0")` in Python:
+
+```bash
+gamut repack study.gamut -o study-3.0.gamut --for-reader 3.0
+```
+
+The new file is not compressed. Gamut lists what it left out, such as
+descriptions and which quantities are results. A study that version 3.0 has no
+place for is refused, for example one with a run without a mesh, the reason
+`"not applicable"`, a category with a space in its name, or more than 2 GiB of values
+([limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits)).
+
 Every 3.x release reads all `gamut/2` files of the versions before it.

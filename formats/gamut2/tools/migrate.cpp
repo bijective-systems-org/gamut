@@ -310,6 +310,8 @@ std::vector<string> arguments(int argc, char** argv) {
 }
 
 int run(std::vector<string> args) {
+  // For the tests of restoring what the program of Gamut 3.0 lifted. A file for its reader is
+  // lifted and then written by gamut repack.
   if (args.size() >= 2 && args[0] == "--for-reader") {
     if (args[1] != "3.0" && args[1] != "3.1") throw runtime_error("--for-reader is 3.0 or 3.1");
     ex::set_writing_version(args[1] == "3.0" ? ex::Version::V3_0 : ex::Version::V3_1);
@@ -322,8 +324,7 @@ int run(std::vector<string> args) {
   if (!inspect && !lift && !restore) {
     std::cerr << "usage: exchange_migrate inspect SOURCE\n"
                  "       exchange_migrate lift SOURCE NEW_TARGET NEW_ID\n"
-                 "       exchange_migrate restore SOURCE TARGET NEW_COPY SOURCE_SHA256 TARGET_SHA256\n"
-                 "       exchange_migrate --for-reader 3.0 lift ...   for a reader with Gamut 3.0\n";
+                 "       exchange_migrate restore SOURCE TARGET NEW_COPY SOURCE_SHA256 TARGET_SHA256\n";
     return 1;
   }
 

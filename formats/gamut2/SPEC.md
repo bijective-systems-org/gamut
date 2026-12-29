@@ -776,11 +776,12 @@ cell field whole with `gamut_exchange_add_cell_quantity` (section 2.10).
 A row or node quantity of float64 values can be supplied in consecutive
 blocks as below. The core holds
 the result in memory and publishes the same file layout as a single array
-write. A study begun with `gamut_exchange_new_at` puts the blocks into its
-file instead and can be larger than memory. A quantity of any element type
+write. A quantity of any element type
 or association, and the instances of a moving or changing support, are supplied
 in parts with the calls of `gamut/study.h` (`gamut_writer_begin_quantity` and
-`gamut_writer_begin_mesh`), which take such a study too (`gamut_writer_of`).
+`gamut_writer_begin_mesh`), which take such a study too (`gamut_writer_of`). A study
+that is created with those calls and its rows (`gamut_writer_rows`) puts the blocks into its
+file instead and can be larger than memory.
 
 1. `gamut_exchange_begin_quantity` checks the name, units, support, axes
    and shape, then returns the number of values required. The limits of

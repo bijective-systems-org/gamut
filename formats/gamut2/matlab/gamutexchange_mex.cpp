@@ -540,8 +540,8 @@ mxArray* operations_out(const std::vector<gx::Operation>& ops) {
   return out;
 }
 
-// The options of a call: a scalar struct with any of forReader, compression,
-// shuffle, check, memory and strict, or [] for none; a field [] is not set.
+// The options of a call: a scalar struct with any of compression, check, memory
+// and strict, for repack also forReader, or [] for none; a field [] is not set.
 gx::Options options_in(const mxArray* a) {
   gx::Options out;
   if (is_none(a)) return out;
@@ -558,8 +558,6 @@ gx::Options options_in(const mxArray* a) {
       out.for_reader = text(v, name);
     } else if (name == "compression") {
       out.compression = static_cast<int>(std::min<int64_t>(std::max<int64_t>(whole(v, name), -1), 99));
-    } else if (name == "shuffle") {
-      out.shuffle = yes();
     } else if (name == "check") {
       out.check = text(v, name);
     } else if (name == "memory") {
@@ -882,16 +880,8 @@ void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
       default: plhs[0] = mxCreateString("unknown"); break;
     }
   } else if (cmd == "new_study") {
-    // path ([] for a study in memory), options
     mxArray* out = new_handle();
-    if (is_none(arg(1))) {
-      if (!is_none(arg(2)) && mxIsStruct(arg(2)) && mxGetNumberOfFields(arg(2)) > 0) {
-        usage("options belong to a study built into a file; give them to create, or give newStudy a path");
-      }
-      plhs[0] = hold(out, gx::Study());
-    } else {
-      plhs[0] = hold(out, gx::Study::at(text(arg(1), "the path"), options_in(arg(2))));
-    }
+    plhs[0] = hold(out, gx::Study());
   } else if (cmd == "repack") {
     // source, path, complete arrays ({} for none), options
     const std::string from = text(arg(1), "the path"), to = text(arg(2), "the new path");

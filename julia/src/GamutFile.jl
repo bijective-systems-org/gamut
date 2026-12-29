@@ -685,8 +685,7 @@ stored by the alphabet. A word that a declaration does not know is refused.
 - `source` is where the numbers come from, such as your program. `notes`, `title`, `license`,
   `references` and `portion_marking` are about the file. `file_id`, `revision`,
   `parent_revision`, `computed_from_version_id` and `derived_from_version_ids` (`gamut/2`) say
-  where the study comes from. `compression` is true, false or a level from 0 to 9, and
-  `for_reader="3.0"` writes a `gamut/2` file that Gamut 3.0 opens.
+  where the study comes from. `compression` is true, false or a level from 0 to 9.
 
 **The earlier form.** A `gamut/1` file can also be declared by its parts, with `writer`,
 `parameters`, `arrays`, `labels`, `scalars`, `fields`, `mesh_labels`, `constants`, `mesh`, `per`,

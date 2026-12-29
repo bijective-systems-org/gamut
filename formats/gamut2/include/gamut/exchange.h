@@ -150,14 +150,12 @@ GAMUT_API const char* gamut_exchange_format(void);
  * keys, never members.  The calls ending in _with take them; NULL gives the
  * defaults.
  *
- * for_reader   "3.1", the latest and the default, or "3.0", for a receiver that
- *              still has Gamut 3.0: the version to write.  A file for 3.0 has no
- *              compression or checksums and the size limits of SPEC.md section
- *              5, and what it cannot hold is refused or left out with a remark
+ * for_reader   for gamut_exchange_repack alone: "3.0", for a receiver that still
+ *              has Gamut 3.0, or "3.1", the latest and the default.  A file for 3.0
+ *              has no compression or checksums and the size limits of SPEC.md
+ *              section 5, and what it cannot hold is refused or left out with a remark
  * compression  "0" to "9": the gzip level of a new file, "4" by default and
  *              "0" for none
- * shuffle      "1", the default, orders the bytes of the values before they
- *              are compressed, which makes most of them smaller; "0" does not
  * check        "as_read", the default: opening checks what the file declares,
  *              and each value is checked before it is returned (SPEC.md
  *              section 4.1); or "all": opening checks every rule for every
@@ -206,14 +204,6 @@ GAMUT_API int gamut_exchange_identify(const char* path, int* reader, gamut_error
 /* An empty study: no rows, supports, quantities, correspondences or
  * metadata. */
 GAMUT_API int gamut_exchange_new(gamut_exchange** out, gamut_error* err);
-/* An empty study that is built straight into its new file, for a study larger
- * than memory.  Quantities of a megabyte and more go to the disk as they are
- * supplied, whole or in parts, into a staging file beside path, with the
- * compression that options give.  gamut_exchange_create with the same path
- * and no options finishes and publishes it.  A study released before that
- * leaves nothing.  path must be free.  The file is of version 3.1. */
-GAMUT_API int gamut_exchange_new_at(const char* path, const gamut_exchange_options* options,
-                                    gamut_exchange** out, gamut_error* err);
 /* Releases a study; NULL is ignored. */
 GAMUT_API void gamut_exchange_release(gamut_exchange* s);
 
@@ -650,7 +640,8 @@ GAMUT_API int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t ind
 /* --- Supplying a quantity in parts (SPEC.md section 2.8) -------------------
  * A quantity may be supplied in consecutive blocks.  The study holds its
  * values in memory exactly as gamut_exchange_add_quantity_with_reasons
- * would, or, made with gamut_exchange_new_at, puts them into its file.
+ * would.  A study larger than memory is written with gamut_writer_rows of
+ * gamut/study.h, which puts them into its file.
  *
  * gamut_exchange_begin_quantity declares a float64 row or, with a support
  * name, node quantity, checked as
@@ -669,10 +660,7 @@ GAMUT_API int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t ind
  * reasons is NULL with n_reasons 0 for values all present, or holds one
  * code per value, as gamut_exchange_add_quantity_with_reasons takes them.
  * Every count and value is checked before anything changes.  A refused
- * block changes nothing, so the same or a corrected block may follow.  In a
- * study of gamut_exchange_new_at a write to the new file can fail as well, as
- * on a full disk.  That ends the quantity: discard it, make room and begin it
- * again.  What the study had before stays.
+ * block changes nothing, so the same or a corrected block may follow.
  *
  * gamut_exchange_finish_quantity adds the quantity once all *n_values
  * values are written, and fails, leaving it pending, otherwise (X5).  The

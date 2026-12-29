@@ -186,19 +186,12 @@ exchange_migrate lift loads.gamut loads.nc loads-study-1 > loads.tsv
 `inspect` changes nothing. Items marked `preserved` or `mapped` carry
 over. A `source` item, such as the original file ID, stays with the
 original and appears in the receipt. Any `blocked` item prevents conversion.
-Two causes are common:
-
-- The file names the files it came from: `trained_on` in a model file, or
-  `evaluated_from` in a study that holds a model's results. `gamut/2` does
-  not carry them.
-- With `--for-reader 3.0`, a label's table holds a name that version 3.0 does
-  not allow. A name there holds only ASCII letters, digits, `_`, `-`, `.` and
-  `+`, and starts with a letter, a digit or `_`. A space or `/` blocks the
-  conversion, as in `k-omega SST`. Version 3.1 takes any name.
+A common cause is that the file names the files it came from: `trained_on` in a
+model file, or `evaluated_from` in a study that holds a model's results.
+`gamut/2` does not carry them.
 
 `lift` writes a new `gamut/2` file under the ID you give and prints a
-receipt. `exchange_migrate --for-reader 3.0 lift ...` writes one that Gamut
-3.0 opens. Keep the original. `restore` checks both files against the
+receipt. Keep the original. `restore` checks both files against the
 receipt and writes a `gamut/1` copy with the same meaning. Give it the
 SHA-256 digests in the third column of the receipt's `source_bytes` and
 `target_bytes` lines, in that order:

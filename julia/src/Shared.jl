@@ -192,8 +192,8 @@ mutable struct OpenStudy
     end
 end
 
-# The two kinds of study that these calls read.
-const Readable = Union{Study,OpenStudy,Exchange.Study}
+# The two kinds of study that these calls read by position.
+const Readable = Union{Study,OpenStudy}
 
 function Base.close(s::OpenStudy)
     @lock Exchange.TURN @lock s.turn begin        # views of it are read in the turn of Exchange
@@ -245,14 +245,7 @@ function core(f, s::Study)
     end
 end
 
-function core(f, s::Exchange.Study)
-    view = OpenStudy(s)
-    try
-        return core(f, view)
-    finally
-        close(view)
-    end
-end
+core(f, s::Exchange.Study) = with_study(view -> core(f, view), OpenStudy(s))
 
 row_total(h) = (n = Ref{Int64}(0); @mes(gamut_study_row_ids, (Ptr{Cvoid}, Ptr{Int64}, Int64, Ref{Int64}), h, C_NULL, 0, n); n[])
 function row_numbers(h)
@@ -435,6 +428,9 @@ value is NaN, and `reasons` says why.
 `rows` are positions from 1 and `row_ids` the producer's numbers; `nodes` or `cells`
 choose a part of a field. Each is one, a vector, a range, or true or false for each.
 Where each row has a mesh of its own, read one row at a time.
+
+A study of `GamutFile.Exchange` has its rows by ID, as in the calls there: `values`, `reasons`
+and `mesh` take `row_ids` or `row_id` of it and no position.
 """
 function Base.values(s::Readable, name; rows=nothing, row_ids=nothing, nodes=nothing, cells=nothing)
     return core(s) do h
@@ -506,6 +502,17 @@ function mesh(s::Readable, name=nothing; row=nothing, row_id=nothing, shape_id=n
     end
     return m
 end
+
+# In the calls of Exchange `rows` are IDs, so a position would pass for one.
+function by_id(f, s::Exchange.Study, position, given, id)
+    given === nothing ||
+        throw(GamutError("", "a study of GamutFile.Exchange has its rows by their IDs: give $id, or read the file with " *
+                             "GamutFile.open, where $position counts from 1"))
+    return with_study(f, OpenStudy(s))
+end
+Base.values(s::Exchange.Study, name; rows=nothing, part...) = by_id(view -> values(view, name; part...), s, "rows", rows, "row_ids")
+reasons(s::Exchange.Study, name; rows=nothing, part...) = by_id(view -> reasons(view, name; part...), s, "rows", rows, "row_ids")
+mesh(s::Exchange.Study, name=nothing; row=nothing, which...) = by_id(view -> mesh(view, name; which...), s, "row", row, "row_id")
 
 """
     GamutFile.OpenStudy(study)
@@ -766,14 +773,14 @@ function axis_entries(name, v)
 end
 
 const ORIGIN = (:file_id, :revision, :parent_revision, :computed_from_version_id, :derived_from_version_ids)
-const NEW_TEXTS = (ORIGIN..., :writer, :title, :license, :references, :source, :portion_marking, :generalisation_group, :for_reader)
+const NEW_TEXTS = (ORIGIN..., :writer, :title, :license, :references, :source, :portion_marking, :generalisation_group)
 # Axes and meshes first: quantities name them.
 const NEW_KINDS = (:axes => ("axis", axis_entries), :meshes => ("mesh", entries_of), :labels => ("label", label_entries),
                    :mesh_labels => ("mesh_label", mesh_label_entries), :inputs => ("input", entries_of),
                    :results => ("result", entries_of), :constants => ("constant", constant_entries))
 # What only the older form of create takes, and what only this one does.
 const OLDER_WORDS = (:parameters, :arrays, :scalars, :fields, :mesh, :per, :coordinates, :precision, :round_bits)
-const NEWER_WORDS = (:format, :inputs, :results, :meshes, :axes, :notes, :n_rows, :row_ids, :for_reader, ORIGIN...)
+const NEWER_WORDS = (:format, :inputs, :results, :meshes, :axes, :notes, :n_rows, :row_ids, ORIGIN...)
 
 function new_study(path, format, kw)
     mixed = intersect(keys(kw), OLDER_WORDS)

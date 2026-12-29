@@ -60,6 +60,15 @@ int gamut_exchange_row_positions(const gamut_exchange* s, int64_t index, int64_t
                                            int64_t dimensions, double* points,
                                            int64_t points_capacity, gamut_error* err);
 
+/* An empty study that is built straight into its new file, for a study larger
+ * than memory.  Quantities of a megabyte and more go to the disk as they are
+ * supplied, whole or in parts, into a staging file beside path, with the
+ * compression that options give.  gamut_exchange_create with the same path
+ * and no options finishes and publishes it.  A study released before that
+ * leaves nothing.  path must be free.  The file is of version 3.1. */
+int gamut_exchange_new_at(const char* path, const gamut_exchange_options* options,
+                          gamut_exchange** out, gamut_error* err);
+
 /* --- Supplying a support by instance (SPEC.md section 2.8) ------------------
  * A moving or changing support given one instance at a time, for geometry
  * larger than memory in a study made with gamut_exchange_new_at.  The first
@@ -170,7 +179,6 @@ struct AttributionView {
 struct gamut_exchange_options {
   std::optional<gamut_core::exchange::Version> version;
   std::optional<int> level;
-  std::optional<bool> shuffle;
   std::optional<std::uint64_t> memory;
   std::optional<bool> as_read;
   bool strict = false;
@@ -355,8 +363,6 @@ inline void set_option(gamut_exchange_options& o, const std::string& key,
     o.version = version_in(value.c_str());
   } else if (key == "compression") {
     o.level = static_cast<int>(option_number(key, value, 0, 9));
-  } else if (key == "shuffle") {
-    o.shuffle = option_number(key, value, 0, 1) == 1;
   } else if (key == "memory") {
     o.memory = option_number(key, value, 1, kMaxCount);
   } else if (key == "check") {
@@ -370,23 +376,23 @@ inline void set_option(gamut_exchange_options& o, const std::string& key,
   } else if (key == "title" || key == "license" || key == "references" || key == "source") {
     o.stated.texts[key] = value;
   } else {
-    throw Error("", "\"" + key + "\" is not an option; the options are for_reader, compression, "
-                    "shuffle, check, memory, use_model_constants and strict, and where two studies are "
-                    "joined title, license, references and source");
+    throw Error("", "\"" + key + "\" is not an option; the options are compression, "
+                    "check, memory, use_model_constants and strict, for gamut_exchange_repack also "
+                    "for_reader, and where two studies are joined title, license, references and source");
   }
 }
 
-inline WriteOptions write_options(const gamut_exchange_options* o, bool joins = false) {
+// `joins`: the call puts two studies into one file; `repacks`: it writes one file again.
+inline WriteOptions write_options(const gamut_exchange_options* o, bool joins = false, bool repacks = false) {
   WriteOptions out;
   if (o == nullptr) return out;
   need(joins || o->stated.notes.empty(), "notes are an option of a call that joins two studies; elsewhere the study has them");
   need(joins || o->stated.texts.empty(), "title, license, references and source are options of a call that joins two "
                                   "studies; elsewhere they are texts of the study");
+  need(repacks || !o->version, "for_reader is an option of repack alone, which writes a finished file again");
   if (o->version) out.version = *o->version;
   if (o->level) out.level = *o->level;
-  if (o->shuffle) out.shuffle = *o->shuffle;
-  need(out.version != Version::V3_0 || (!o->level && !o->shuffle),
-       "a file for Gamut 3.0 has no compression; leave out compression and shuffle, or for_reader");
+  need(out.version != Version::V3_0 || !o->level, "a file for Gamut 3.0 has no compression; leave out compression, or for_reader");
   return out;
 }
 

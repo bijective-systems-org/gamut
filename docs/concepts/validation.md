@@ -75,5 +75,5 @@ still does so by default, and writes `gamut/2` when asked. `gamut.open`,
 the earlier `gamut-draft/2` prototype are refused. Every 3.x release reads
 all versions of `gamut/2` before it, and later major releases do so for at
 least two years after the last release that writes a version.
-`for_reader="3.0"` writes a file that Gamut 3.0 opens
+`gamut repack` can write a copy that Gamut 3.0 opens
 ([two formats](formats.md#files-for-gamut-30)).

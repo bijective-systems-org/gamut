@@ -130,9 +130,9 @@ holds no code. Your program prepares a request for some rows of a study,
 computes the answers and publishes them. The prediction is a study that names
 the model and the study it was made from.
 
-The calls for models are in `gamut.exchange`. **They name rows by ID.** `values`
-and `mesh` count positions, and the `rows` of `prepare_request` and `publish` are
-the producer's own row numbers, as an `int64` array.
+The calls for models are in `gamut.exchange`. **They name rows by ID.** The `rows` of
+`prepare_request` and `publish` are the producer's own row numbers, as an `int64` array,
+and `values`, `reasons` and `mesh` of a study opened there take `row_ids` and `row_id`.
 
 This contract takes a load and gives the shape of a wing with three points,
 with a standard deviation for the height. `positions="position"` says that
@@ -272,7 +272,7 @@ with exchange.new_study() as study:
     study.create("compare.gamut")
 with exchange.open_study("compare.gamut") as study:
     pairs = study.correspondence("tap_on_wing")
-    taps, wing = study.mesh("taps", row=0), study.mesh("wing", row=0)
+    taps, wing = study.mesh("taps", row_id=0), study.mesh("wing", row_id=0)
     for tap, node in zip(pairs.from_sites, pairs.to_sites):
         measured = taps.point_data["cp_measured"][taps.point_ids == tap][0]
         computed = wing.point_data["cp"][wing.point_ids == node][0]

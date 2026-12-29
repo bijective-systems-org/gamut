@@ -901,7 +901,7 @@ mktempdir() do folder
             study = open(path)
             readers = [Threads.@spawn(try
                 while true
-                    G.mesh(study; row=3)
+                    G.mesh(study; row_id=2)
                     values(study, "p")
                     yield()
                 end

@@ -61,7 +61,7 @@ const CATEGORY_SIZE: usize = x::GAMUT_EXCHANGE_CATEGORY_SIZE as usize;
 /// ```no_run
 /// use gamut::exchange::{self, Options};
 /// let study = exchange::open_with("runs.gamut", &Options::new().memory(8_000_000_000))?;
-/// study.create_with("for-an-older-reader.gamut", &Options::new().for_reader("3.0"))?;
+/// study.create_with("smaller.gamut", &Options::new().compression(9))?;
 /// # Ok::<(), gamut::Error>(())
 /// ```
 #[derive(Debug, Clone, Default)]
@@ -75,7 +75,8 @@ impl Options {
         Options::default()
     }
 
-    /// The version to write: "3.1", or "3.0" for a reader that has Gamut 3.0.
+    /// The version that [`repack`] writes: "3.1", or "3.0" for a reader that has
+    /// Gamut 3.0. The other calls write 3.1 and refuse this.
     pub fn for_reader(self, version: &str) -> Options {
         self.with("for_reader", version.into())
     }
@@ -83,12 +84,6 @@ impl Options {
     /// The gzip level of a new file, 0 to 9; 4 unless set.
     pub fn compression(self, level: u8) -> Options {
         self.with("compression", level.to_string())
-    }
-
-    /// Whether the bytes of the values are ordered before they are
-    /// compressed, which makes most of them smaller; true unless set.
-    pub fn shuffle(self, shuffle: bool) -> Options {
-        self.with("shuffle", u8::from(shuffle).to_string())
     }
 
     /// Checks the whole file as it opens and reads it into memory. Without
@@ -2116,21 +2111,12 @@ impl Deref for Study {
 }
 
 impl Study {
-    /// An empty study: no rows, supports, quantities or metadata.
+    /// An empty study: no rows, supports, quantities or metadata. It is held in
+    /// memory until it is published; [`crate::study::create`] with its rows
+    /// given first writes one larger than that.
     pub fn new() -> Result<Study> {
         let mut s = ptr::null_mut();
         call(|e| unsafe { x::gamut_exchange_new(&mut s, e) })?;
-        Ok(Study { s })
-    }
-
-    /// An empty study built straight into the new file at `path`, for one
-    /// larger than memory: values supplied in parts go to the disk as they
-    /// come, and [`StudyView::create`] with the same path finishes and
-    /// publishes it.
-    pub fn at(path: &str, options: &Options) -> Result<Study> {
-        let (path, given) = (c(path)?, options.given()?);
-        let mut s = ptr::null_mut();
-        call(|e| unsafe { x::gamut_exchange_new_at(path.as_ptr(), given.0, &mut s, e) })?;
         Ok(Study { s })
     }
 

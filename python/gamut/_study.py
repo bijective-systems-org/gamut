@@ -1056,7 +1056,7 @@ class _NotesWriter:
 
 # What only the earlier form of `create` takes, and only the present one.
 _OLDER = ("parameters", "arrays", "scalars", "fields", "mesh", "per", "coordinates", "precision", "round_bits")
-_NEWER = ("format", "inputs", "results", "meshes", "axes", "notes", "n_rows", "row_ids", "for_reader", "file_id",
+_NEWER = ("format", "inputs", "results", "meshes", "axes", "notes", "n_rows", "row_ids", "file_id",
           "revision", "parent_revision", "computed_from_version_id", "derived_from_version_ids")
 
 
@@ -1067,7 +1067,7 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
            axes: Mapping[str, Any] | None = None, notes: Mapping[str, Any] | None = None,
            n_rows: int | None = None, row_ids: Any = None, title: str | None = None, license: str | None = None,
            references: str | None = None, source: str | None = None, portion_marking: str | None = None,
-           generalisation_group: str | None = None, compression: Any = True, for_reader: str | None = None,
+           generalisation_group: str | None = None, compression: Any = True,
            file_id: str | None = None, revision: int | None = None, parent_revision: int | None = None,
            computed_from_version_id: str | None = None, derived_from_version_ids: Any = None,
            parameters: Mapping[str, Any] | None = None, arrays: Mapping[str, Any] | None = None,
@@ -1131,8 +1131,7 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
     - `file_id`, `revision`, `parent_revision`, `computed_from_version_id`,
       `derived_from_version_ids` (gamut/2): where the study comes from, as one that
       corrects an earlier file, or late results for its rows.
-    - `compression`: True, False or a gzip level from 0 to 9. `for_reader="3.0"` writes a
-      gamut/2 file that Gamut 3.0 opens.
+    - `compression`: True, False or a gzip level from 0 to 9.
 
     It returns a `gamut.NewStudy`.
 
@@ -1217,7 +1216,7 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
                          row_ids=row_ids, compression=compression,
                          texts={"writer": writer, "title": title, "license": license, "references": references,
                                 "source": source, "portion_marking": portion_marking,
-                                "generalisation_group": generalisation_group, "for_reader": for_reader,
+                                "generalisation_group": generalisation_group,
                                 "file_id": file_id, "computed_from_version_id": computed_from_version_id,
                                 "revision": None if revision is None else str(_lib.int64_value(revision, "revision")),
                                 "parent_revision": None if parent_revision is None else

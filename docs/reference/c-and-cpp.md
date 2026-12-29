@@ -371,7 +371,7 @@ IDs there, not positions. To write and read a study, use `study.h` or
 | Read such a study, or the inputs of a request, by position | `gamut_study_of` | `gamut::OpenStudy(study.handle())` |
 | Give the notes of the file that either of the two writes | `gamut_exchange_options_set_notes` | `Options::notes` |
 | Check and load a whole study as it opens | `gamut_exchange_open_with` and the option `check` | `gamut::exchange::open(path, options)` |
-| Write a file for Gamut 3.0 | the option `for_reader` of the calls ending in `_with` | `Options::for_reader` |
+| Write a file for Gamut 3.0 | `gamut_exchange_repack` with the option `for_reader` | `gamut::exchange::repack` with `Options::for_reader` |
 | Restore a file that another program saved | `gamut_exchange_repack` | `gamut::exchange::repack` |
 | Write a model contract | `gamut_exchange_create_contract` | `study.create_contract` |
 | Ask a model for chosen rows | `gamut_exchange_prepare_request`, then `gamut_exchange_request_view` | `contract.prepare_request`, then `request.inputs()` |

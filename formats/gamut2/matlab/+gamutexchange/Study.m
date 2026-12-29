@@ -15,8 +15,9 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
     %   A refusal is the error gamutexchange:<rule>, or gamutexchange:usage
     %   for what this interface refuses before the core sees it.
     %
-    %   It also has calls of the gamut package, in which rows, nodes and cells
-    %   are positions from 1: values, reasons and mesh read any part of a study,
+    %   It also has calls of the gamut package, in which nodes and cells are
+    %   positions from 1: values, reasons and mesh read any part of a study, its
+    %   rows chosen by ID with rowIds or rowId, as in the other calls here,
     %   and addMesh, addQuantity and addLabel add a column to one being built whose
     %   rows are set, also in parts for one larger than memory. They are the way to
     %   say that a quantity is a result, with role="result", or that the points of a
@@ -290,9 +291,9 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
         % Each publishes a new file and never replaces one. It returns the
         % library's notice after publication: '' or a cleanup notice
         % beginning 'published; '. A refusal publishes nothing. Each takes
-        % the options 'forReader', '3.0' to write a file that Gamut 3.0
-        % opens, 'compression', the gzip level 0 to 9, 4 unless given, and
-        % 'shuffle', true or false.
+        % the option 'compression', the gzip level 0 to 9, 4 unless given. For
+        % a receiver with Gamut 3.0, write the file and then
+        % gamutexchange.repack it with 'forReader', '3.0'.
 
         function notice = create(s, path, varargin)
             %CREATE Publishes the study at a new path.
@@ -438,7 +439,7 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
         function [v, codes] = values(s, name, varargin)
             %VALUES The values of a constant, quantity, label, axis or mesh label,
             %   as stored, with their uint8 reason codes: values(name) all of
-            %   them, or with rows, rowIds, nodes and cells, a part, as values of
+            %   them, or with rowIds, nodes and cells, a part, as values of
             %   gamut.OpenStudy describes. A single row, node or cell that is
             %   chosen has no dimension.
             try
@@ -621,6 +622,13 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
 
     methods (Access = protected)
         function varargout = ask(s, command, varargin)
+            % rows are IDs in the other calls here, so a position would pass for one.
+            for name = {'rows', 'row'}
+                if numel(varargin) > 1 && isfield(varargin{2}, name{1})
+                    error('gamut:usage', ['a gamutexchange.Study has its rows by their IDs: give %s, or read the file with ' ...
+                        'gamut.open, where %s counts from 1'], strrep(name{1}, 'row', 'rowId'), name{1});
+                end
+            end
             [varargout{1:nargout}] = gamutexchange_mex(command, s.Handle, '', varargin{:});
         end
 

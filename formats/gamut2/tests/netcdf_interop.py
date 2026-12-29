@@ -647,7 +647,8 @@ def check_local_cells(lib, folder):
                 read()
         study.create(out)
         # detach_scale needs a REFERENCE_LIST, which a file of version 3.1 has not.
-        study.create(folder / "cells30.nc", for_reader="3.0")
+        study.create(folder / "cells31.nc")
+        lib.repack(folder / "cells31.nc", folder / "cells30.nc", for_reader="3.0")
     with netCDF4.Dataset(src) as a, netCDF4.Dataset(out) as b:
         np.testing.assert_equal(set(a.variables), set(b.variables))
         for name, v in a.variables.items():
@@ -858,7 +859,8 @@ def check_cell_fields(lib, folder):
 
     # All swaps preserve every extent. They need a file with REFERENCE_LIST.
     with lib.open_study(path) as study:
-        study.create(folder / "shell30.nc", for_reader="3.0")
+        study.create(folder / "shell31.nc")
+        lib.repack(folder / "shell31.nc", folder / "shell30.nc", for_reader="3.0")
     for name, axis, wrong in (("pressure", 1, "gamut_cells_shell"), ("flux", 1, "shell"),
                               ("gamut_reason_flux", 1, "shell"), ("zone", 0, "gamut_cells_shell"),
                               ("patch", 0, "shell")):

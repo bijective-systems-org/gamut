@@ -244,7 +244,7 @@ def test_a_prediction_records_the_versions_it_was_made_from(tmp_path):
             answers.append(exchange.Answer(e.result, e.units, e.dimensions, e.entities,
                                            np.ones(shape, e.dtype)))
         request.publish(ROWS, answers, tmp_path / "out.nc")
-        request.publish(ROWS, answers, tmp_path / "out30.nc", for_reader="3.0")
+        exchange.repack(tmp_path / "out.nc", tmp_path / "out30.nc", for_reader="3.0")
         versions = model.layout().text("version_id"), runs.text("version_id")
     with exchange.open_study(tmp_path / "out.nc") as out:
         assert (out.text("model_version_id"), out.text("query_version_id")) == versions

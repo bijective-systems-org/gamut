@@ -47,8 +47,8 @@ classdef OpenStudy < gamut.internal.Opened
             %   on. The new file has one title, license, references and source;
             %   where batch says another than this study, give the one that holds
             %   for all rows. notes, a struct, adds notes to those of this study, or
-            %   gives one of them another text. The other options are those of
-            %   create of gamutexchange.Study: forReader, compression and shuffle.
+            %   gives one of them another text. compression is the gzip
+            %   level, 0 to 9 and 4 unless given.
             source = s.exchange();
             try
                 [appended, notice] = source.createRevision(batch, revision, path, varargin{:});

@@ -488,7 +488,7 @@ end
 # The options of one call as the core takes them, `nothing` leaving one at its
 # default: NULL when none is given.
 function with_options(f; options...)
-    given = [k => v for (k, v) in options if v !== nothing && v !== false || k === :shuffle && v === false]
+    given = [k => v for (k, v) in options if v !== nothing && v !== false]
     isempty(given) && return f(C_NULL)
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @call gamut_exchange_options_new (Ref{Ptr{Cvoid}},) out
@@ -511,7 +511,7 @@ end
 # --- opening ------------------------------------------------------------------------------
 
 """
-    Exchange.repack(source, path; complete=String[], memory=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
+    Exchange.repack(source, path; complete=String[], memory=nothing, for_reader=nothing, compression=nothing)
 
 Writes the study or model at `source` again to a new file at `path` as Gamut
 stores it, every value checked: a file that netCDF, xarray, h5py or
@@ -520,9 +520,9 @@ Gamut 3.0. `complete` names arrays you know to be wholly written where the
 file does not show it; a refusal lists them. Returns the core's notice.
 """
 function repack(source::AbstractString, path::AbstractString; complete=String[], memory=nothing,
-                for_reader=nothing, compression=nothing, shuffle=nothing)
+                for_reader=nothing, compression=nothing)
     strs, ptrs = ordered(complete, "complete")
-    err = with_options(; memory, for_reader, compression, shuffle) do o
+    err = with_options(; memory, for_reader, compression) do o
         GC.@preserve strs begin
             @call gamut_exchange_repack (Cstring, Cstring, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}) cs(source) cs(path) ptrs length(ptrs) o
         end
@@ -543,29 +543,18 @@ function identify(path::AbstractString)
     return Int(reader[])
 end
 
-"""    Exchange.new_study()    An empty study to build; with a function, released after it."""
+"""
+    Exchange.new_study()
+
+An empty study to build; with a function, released after it. One larger than memory is
+written by column, from `GamutFile.create` with `n_rows`.
+"""
 function new_study()
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @call gamut_exchange_new (Ref{Ptr{Cvoid}},) out
     return Study(out[])
 end
 new_study(f::Function) = with(f, new_study())
-
-"""
-    Exchange.new_study(path; compression=nothing, shuffle=nothing)
-
-An empty study built straight into the new file at `path`, for one larger
-than memory: values go to the disk as they are supplied, and `create(study,
-path)` finishes and publishes it.
-"""
-function new_study(path::AbstractString; compression=nothing, shuffle=nothing)
-    out = Ref{Ptr{Cvoid}}(C_NULL)
-    with_options(; compression, shuffle) do o
-        @call gamut_exchange_new_at (Cstring, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) cs(path) o out
-    end
-    return Study(out[])
-end
-new_study(f::Function, path::AbstractString; options...) = with(f, new_study(path; options...))
 
 """
     Exchange.open_study(path; check="as_read", memory=nothing)
@@ -934,15 +923,15 @@ end
 # --- new files ----------------------------------------------------------------------------
 
 """
-    Exchange.create(study, path; for_reader=nothing, compression=nothing, shuffle=nothing)
+    Exchange.create(study, path; compression=nothing)
 
-Publishes the study at a new path. `for_reader` "3.0" writes a file that
-Gamut 3.0 opens, uncompressed; `compression` is the gzip level 0 to 9, 4
-unless given. Returns the core's notice after
+Publishes the study at a new path. `compression` is the gzip level 0 to 9, 4
+unless given. For a receiver with Gamut 3.0, write the file and then `repack` it with
+`for_reader="3.0"`. Returns the core's notice after
 publication ("" when it has none); a failure raises and publishes nothing.
 """
-function create(s::Study, path::AbstractString; for_reader=nothing, compression=nothing, shuffle=nothing)
-    err = with_options(; for_reader, compression, shuffle) do o
+function create(s::Study, path::AbstractString; compression=nothing)
+    err = with_options(; compression) do o
         @call gamut_exchange_create_with (Ptr{Cvoid}, Cstring, Ptr{Cvoid}) s cs(path) o
     end
     return notice(err)
@@ -950,7 +939,7 @@ end
 
 """
     Exchange.create_revision(base, batch, revision, path; title=nothing, license=nothing, references=nothing,
-                             source=nothing, notes=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
+                             source=nothing, notes=nothing, compression=nothing)
 
 Publishes revision `revision` of `base` at a new path: its rows, then the
 rows of `batch`, a study of the same declarations without an identity.
@@ -965,10 +954,9 @@ than `base`, give the text that holds for all rows, such as
 lacks, or has with another text, must be among them.
 """
 function create_revision(base::Study, batch::Study, revision, path::AbstractString; title=nothing, license=nothing,
-                         references=nothing, source=nothing, notes=nothing, for_reader=nothing, compression=nothing,
-                         shuffle=nothing)
+                         references=nothing, source=nothing, notes=nothing, compression=nothing)
     appended = Ref{Int64}(-1)
-    err = with_options(; title, license, references, source, notes, for_reader, compression, shuffle) do o
+    err = with_options(; title, license, references, source, notes, compression) do o
         @call gamut_exchange_create_revision_with (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Ptr{Cvoid}, Ref{Int64}) base batch int64(revision, "revision") cs(path) o appended
     end
     return (appended=appended[], notice=notice(err))
@@ -977,7 +965,7 @@ end
 """
     Exchange.add_results(base, results, revision, path; assume_same_study=false, missing=nothing, status=Dict(),
                          title=nothing, license=nothing, references=nothing, source=nothing, notes=nothing,
-                         for_reader=nothing, compression=nothing, shuffle=nothing)
+                         compression=nothing)
 
 Publishes revision `revision` of `base` at a new path with the results that
 another study, `results`, holds for some of its rows: quantities
@@ -996,11 +984,11 @@ that was filled in can still say that it failed.
 """
 function add_results(base::Study, results::Study, revision, path::AbstractString; assume_same_study=false, missing=nothing,
                      status=Dict{Int64,String}(), title=nothing, license=nothing, references=nothing, source=nothing,
-                     notes=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
+                     notes=nothing, compression=nothing)
     changed = collect(Int64, keys(status))
     strs, ptrs = ordered([status[row] for row in changed], "status categories")
     added, repeated, compared = Ref{Int64}(0), Ref{Int64}(0), Ref{Int64}(0)
-    err = with_options(; title, license, references, source, notes, for_reader, compression, shuffle) do o
+    err = with_options(; title, license, references, source, notes, compression) do o
         GC.@preserve strs begin
             @call gamut_exchange_add_results (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ref{Int64}, Ref{Int64}) base results int64(revision, "revision") cs(path) assume_same_study something(missing, 0) changed ptrs length(changed) o added repeated compared
         end
@@ -1020,14 +1008,14 @@ end
 tree(numbers::AbstractDict) = isempty(numbers) ? C_NULL : GamutFile.to_tree(numbers; bytes=true)
 
 """
-    create_contract(layout, model_id, revision, operations, path; parent=nothing, for_reader=nothing, compression=nothing, shuffle=nothing)
+    create_contract(layout, model_id, revision, operations, path; parent=nothing, compression=nothing)
 
 Publishes a model contract at a new path. The study `layout`, without rows
 or identity, declares the quantities, and each `Operation` binds
 them by name. Returns the core's notice after publication.
 """
 function create_contract(layout::Study, model_id, revision, operations, path::AbstractString; parent=nothing,
-                         for_reader=nothing, compression=nothing, shuffle=nothing)
+                         compression=nothing)
     operations isa Union{AbstractVector,Tuple} && all(op -> op isa Operation, operations) ||
         throw(GamutError("", "operations: an ordered vector of Operation values is required"))
     keep, trees, ops = Any[], Ptr{Cvoid}[], COperation[]
@@ -1051,7 +1039,7 @@ function create_contract(layout::Study, model_id, revision, operations, path::Ab
             spec = Ref(CContractSpec(handle(layout), pointer(id), int64(revision, "revision"),
                                      parent === nothing ? 0 : 1, parent === nothing ? 0 : int64(parent, "parent"),
                                      pointer(ops), length(ops)))
-            with_options(; for_reader, compression, shuffle) do o
+            with_options(; compression) do o
                 @call gamut_exchange_create_contract_with (Ref{CContractSpec}, Cstring, Ptr{Cvoid}) spec cs(path) o
             end
         end
@@ -1574,9 +1562,9 @@ function numbers(c::Contract, operation_name)
     return found
 end
 
-"""    copy(contract, path; for_reader=nothing, compression=nothing, shuffle=nothing)    Publishes the whole contract unchanged at a new path; returns the core's notice."""
-function copy(c::Contract, path::AbstractString; for_reader=nothing, compression=nothing, shuffle=nothing)
-    err = with_options(; for_reader, compression, shuffle) do o
+"""    copy(contract, path; compression=nothing)    Publishes the whole contract unchanged at a new path; returns the core's notice."""
+function copy(c::Contract, path::AbstractString; compression=nothing)
+    err = with_options(; compression) do o
         @held c begin
             live(c)
             @call gamut_exchange_create_contract_with (Ptr{CContractSpec}, Cstring, Ptr{Cvoid}) c.view cs(path) o
@@ -1662,15 +1650,14 @@ function expected(r::Request)
 end
 
 """
-    publish(request, rows, answers, path; for_reader=nothing, compression=nothing, shuffle=nothing)
+    publish(request, rows, answers, path; compression=nothing)
 
 Publishes one `Answer` per result, in any order, for the request's
 rows in its order, with an attribution naming both sources and every
 binding. Returns the core's notice after publication. A refusal publishes
 nothing and leaves the request as it was, to answer again.
 """
-function publish(r::Request, rows, answers, path::AbstractString; for_reader=nothing, compression=nothing,
-                 shuffle=nothing)
+function publish(r::Request, rows, answers, path::AbstractString; compression=nothing)
     ids = ids_of(rows, "row IDs")
     answers isa Union{AbstractVector,Tuple} ||
         throw(GamutError("", "answers: a vector of Answer values is required, not $(typeof(answers))"))
@@ -1701,7 +1688,7 @@ function publish(r::Request, rows, answers, path::AbstractString; for_reader=not
                              length(dimensions), isempty(entities) ? C_NULL : pointer(entities),
                              length(entities), DTYPE[T], length(buf), pointer(buf)))
     end
-    err = with_options(; for_reader, compression, shuffle) do o
+    err = with_options(; compression) do o
         GC.@preserve keep given begin
             @call gamut_exchange_publish_prediction_with (Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{CAnswer}, Int64, Cstring, Ptr{Cvoid}) r ids length(ids) given length(given) cs(path) o
         end

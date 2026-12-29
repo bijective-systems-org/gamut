@@ -2068,9 +2068,6 @@ int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange*
     for (std::size_t k = 0; k < rows.size(); ++k) how.status.emplace_back(rows[k], categories[k]);
     if (options != nullptr) how.stated = options->stated;
     const ex::WriteOptions how_written = write_options(options, true);
-    need(how_written.version != ex::Version::V3_0,
-         "a file for Gamut 3.0 cannot say what results were added to; write it for 3.1, and repack "
-         "that file for 3.0 where an older reader needs it");
     const ex::AddedResults out =
         ex::add_results(own_study(base), own_study(results), revision, how);
     ex::publish_study(out.next, target, message_of(err), message_size(err), how_written);
@@ -2098,7 +2095,7 @@ int gamut_exchange_repack(const char* from, const char* to, const char* const* c
         names_in(complete, n_complete, kAnyCount, "complete arrays");
     std::vector<std::string> told;
     ex::repack(source, target, {names.begin(), names.end()}, read_options(options),
-               write_options(options), message_of(err), message_size(err), told);
+               write_options(options, false, true), message_of(err), message_size(err), told);
     tell_of(target, told);
     return 0;
   } catch (...) {

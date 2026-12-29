@@ -254,8 +254,8 @@ def test_a_run_whose_mesher_failed(tmp_path):
         study.add_run({"width": 2.0, "mass": 5.0, "status": "converged"}, mesh=solved(3))
         study.add_run({"width": 3.0, "mass": 6.0, "status": "no mesh"}, meshes={"part": "not observed"})
         study.add_run({"width": 4.0, "mass": 7.0, "status": "converged"}, mesh=solved(2))
-    for how in ("as_read", "whole"):
-        study = gamut.open(path) if how == "as_read" else exchange.open_study(path)
+    for check in ("as_read", "all"):
+        study = gamut.open(path, check=check)
         assert study.reasons("part").tolist() == ["failed", "", "not observed", ""]
         assert study.reasons("part", rows=[3, 2, 2]).tolist() == ["", "not observed", "not observed"]
         assert study.reasons("part", rows=2) == "not observed"

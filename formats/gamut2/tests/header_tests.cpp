@@ -1003,7 +1003,7 @@ void test_version_3_1() {
   const std::string path = dir.file("parts.gamut");
   gx::Options quick;
   quick.compression = 1;
-  gx::Study s = gx::Study::at(path, quick);
+  gx::Study s;
   s.set_text("file_id", "parts");
   s.set_revision(1);
   s.set_rows({5, 9});
@@ -1053,7 +1053,7 @@ void test_version_3_1() {
                                   return true;
                                 });
   }
-  s.create(path);
+  s.create(path, quick);
 
   gx::Options all;
   all.check = "all";
@@ -1102,6 +1102,7 @@ void test_version_3_1() {
   gx::Options old;
   old.for_reader = "3.0";
   CHECK(refused([&] { gx::repack(second, dir.file("old.gamut"), {}, old); }) == "X3");
+  CHECK(refused([&] { gx::Study().create(dir.file("old.gamut"), old); }) == "error");
   gx::Study plain;
   plain.set_rows({1});
   plain.add_typed_quantity<double>("p", "Pa", {1}, {1.5});

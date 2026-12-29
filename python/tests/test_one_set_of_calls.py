@@ -760,8 +760,7 @@ def test_a_result_that_is_not_where_it_was_declared(tmp_path, fmt):
 def test_what_is_refused_before_the_runs(tmp_path):
     """And not once the study is closed, when the runs are lost with it."""
     here = {"format": "gamut/2", "results": {"y": "1"}}
-    for what, path, more in (("no_folder", tmp_path / "no_folder" / "s", {}), ("no_folder", tmp_path / "no_folder" / "s", {"for_reader": "3.0"}),
-                             ("compression", tmp_path / "s", {"for_reader": "3.0", "compression": 5}),
+    for what, path, more in (("no_folder", tmp_path / "no_folder" / "s", {}),
                              ("in N", tmp_path / "s", {"results": {"y": "1", "s": {"units": "N", "of": "y", "statistic": "std"}}}),
                              ("run_group", tmp_path / "s", {"inputs": {"t": {"units": "s", "role": "time", "run_group": "run"}}}),
                              ("y_x", tmp_path / "s", {"results": {"y": {"units": "1", "at": "node", "vector": ["x"]}, "y_x": "1"},
@@ -969,7 +968,10 @@ def test_what_a_vector_is_as_a_whole(tmp_path):
         for c in "xy":
             built.add_quantity(f"u_{c}", "1", np.ones((1, 9)), mesh="w")
             built.set_component(f"u_{c}", "u", c)
-        assert list(built.mesh(row=0).point_data) == ["u_x", "u_y"]
+        assert list(built.mesh(row_id=0).point_data) == ["u_x", "u_y"]
+        # Its other calls take row IDs as `rows`, so a position is refused.
+        refused("give row_ids", built.values, "u", rows=[0])
+        refused("give row_id,", built.mesh, row=0)
     with gamut.create(tmp_path / "v", format="gamut/2", n_rows=1) as study:
         study.add_mesh("w", grid(), units="m")
         study.add_quantity("u", "m", np.ones((1, 9, 2)), mesh="w", vector=["x", "y"])
@@ -1089,15 +1091,7 @@ def test_a_refused_run_leaves_nothing(tmp_path, format, varies):
 
 
 def test_a_run_that_is_accepted_can_be_saved(tmp_path):
-    """What the file would refuse is refused with the run that brings it, for its reader too."""
-    with gamut.create(tmp_path / "s.gamut", format="gamut/2", results={"cl": "1"}, labels={"s": "status"},
-                      for_reader="3.0") as s:
-        s.add_run({"cl": 1.0, "s": "a"})
-        s.add_run({"cl": 1.0, "s": "b"})
-    refused("3.1", gamut.create(tmp_path / "t.gamut", format="gamut/2", results={"cl": "1"}, labels={"s": "status"},
-                                for_reader="3.0").add_run, {"cl": 1.0, "s": "a, b"})
-    refused("3.1", gamut.create, tmp_path / "u.gamut", format="gamut/2", results={"n": {"units": "1", "dtype": "int64"}},
-            meshes={"a": {"units": "m"}}, labels={"s": {"categories": ["a, b"]}}, for_reader="3.0")
+    """What the file would refuse is refused with the run that brings it."""
     refused("direction z", gamut.create(tmp_path / "v.gamut", format="gamut/2", meshes={"w": "m"},
                                         results={"u": {"units": "1", "at": "node", "vector": ["x", "z"]}}).add_run,
             {"u": np.ones((4, 2))}, mesh=quad())

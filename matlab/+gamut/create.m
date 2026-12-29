@@ -53,8 +53,7 @@ function s = create(path, varargin)
 %   fileId, revision, parentRevision, computedFromVersionId and
 %   derivedFromVersionIds (gamut/2) say where the study comes from, as one that
 %   corrects an earlier file, or late results for its rows. compression is true,
-%   false or a level from 0 to 9. In gamut/2, forReader="3.0" writes a file that
-%   Gamut 3.0 opens.
+%   false or a level from 0 to 9.
 %
 %   To write a column at a time (gamut/2), for data at hand by column or larger
 %   than memory, give nRows, how many rows there are, or rowIds, your numbers for
@@ -75,7 +74,7 @@ function s = create(path, varargin)
 %   compression can also be a level from 0 to 9. The cells of setMesh and addRun
 %   count points from 0. An array has a fixed number of values per run:
 %   A = struct('wall', struct('units', 'K', 'length', 200, 'role', 'condition')).
-newer = {'format', 'inputs', 'results', 'meshes', 'axes', 'notes', 'nRows', 'rowIds', 'forReader', ...
+newer = {'format', 'inputs', 'results', 'meshes', 'axes', 'notes', 'nRows', 'rowIds', ...
     'fileId', 'revision', 'parentRevision', 'computedFromVersionId', 'derivedFromVersionIds'};
 if any(cellfun(@(name) (ischar(name) || isstring(name)) && any(strcmpi(name, newer)), varargin(1:2:end)))
     s = gamut.internal.newStudy(path, varargin);

@@ -1022,7 +1022,7 @@ triangle = struct('ids', int64(4), 'types', uint8(5), 'offsets', int64([0; 3]), 
 corners = [0 0; 1 0; 0 1];
 shapes = {gamut.Mesh(corners, {5, [1 4], [1 2 3]}, 'pointIds', [7 8 9], 'cellIds', 4), ...
     gamut.Mesh([5 5; 6 6], [], 'pointIds', [7 1])};
-s = gamutexchange.newStudy(partsPath, 'compression', 1);
+s = gamutexchange.newStudy();
 s.setText('file_id', 'parts');
 s.setRevision(1);
 s.setRows(int64([5; 9]));
@@ -1092,7 +1092,7 @@ q.release();
 refused(@() view.nRows, 'gamutexchange:usage', 'a view of a study that was released');
 delete(shapesPath);
 
-s.create(partsPath);
+s.create(partsPath, 'compression', 1);
 s.release();
 
 s = gamutexchange.openStudy(partsPath, 'check', 'all');
@@ -1113,17 +1113,21 @@ ok(isequal(g.points, [0.5; 2.5]) && g.nCells == 0, 'one shape of a moving suppor
 refused(@() view.mesh('mesh'), 'gamut:error', 'a row or a shape');
 refused(@() view.mesh('mesh', 'shapeId', 1), 'gamut:', 'an unknown shape');
 view.close();
-% The same calls on the study itself, whose rows are then positions, and not IDs.
-ok(isequal(s.values('w', 'rows', 2), [3; 4]) && isequal(s.values('w', 'rowIds', 9, 'nodes', 2), 4) && ...
-    isequal(s.block('w', int64(9)), [3 4]), 'a part of a quantity by position');
-[v, codes] = s.values('p', 'rows', 2);
+% The same calls on the study itself, whose rows are IDs, as in its other calls.
+ok(isequal(s.values('w', 'rowIds', 9), [3; 4]) && isequal(s.values('w', 'rowIds', 9, 'nodes', 2), 4) && ...
+    isequal(s.block('w', int64(9)), [3 4]), 'a part of a quantity by row ID');
+[v, codes] = s.values('p', 'rowIds', 9);
 ok(isequaln(v, single([2; NaN; 4])) && isa(v, 'single') && isequal(codes, uint8([0; 2; 0])) && ...
-    isequal(s.reasons('p', 'rows', 2), [""; "failed"; ""]), 'values that only a row has, and why one is missing');
+    isequal(s.reasons('p', 'rowIds', 9), [""; "failed"; ""]), 'values that only a row has, and why one is missing');
 [v, codes] = s.values('w');
 ok(isequal(v, [1 2; 3 4]) && isequal(codes, zeros(2, 'uint8')) && isequal(s.values('status'), string(statuses)), 'all values');
-refused(@() s.values('w', 'rows', 3), 'gamutexchange:', 'a row that is not there');
-refused(@() s.reasons('w', 'rows', 3), 'gamut:', 'a reason that is not there');
-ok(isequal(s.mesh('mesh', 'row', 2).points, corners) && s.mesh('mesh', 'rowId', 9).shapeId == 20, 'the mesh of a row, from the study');
+refused(@() s.values('w', 'rowIds', 3), 'gamutexchange:', 'a row that is not there');
+refused(@() s.reasons('w', 'rowIds', 3), 'gamut:', 'a reason that is not there');
+for c = {{@() s.values('w', 'rows', 2), 'rowIds'}, {@() s.reasons('p', 'rows', 2), 'rowIds'}, {@() s.mesh('mesh', 'row', 2), 'rowId'}}
+    try, c{1}{1}(); said = ''; catch err, said = err.message; end
+    ok(contains(said, ['has its rows by their IDs: give ' c{1}{2} ', or read the file with gamut.open']), 'a position is refused, with what to give');
+end
+ok(isequal(s.mesh('mesh', 'rowId', 9).points, corners) && s.mesh('mesh', 'rowId', 9).shapeId == 20, 'the mesh of a row, from the study');
 ok(startsWith(evalc('disp(s)'), sprintf('Study (gamut/2)\n  rows')) && contains(evalc('disp(gamutexchange.newStudy())'), 'Study'), ...
     'a study shows what it holds');
 ok(isequal(s.block('w', int64([9; 5]), {'wing', 2}), [4; 2]), 'one site over all rows');
@@ -1160,10 +1164,13 @@ s = gamutexchange.newStudy();
 s.setRows(int64(1));
 s.addTypedQuantity('p', 'Pa', 1.5);
 oldPath = fullfile(tmp, 'old.gamut');
-s.create(oldPath, 'forReader', '3.0');
+nowPath = fullfile(tmp, 'now.gamut');
+s.create(nowPath);
+gamutexchange.repack(nowPath, oldPath, 'forReader', '3.0');
+refused(@() s.create(fullfile(tmp, 'x.gamut'), 'forReader', '3.0'), 'gamutexchange:', 'a file for 3.0 from another call than repack');
+refused(@() s.create(fullfile(tmp, 'x.gamut'), 'shuffle', false), 'gamutexchange:usage', 'an option that is gone');
 refused(@() s.create(fullfile(tmp, 'x.gamut'), 'compression', 10), 'gamutexchange:', 'a compression level');
 refused(@() s.create(fullfile(tmp, 'x.gamut'), 'level', 1), 'gamutexchange:usage', 'an unknown option');
-refused(@() gamutexchange.newStudy([], 'compression', 1), 'gamutexchange:usage', 'an option that would do nothing');
 s.release();
 newPath = fullfile(tmp, 'new.gamut');
 gamutexchange.repack(oldPath, newPath);
@@ -1202,10 +1209,11 @@ q.release();
 q = gamutexchange.newStudy();
 q.setRows(int64(1));
 q.addQuantity('cl', '1', 0.5, 'role', 'result');
-shown = evalc("q.create(fullfile(tmp, 'said.gamut'), 'forReader', '3.0');");
+q.create(fullfile(tmp, 'whole.gamut'));
+shown = evalc("gamutexchange.repack(fullfile(tmp, 'whole.gamut'), fullfile(tmp, 'said.gamut'), 'forReader', '3.0');");
 ok(contains(regexprep(shown, '\s+', ' '), 'which quantities are results'), 'a file for 3.0 says at once what it leaves out');
 was = warning('error', 'gamut:remark');
-shown = evalc("q.create(fullfile(tmp, 'said again.gamut'), 'forReader', '3.0');");
+shown = evalc("gamutexchange.repack(fullfile(tmp, 'whole.gamut'), fullfile(tmp, 'said again.gamut'), 'forReader', '3.0');");
 warning(was);
 ok(contains(shown, 'which quantities are results') && isfile(fullfile(tmp, 'said again.gamut')), ...
     'a warning made an error does not hide that the file was written');

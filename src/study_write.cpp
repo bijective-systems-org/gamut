@@ -530,11 +530,6 @@ struct gamut_writer {
   bool added_to = false;              // `file` had a study before this writer
   bool lent = false;                  // `file` is the caller's
   bool mesh_stored = false;
-  struct Held {
-    std::uint64_t values = 0;
-    bool masked = false, wide = false;
-  };
-  std::map<std::string, Held> held;   // by quantity, for Gamut 3.0
 
   // By column.
   std::optional<std::vector<std::int64_t>> rows;
@@ -924,14 +919,6 @@ std::int64_t whole_number(const std::string& text, const std::string& what) {
   return v;
 }
 
-void set_options(const gamut_writer& w, Options& out) {
-  for (const char* key : {"compression", "for_reader"}) {
-    if (w.texts.count(key) != 0) out.set(key, text_of(w, key));
-  }
-}
-
-bool for_older(const gamut_writer& w) { return text_of(w, "for_reader") == "3.0"; }
-
 struct Builder {
   gamut_exchange* x = nullptr;
   ~Builder() { gamut_exchange_release(x); }
@@ -942,15 +929,14 @@ struct Builder {
   }
 };
 
-// A study to build: straight into its file, or in memory for Gamut 3.0 and to
-// check declarations.
+// A study to build: straight into its file, or in memory to check declarations.
 void begin(const gamut_writer& w, Builder& b, bool to_file) {
-  if (!to_file || for_older(w)) {
+  if (!to_file) {
     call([&](gamut_error* e) { return gamut_exchange_new(&b.x, e); });
     return;
   }
   Options o;
-  set_options(w, o);
+  if (w.texts.count("compression") != 0) o.set("compression", text_of(w, "compression"));
   call([&](gamut_error* e) { return gamut_exchange_new_at(w.target.c_str(), o.o, &b.x, e); });
 }
 
@@ -967,7 +953,7 @@ void add_notes(const Dict& given, gamut_exchange* x);
 
 void add_texts(const gamut_writer& w, gamut_exchange* x) {
   for (const auto& [key, value] : w.texts) {
-    if (key == "compression" || key == "for_reader" || key == "generalisation_group" || key == "revision" ||
+    if (key == "compression" || key == "generalisation_group" || key == "revision" ||
         key == "parent_revision") {
       continue;
     }
@@ -1470,17 +1456,15 @@ void assemble(const gamut_writer& w, gamut_exchange* x, const std::vector<Run>& 
 // Whether the study could be written now, by all the rules of its file.
 void check_ready(const gamut_writer& w, const gamut_exchange* x) {
   try {
-    ex::prepared(x->study, for_older(w) ? ex::Version::V3_0 : ex::kLatest);
+    ex::prepared(x->study, ex::kLatest);
   } catch (const Error& e) {
     throw Error(e.rule(), plain(e.what()), e.path());
   }
 }
 
 std::string publish(const gamut_writer& w, gamut_exchange* x) {
-  Options o;
-  if (for_older(w)) set_options(w, o);
   gamut_error e;
-  if (gamut_exchange_create_with(x, w.target.c_str(), o.o, &e) != 0) {
+  if (gamut_exchange_create(x, w.target.c_str(), &e) != 0) {
     throw Error(e.rule, plain(e.message), e.path);
   }
   return e.message;
@@ -1878,8 +1862,6 @@ void start(gamut_writer& w) {
     std::error_code failed;
     const auto folder = std::filesystem::u8path(w.target).parent_path();
     require(std::filesystem::is_directory(folder, failed), "there is no folder \"" + folder.u8string() + "\" for the file");
-    require(!for_older(w) || w.texts.count("compression") == 0,
-            "a file for Gamut 3.0 has no compression; leave out compression, or for_reader");
   }
   if (w.rows) {
     require(w.quantities.empty() && w.meshes.empty(),
@@ -1946,7 +1928,7 @@ void start(gamut_writer& w) {
     check_ready(w, b.x);
     // The file is written once the study is finished; that it can be is known now.
     Builder there_is_room;
-    if (!for_older(w)) begin(w, there_is_room, true);
+    begin(w, there_is_room, true);
   }
   w.state = State::Runs;
 }
@@ -2364,26 +2346,6 @@ void rehearse(const gamut_writer& w, const Run& r) {
   check_ready(w, b.x);
 }
 
-// A file for Gamut 3.0 holds so many bytes of values.  The run that goes past it is refused,
-// and not the study with all its runs.
-void need_room(gamut_writer& w, const Run& r) {
-  if (!for_older(w)) return;
-  auto held = w.held;
-  std::uint64_t bytes = 0;
-  for (const Quantity& q : w.quantities) {
-    const Given& v = *r.values.at(q.name);
-    auto& h = held[q.name];
-    h.values += values_in(w, q, r, w.known) * q.columns();
-    h.masked = h.masked || v.reason != ex::kPresent || !v.codes.empty();
-    h.wide = h.wide || (q.dtype ? *q.dtype != DType::Float32 : v.reason == ex::kPresent && v.values.dtype != DType::Float32);
-    bytes += h.values * ((h.wide ? 8 : 4) + (h.masked ? 1 : 0));
-  }
-  require(bytes <= ex::kMaxTotalBytes, "a file for Gamut 3.0 holds at most " + std::to_string(ex::kMaxTotalBytes) +
-                                           " bytes of values, and with this run the study has " + std::to_string(bytes) +
-                                           ". Finish it without this run, or begin one without for_reader");
-  w.held = std::move(held);
-}
-
 std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::string& remark) {
   Run& r = run_of(w);
   const std::string which = "run " + std::to_string(w.added + w.first) + ": ";
@@ -2401,10 +2363,7 @@ std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::strin
     }
     require(w.gamut1 || w.added == 0 || id.has_value() == !w.ids.empty(), "give row_id for every run or for none");
     check_run(w, r, left);
-    if (!w.gamut1) {
-      rehearse(w, r);
-      need_room(w, r);
-    }
+    if (!w.gamut1) rehearse(w, r);
     out = w.gamut1 ? add_one(w, r) : id.value_or(w.added);
   } catch (const Error& e) {
     if (w.gamut1 && w.added == 0 && w.mesh_stored && !w.added_to) {
@@ -2797,14 +2756,13 @@ int gamut_writer_set(gamut_writer* w, const char* key, const char* value, gamut_
     std::string k = given(key);
     need_declaring(of(w), k);
     static const Names known = {"writer", "source", "title", "license", "references", "portion_marking",
-                                "generalisation_group", "compression", "for_reader", "file_id", "revision",
+                                "generalisation_group", "compression", "file_id", "revision",
                                 "parent_revision", "computed_from_version_id", "derived_from_version_ids"};
     require(std::find(known.begin(), known.end(), k) != known.end(), "\"" + k + "\" is none of " + listed(known));
     require(value != nullptr, k + " is NULL");
     if (!w->gamut1 && k == "writer") {
       throw Error("", "gamut/2 keeps the name of your program in source; writer is for gamut/1");
     }
-    require(!w->gamut1 || k != "for_reader", "for_reader is for gamut/2; every Gamut 3 reads gamut/1");
     const std::string v = value;
     const bool origin = k == "revision" || k == "parent_revision" || k == "computed_from_version_id" ||
                         k == "derived_from_version_ids" || k == "file_id";
@@ -2812,7 +2770,6 @@ int gamut_writer_set(gamut_writer* w, const char* key, const char* value, gamut_
     if (k == "revision" || k == "parent_revision") whole_number(v, k);
     require(k != "compression" || (v.size() == 1 && v[0] >= '0' && v[0] <= '9'),
             "compression is a level from 0 to 9, not " + v);
-    require(k != "for_reader" || v == "3.0" || v == "3.1", "for_reader is \"3.0\" or \"3.1\", not \"" + v + "\"");
     w->texts[k] = value;
   });
 }

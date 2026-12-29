@@ -35,9 +35,9 @@ row_ids=[1], the same row:  [10.]
 rows=[1], the second row:   [20.]
 ```
 
-`exchange.open_study` still returns the object that it did. In 3.1 that object
-has the new reading calls too, and the names decide: `values`, `reasons` and
-`mesh` take positions, and the calls of 3.0, such as `block`, take IDs.
+`exchange.open_study` still returns the object that it did, whose rows go by their IDs
+in every call. In 3.1 it also has `values`, `reasons` and `mesh`, with `row_ids` and
+`row_id`. They refuse `rows` and `row` there.
 
 The second thing to check is the order of `except` clauses. `ExchangeError` is
 now a kind of `GamutError`, so `except GamutError` placed before
@@ -90,8 +90,7 @@ that `values` returns.
 Models (`open_contract`, `create_contract`), requests and predictions,
 `add_correspondence`, `repack`, and `set_round_bits` for a study being built.
 In 3.1 a study of `gamut.exchange` also takes `add_mesh` and `add_quantity`
-with the new words, and has `values`, `reasons` and `mesh`, whose `rows` are
-positions. [Models, predictions and revisions](../guide/exchange.md) shows them.
+with the new words. [Models, predictions and revisions](../guide/exchange.md) shows them.
 
 ## The earlier calls of gamut/1
 

@@ -171,11 +171,11 @@ extern "C" {
     pub fn gamut_exchange_options_release(o: *mut gamut_exchange_options);
     pub fn gamut_exchange_identify(path: *const c_char, reader: *mut c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_new(out: *mut *mut gamut_exchange, err: *mut gamut_error) -> c_int;
-    pub fn gamut_exchange_new_at(path: *const c_char, options: *const gamut_exchange_options, out: *mut *mut gamut_exchange, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_release(s: *mut gamut_exchange);
     pub fn gamut_exchange_set_text(s: *mut gamut_exchange, key: *const c_char, value: *const c_char, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_set_long_name(s: *mut gamut_exchange, name: *const c_char, long_name: *const c_char, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_set_description(s: *mut gamut_exchange, name: *const c_char, description: *const c_char, err: *mut gamut_error) -> c_int;
+    pub fn gamut_exchange_options_set_notes(o: *mut gamut_exchange_options, notes: *const gamut_exchange_note, count: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_set_notes(s: *mut gamut_exchange, notes: *const gamut_exchange_note, count: i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_note_count(s: *const gamut_exchange, count: *mut i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_exchange_note_at(s: *const gamut_exchange, index: i64, key: *mut c_char, key_size: usize, kind: *mut c_int, text: *mut c_char, text_size: usize, integer: *mut i64, real: *mut f64, err: *mut gamut_error) -> c_int;

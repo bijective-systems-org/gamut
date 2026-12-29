@@ -191,8 +191,7 @@ GAMUT_API int gamut_writer_count_from(gamut_writer* w, int first, gamut_error* e
  * "parent_revision", which one artifact keeps through its versions;
  * "computed_from_version_id", the study whose rows late results are for;
  * "derived_from_version_ids", the files it was made from, a "/" between them.
- * Or how to store it: "compression", "0" to "9", and for gamut/2 "for_reader",
- * "3.0" or "3.1". */
+ * Or how to store it: "compression", "0" to "9". */
 GAMUT_API int gamut_writer_set(gamut_writer* w, const char* key, const char* value,
                                gamut_error* err);
 /* Free public notes: text, whole numbers and numbers by key. */

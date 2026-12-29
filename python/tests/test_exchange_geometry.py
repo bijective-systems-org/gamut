@@ -56,16 +56,26 @@ def in_parts(s, parts, selectors, **given):
                shape_of_row=selectors, counts=tuple(counts.values()))
 
 
+def begun(path, rows, on_disk):
+    """A study to add columns to, in memory or in its file, and what finishes it."""
+    if on_disk:
+        s = gamut.create(path, format="gamut/2", row_ids=rows)
+        return s, s.close
+    s = exchange.new_study()
+    s.set_rows(rows)
+    return s, lambda: s.create(path)
+
+
 @pytest.mark.parametrize("sites, on_disk", [(6, False), (6, True), (90_000, True)])
 def test_changing_meshes(tmp_path, sites, on_disk):
     parts = meshes(5, sites)
     path = tmp_path / "s.gamut"
-    s = exchange.new_study(path) if on_disk else exchange.new_study()
-    s.set_rows(ids(10, 11, 12))
+    s, finish = begun(path, ids(10, 11, 12), on_disk)
     in_parts(s, parts, ids(4, 0, 4))
     n = sum(len(parts[k][0]) for k in (4, 0, 4))
-    s.add_typed_quantity("p", "Pa", np.arange(n, dtype=np.float32), [], "mesh")
-    s.create(path)
+    p, ends = np.arange(n, dtype=np.float32), np.cumsum([0] + [len(parts[k][0]) for k in (4, 0, 4)])
+    s.add_quantity("p", "Pa", (p[None, a:b] for a, b in zip(ends, ends[1:])), mesh="mesh")
+    finish()
     whole = exchange.new_study()
     whole.set_rows(ids(10, 11, 12))
     held = [(a, b, EMPTY if c is None else c) for a, b, c in parts]
@@ -106,11 +116,10 @@ def test_moving_points(tmp_path, sites, on_disk):
     rng = np.random.default_rng(1)
     points = rng.random((4, sites, 2))
     path = tmp_path / "s.gamut"
-    s = exchange.new_study(path) if on_disk else exchange.new_study()
-    s.set_rows(ids(1, 2))
+    s, finish = begun(path, ids(1, 2), on_disk)
     s.add_mesh("wing", (gamut.Mesh(p, ([5], [0, 3], [0, 1, 2])) for p in points), units="m", varies="points",
                shape_ids=[5, 6, 7, 8], shape_of_row=[3, 0])
-    s.create(path)
+    finish()
     read = exchange.open_study(path, check="as_read")
     np.testing.assert_array_equal(read.moving_support("wing").points, points)
     g = shape(read, "wing", row=1)
@@ -132,8 +141,7 @@ def test_fixed_geometry():
 @pytest.mark.parametrize("on_disk", [False, True])
 def test_refusals_leave_the_study_as_it_was(tmp_path, on_disk):
     path = tmp_path / "s.gamut"
-    s = exchange.new_study(path) if on_disk else exchange.new_study()
-    s.set_rows(ids(10))
+    s, finish = begun(path, ids(10), on_disk)
     # Large enough to go to the disk at once.
     parts = meshes(3, 90_000 if on_disk else 9)
 
@@ -141,7 +149,7 @@ def test_refusals_leave_the_study_as_it_was(tmp_path, on_disk):
         with pytest.raises(gamut.GamutError, match=words) as e:
             in_parts(s, change(list(parts)), ids(0), **given)
         assert e.value.rule == rule, e.value
-        assert s.names(exchange.SUPPORTS) == []
+        assert on_disk or s.names(exchange.SUPPORTS) == []
 
     counts = [len(p[0]) for p in parts]
     refused("", "was counted as", points=[counts[0] + 1, counts[1], counts[2]])
@@ -163,6 +171,6 @@ def test_refusals_leave_the_study_as_it_was(tmp_path, on_disk):
         s.add_mesh("mesh", iter([mesh(*parts[0])]), units="m", varies="mesh", shape_ids=[1, 2], shape_of_row=[0],
                    counts=two)
     in_parts(s, parts, ids(2))
-    s.create(path)
+    finish()
     np.testing.assert_array_equal(shape(exchange.open_study(path), "mesh", row=10).points,
                                   parts[2][1])

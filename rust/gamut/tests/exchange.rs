@@ -2322,7 +2322,7 @@ fn version_3_1() {
     };
     let status = ["converged", "stopped, limit (k-\u{3c9} SST)"];
     {
-        let mut s = Study::at(&path, &Options::new().compression(1)).unwrap();
+        let mut s = Study::new().unwrap();
         s.set_text("file_id", Some("parts")).unwrap();
         s.set_revision(1, None).unwrap();
         s.set_rows(&[5, 9]).unwrap();
@@ -2360,7 +2360,7 @@ fn version_3_1() {
         )
         .unwrap();
         drop(add);
-        s.create(&path).unwrap();
+        s.create_with(&path, &Options::new().compression(1)).unwrap();
     }
     let whole = exchange::open_with(&path, &Options::new().check_all()).unwrap();
     assert!(whole.checked().unwrap());
@@ -2439,12 +2439,14 @@ fn version_3_1() {
     assert_eq!(two.text("ancestor_version_ids").unwrap(), version);
 
     // Written again for a reader of version 3.0, and back.
-    let (old, new) = (folder.path("old.gamut"), folder.path("new.gamut"));
+    let (made, old, new) = (folder.path("made.gamut"), folder.path("old.gamut"), folder.path("new.gamut"));
+    let for_old = Options::new().for_reader("3.0");
     let mut one = Study::new().unwrap();
     one.set_rows(&[1]).unwrap();
     one.quantity("p", "Pa").add(&[1], &[1.5]).unwrap();
-    one.create_with(&old, &Options::new().for_reader("3.0"))
-        .unwrap();
+    assert_eq!(refused(one.create_with(&old, &for_old)), "error");
+    one.create(&made).unwrap();
+    exchange::repack(&made, &old, &[], &for_old).unwrap();
     assert_eq!(
         exchange::open(&old)
             .unwrap()

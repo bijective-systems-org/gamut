@@ -7,7 +7,7 @@ import h5py
 import numpy as np
 import pytest
 
-from calls import add_position_mesh, reference, shape
+from calls import add_position_mesh, for_3_0, reference, shape
 import gamut
 from gamut import exchange
 from gamut.exchange import Answer, ExchangeError, Operation
@@ -175,9 +175,9 @@ def test_a_prediction_with_a_shape_is_not_for_3_0(tmp_path):
     answer = [Answer("pressure", "Pa", [("row", "row", 1), ("cells", "wing", 1)],
                      np.array([7], I64), np.array([[4.0]]))]
     request = model.prepare_request(shapes, ROWS[:1], "flow-1", 1)
-    with pytest.raises(ExchangeError, match="from version 3.1"):
-        request.publish(ROWS[:1], answer, tmp_path / "no.gamut", for_reader="3.0")
     request.publish(ROWS[:1], answer, tmp_path / "yes.gamut")
+    with pytest.raises(ExchangeError, match="from version 3.1"):
+        exchange.repack(tmp_path / "yes.gamut", tmp_path / "no.gamut", for_reader="3.0")
     exchange.open_study(tmp_path / "yes.gamut").validate()
 
 
@@ -407,7 +407,7 @@ def test_what_the_position_fields_need(tmp_path):
 def test_gamut_3_0_has_no_such_support(tmp_path):
     s = measured((1, 2), X, Y)
     with pytest.raises(ExchangeError, match="from version 3.1"):
-        s.create(tmp_path / "old.gamut", for_reader="3.0")
+        for_3_0(s.create, tmp_path / "old.gamut")
     # A file of version 3.0 whose support says that its positions are fields.
     s = exchange.new_study()
     s.set_rows(np.array([1, 2], I64))
@@ -415,7 +415,7 @@ def test_gamut_3_0_has_no_such_support(tmp_path):
     for axis in "xy":
         s.add_quantity(axis + "_wing", "m", X, support="wing")
         s.set_component(axis + "_wing", "position", axis)
-    s.create(tmp_path / "old.gamut", for_reader="3.0")
+    for_3_0(s.create, tmp_path / "old.gamut")
     exchange.open_study(tmp_path / "old.gamut").release()
     with h5py.File(tmp_path / "old.gamut", "r+") as f:
         f["wing"].attrs.create("gamut_kind", np.bytes_("position_fields"))

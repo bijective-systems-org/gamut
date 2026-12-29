@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 import gamut
+from calls import for_3_0
 from gamut import exchange
 from gamut.exchange import ExchangeError
 
@@ -41,12 +42,13 @@ def refused(f, *a, **k):
 
 def test_a_saved_study_has_an_identity(tmp_path):
     for reader in ("3.1", "3.0"):
-        a = saved(small(), tmp_path / f"{reader}.gamut", for_reader=reader)
-        if reader == "3.1":
-            assert re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", a.text("file_id"))
-            assert a.revision() == (1, None)
-        else:   # Gamut 3.0 takes no batch or layout that has one
-            assert a.text("file_id") is None and a.revision() == (None, None)
+        a = saved(small(), tmp_path / f"{reader}.gamut")
+        assert re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", a.text("file_id"))
+        assert a.revision() == (1, None)
+        if reader == "3.0":
+            exchange.repack(tmp_path / "3.0.gamut", tmp_path / "old.gamut", for_reader="3.0")
+            file_id, a = a.text("file_id"), exchange.open_study(tmp_path / "old.gamut")
+            assert (a.text("file_id"), a.text("version_id")) == (file_id, None)
         # Either can be extended at once.
         a.create_revision(small((3,)), 2, tmp_path / f"{reader}-2.gamut")
         b = exchange.open_study(tmp_path / f"{reader}-2.gamut")
@@ -73,7 +75,8 @@ def test_when_and_by_what(tmp_path):
     a = saved(small(), tmp_path / "a.gamut")
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", a.text("created"))
     assert re.fullmatch(r"Gamut \d+\.\d+\.\d+", a.text("written_with"))
-    old = saved(small(), tmp_path / "old.gamut", for_reader="3.0")
+    for_3_0(small().create, tmp_path / "old.gamut")
+    old = exchange.open_study(tmp_path / "old.gamut")
     assert old.text("created") is None and old.text("written_with") is None
     s = small()
     for key in ("created", "written_with", "version_id"):
@@ -154,7 +157,7 @@ def test_an_input_field(tmp_path):
     a = saved(s, tmp_path / "s.gamut")
     assert a.input("flux") == ("condition", (0.0, 10.0))
     a.validate()
-    assert refused(s.create, tmp_path / "old.gamut", for_reader="3.0") == "X2"
+    assert refused(for_3_0, s.create, tmp_path / "old.gamut") == "X2"
     # A model that says nothing of the role takes it, as does one that agrees.
     for k, role in enumerate((None, "condition")):
         m = model(tmp_path, f"m{k}", role)
@@ -202,49 +205,22 @@ def test_an_invalid_query_gives_no_prediction(tmp_path):
 BIG = 1 << 18   # float64 values that go straight to the disk
 
 
-def begun(path, rows=1):
-    s = exchange.new_study(path)
-    s.set_rows(np.arange(rows, dtype=I64))
-    s.add_index_axis("k", BIG)
-    parts = (np.full(BIG, float(r)) for r in range(rows))
-    s.add_quantity("a", "1", parts, axes=("k",))
+def begun(path, rows=1, **more):
+    s = gamut.create(path, format="gamut/2", n_rows=rows, axes={"k": BIG}, **more)
+    s.add_quantity("a", "1", (np.full(BIG, float(r)) for r in range(rows)), axes=("k",))
     return s
-
-
-def test_a_builder_goes_on_after_its_file(tmp_path):
-    s = begun(tmp_path / "a.gamut", 3)
-    s.create(tmp_path / "a.gamut")
-    s.add_quantity("b", "1", (np.full(BIG, 7.0 + r) for r in range(3)), axes=("k",))
-    s.create(tmp_path / "b.gamut")
-    b = exchange.open_study(tmp_path / "b.gamut")
-    b.validate()
-    values = b.block("b", b.rows(), {"k": (5, 1)})[0]
-    assert values.ravel().tolist() == [7.0, 8.0, 9.0]
-    # What it reads is its own, whatever is at the path by now.
-    if os.name == "nt":   # the file cannot go while it is open
-        with pytest.raises(PermissionError):
-            (tmp_path / "a.gamut").unlink()
-    else:
-        (tmp_path / "a.gamut").unlink()
-        begun(tmp_path / "a.gamut", 1).create(tmp_path / "a.gamut")
-    assert s.block("a", s.rows(), {"k": (0, 1)})[0].ravel().tolist() == [0.0, 1.0, 2.0]
-    s.release()
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.gamut", "b.gamut"]
 
 
 def test_a_taken_path_costs_nothing(tmp_path):
     s = begun(tmp_path / "a.gamut", 2)
     (tmp_path / "a.gamut").write_bytes(b"mine")
-    with pytest.raises(ExchangeError, match="never replaced"):
-        s.create(tmp_path / "a.gamut")
-    s.create(tmp_path / "b.gamut")
-    (tmp_path / "a.gamut").unlink()
-    s.create(tmp_path / "a.gamut")
-    for name in ("a.gamut", "b.gamut"):
-        read = exchange.open_study(tmp_path / name)
+    with pytest.raises(gamut.GamutError, match="close the study with another path"):
+        s.close()
+    s.close(tmp_path / "b.gamut")
+    assert (tmp_path / "a.gamut").read_bytes() == b"mine"
+    with exchange.open_study(tmp_path / "b.gamut") as read:
         read.validate()
         assert read.block("a", read.rows(), {"k": (9, 1)})[0].ravel().tolist() == [0.0, 1.0]
-    s.release()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a.gamut", "b.gamut"]
 
 
@@ -275,7 +251,8 @@ def test_an_old_study_grows_past_its_limits(tmp_path):
         s.add_quantity("cl", "1", np.ones(len(rows)))
         return s
     names = [f"g{k}" for k in range(256)]
-    old = saved(labelled([1], names), tmp_path / "old.gamut", for_reader="3.0")
+    for_3_0(labelled([1], names).create, tmp_path / "old.gamut")
+    old = exchange.open_study(tmp_path / "old.gamut")
     old.create_revision(labelled([2], [*names, "one more"]), 2, tmp_path / "new.gamut")
     assert len(exchange.open_study(tmp_path / "new.gamut").row_label("shape")[1]) == 257
 
@@ -400,10 +377,7 @@ def test_after_a_full_disk(tmp_path):
     """The failed quantity is supplied again; what was there before it stays."""
     import resource
     import signal
-    s = exchange.new_study(tmp_path / "a.gamut", compression=0)
-    s.set_rows(np.arange(1))
-    s.add_index_axis("k", BIG)
-    s.add_quantity("a", "1", [np.zeros(BIG)], axes=("k",))
+    s = begun(tmp_path / "a.gamut", compression=0)
     rng = np.random.default_rng(1)
     parts = [rng.random(BIG) for _ in range(1)]
     held = signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
@@ -416,13 +390,12 @@ def test_after_a_full_disk(tmp_path):
         resource.setrlimit(resource.RLIMIT_FSIZE, limits)
         signal.signal(signal.SIGXFSZ, held)
     s.add_quantity("b", "1", iter(parts), axes=("k",))
-    s.create(tmp_path / "a.gamut")
+    s.close()
     assert (tmp_path / "a.gamut").stat().st_size > 16 * BIG   # compression=0 still
     a = exchange.open_study(tmp_path / "a.gamut")
     a.validate()
     np.testing.assert_array_equal(a.block("b", a.rows())[0], [parts[0]])
     assert a.block("a", a.rows())[0].max() == 0.0
-    s.release()
     a.release()
     assert [p.name for p in tmp_path.iterdir()] == ["a.gamut"]
 
@@ -444,12 +417,11 @@ def test_a_part_keeps_its_shape(tmp_path):
             given([wrong])
 
 
-def test_threads_with_a_builder_that_goes_on(tmp_path):
-    """HDF5 is entered by one thread at a time, also for a further file."""
+def test_a_study_is_read_while_another_is_written(tmp_path):
+    """HDF5 is entered by one thread at a time."""
     import threading
-    s = begun(tmp_path / "a.gamut", 1)
-    s.create(tmp_path / "a.gamut")
-    begun(tmp_path / "b.gamut", 2).create(tmp_path / "b.gamut")
+    s = begun(tmp_path / "c.gamut", 1)
+    begun(tmp_path / "b.gamut", 2).close()
     other, stop, failed = exchange.open_study(tmp_path / "b.gamut"), threading.Event(), []
 
     def read():
@@ -467,7 +439,7 @@ def test_threads_with_a_builder_that_goes_on(tmp_path):
         stop.set()
         thread.join()
     assert not failed
-    s.create(tmp_path / "c.gamut")
+    s.close()
     c = exchange.open_study(tmp_path / "c.gamut")
     c.validate()
     assert [c.block(f"q{k}", c.rows())[0].max() for k in range(12)] == list(range(12))
@@ -498,11 +470,9 @@ def test_a_failed_save_gives_no_version(tmp_path):
 
 def test_one_place_by_two_names(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    s = exchange.new_study("a.gamut", compression=0)
-    s.set_rows(np.arange(1))
-    s.add_index_axis("k", BIG)
+    s = gamut.create("a.gamut", format="gamut/2", n_rows=1, axes={"k": BIG}, compression=0)
     s.add_quantity("a", "1", [np.zeros(BIG)], axes=("k",))
-    s.create("./a.gamut")
+    s.close("./a.gamut")
     assert [p.name for p in tmp_path.iterdir()] == ["a.gamut"]
     assert (tmp_path / "a.gamut").stat().st_size > 8 * BIG
 
@@ -529,9 +499,7 @@ def test_rows_in_any_order_and_reasons_alone(tmp_path):
 def test_blocks_of_many_batches(tmp_path):
     """Shuffled rows, and rows that are each more than a batch."""
     for rows, wide in ((5, 3 << 20), (2, 5 << 21)):
-        s = exchange.new_study(tmp_path / f"{rows}.gamut", compression=1)
-        s.set_rows(np.arange(rows))
-        s.add_index_axis("k", wide)
+        s = gamut.create(tmp_path / f"{rows}.gamut", format="gamut/2", n_rows=rows, axes={"k": wide}, compression=1)
         base = np.arange(wide, dtype=np.float64)
 
         def part(r):
@@ -539,8 +507,7 @@ def test_blocks_of_many_batches(tmp_path):
             values[r::1000], codes[r::1000] = np.nan, exchange.FAILED
             return values, codes
         s.add_quantity("p", "Pa", (part(r) for r in range(rows)), axes=("k",))
-        s.create(tmp_path / f"{rows}.gamut")
-        s.release()
+        s.close()
         s = exchange.open_study(tmp_path / f"{rows}.gamut")
         order = np.array([3, 0, 4, 2, 1] if rows == 5 else [1, 0])
         values, codes = s.block("p", order)
@@ -554,16 +521,12 @@ def test_blocks_of_many_batches(tmp_path):
 def test_a_large_row_of_several_axes(tmp_path):
     """Its pieces lie along the second and third axis, not the first."""
     shape = (2, 1, 3, 5_000_000)
-    s = exchange.new_study(tmp_path / "s.gamut", compression=1)
-    s.set_rows(np.arange(2))
-    for name, n in zip("abc", shape[1:]):
-        s.add_index_axis(name, n)
+    s = gamut.create(tmp_path / "s.gamut", format="gamut/2", n_rows=2, axes=dict(zip("abc", shape[1:])), compression=1)
 
     def row(r):
         return np.arange(15_000_000, dtype=np.float64).reshape(shape[1:]) + 1e8 * r
     s.add_quantity("p", "Pa", (row(r) for r in range(2)), axes=tuple("abc"))
-    s.create(tmp_path / "s.gamut")
-    s.release()
+    s.close()
     s = exchange.open_study(tmp_path / "s.gamut")
     values = s.block("p", np.array([1]), {"b": (1, 2)})[0]
     np.testing.assert_array_equal(values[0], row(1)[:, 1:])

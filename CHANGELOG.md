@@ -69,7 +69,8 @@ can hardly want, they now say so; the list is under "What changed for existing p
 **When you move code from `gamut.exchange` to these calls, check every use of
 `rows` first.** There, `rows` are the producer's row IDs. In `values`, `reasons` and
 `mesh`, `rows` and `row` are positions counted from 0, and the IDs go in `row_ids`
-and `row_id`. An ID given as a position can return another run without an error.
+and `row_id`. An ID given as a position can return another run without an error. On a study
+of `exchange.open_study` they take the IDs alone and refuse a position.
 [Earlier calls](https://bijective-systems-org.github.io/gamut/reference/earlier-calls.html)
 has a table of each call and what it is now. The calls of `gamut.exchange` that
 3.0 had still take IDs.
@@ -109,9 +110,9 @@ of values, and keeping the promise would have kept those limits.
 
 - Gamut 3.0 refuses a `gamut/2` file that Gamut 3.1 writes, and names the
   attribute `NEEDS_GAMUT_3.1_OR_LATER`. It never reads part of one.
-- To send a file to someone with Gamut 3.0, pass `for_reader="3.0"` to the call
-  that writes it, or run `gamut repack FILE -o NEW --for-reader 3.0`. The file
-  then has the limits of version 3.0.
+- To send a file to someone with Gamut 3.0, run
+  `gamut repack FILE -o NEW --for-reader 3.0`, or `exchange.repack` with
+  `for_reader="3.0"`. The new file has the limits of version 3.0.
 - Gamut 3.1 reads every `gamut/2` file that 3.0 wrote.
 
 What holds from now on: every 3.x release reads the `gamut/2` files of all
@@ -131,7 +132,7 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
   3.0. A program that changes the file while the study is open, or keeps
   hundreds of studies open, needs it.
 - A study written by column goes straight into its file, with values and meshes
-  a part at a time. `exchange.new_study(path)` does the same.
+  a part at a time.
 - Revisions and predictions do not load the whole study either.
 - A guide shows [studies larger than memory](https://bijective-systems-org.github.io/gamut/guide/large-studies.html) and
   what they cost.
@@ -213,8 +214,7 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
   h5repack saved and write it again as Gamut stores it. They refuse a file in
   which a value may never have been written. The new file has a version id of its
   own and names the one that the other program changed.
-- `exchange_migrate` converts labels with any category names. With
-  `--for-reader 3.0` it writes a file for Gamut 3.0.
+- `exchange_migrate` converts labels with any category names.
 
 ### Changed behavior
 

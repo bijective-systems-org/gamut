@@ -57,7 +57,7 @@ inline const std::vector<std::pair<std::string, std::string>>& spellings() {
   static const std::vector<std::pair<std::string, std::string>> all = {
       {"longName", "long_name"}, {"runGroup", "run_group"}, {"withRespectTo", "with_respect_to"},
       {"rowId", "row_id"}, {"rowIds", "row_ids"}, {"nRows", "n_rows"}, {"shapeId", "shape_id"},
-      {"shapeIds", "shape_ids"}, {"shapeOfRow", "shape_of_row"}, {"forReader", "for_reader"},
+      {"shapeIds", "shape_ids"}, {"shapeOfRow", "shape_of_row"},
       {"portionMarking", "portion_marking"}, {"generalisationGroup", "generalisation_group"},
       {"fileId", "file_id"}, {"parentRevision", "parent_revision"},
       {"createRevision", "create_revision"}, {"addResults", "add_results"},

@@ -1,11 +1,23 @@
 """The present calls under the arguments that the older tests of gamut.exchange
 give."""
 
+import os
 import types
 
 import numpy as np
 
 import gamut
+from gamut import exchange
+
+
+def for_3_0(write, *args, **words):
+    """What `write` writes at its last argument, for a receiver with Gamut 3.0."""
+    *others, path = args
+    write(*others, f"{path}.31", **words)
+    try:
+        exchange.repack(f"{path}.31", path, for_reader="3.0")
+    finally:
+        os.unlink(f"{path}.31")
 
 
 def shape(study, name, *, row=None, instance=None):

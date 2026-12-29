@@ -21,7 +21,7 @@ correspondences, is in the exchange interface of each language.
 | MATLAB | `gamut` | the `gamutexchange` package in [matlab/](matlab/) beside this guide |
 
 The exchange interfaces cover different parts of the format. The file linked
-for each lists what it offers. In them, `rows` are row IDs. In the calls for
+for each lists what it offers. In them, rows go by their IDs. In the calls for
 studies, `rows` are positions, and `row_ids` the IDs.
 
 The specification and the exchange interfaces say *support* for a mesh, *site*
@@ -32,7 +32,8 @@ Gamut 3.0.0 is the first release that reads `gamut/2`. Every later 3.x release
 reads the files of all versions before it, and later major releases do so for
 at least two years after the last release that writes a version. An older
 release can meet a newer file. It refuses the file and names the version it
-needs. To write a file that Gamut 3.0 opens, pass `for_reader="3.0"`.
+needs. `gamut repack` can [make a copy](../../docs/concepts/formats.md#files-for-gamut-30)
+that Gamut 3.0 opens.
 
 Files that earlier development builds marked `gamut-draft/2`
 are refused. Ask the producer to write them again.
@@ -858,7 +859,7 @@ quantity a few values at a time. Begin with its shape, write consecutive blocks 
 after the last value. If a block fails, correct it and retry at the same
 position. The study cannot be published with a quantity pending.
 The core holds the complete array in memory, unless the study is written by
-column or was begun at a path.
+column.
 [Supplying a quantity in parts](SPEC.md#28-supplying-a-quantity-in-parts)
 gives the calls and the coverage checks.
 
@@ -1026,7 +1027,6 @@ generalization group. Each source dictionary must have its label's
 name. A table with any name other than ASCII letters, digits, `_`, `-`, `.`
 and `+`, such as `k-omega SST`, `a/b` or `-5`, travels as a
 [category table](SPEC.md#257-category-tables-31), which needs version 3.1.
-With `--for-reader 3.0` it blocks migration, even if no row uses the name.
 A title, license, source
 description and references can travel with the table.
 

@@ -22,7 +22,6 @@ namespace exchange {
 struct WriteOptions {
   Version version = writing_version();
   int level = 4;
-  bool shuffle = true;
 };
 
 // The bytes of values that a reader takes into memory unless told otherwise:

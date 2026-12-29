@@ -3165,7 +3165,7 @@ void write_new(const std::string& path, const WriteOptions& options, Layout layo
   std::string where;
   File f = options.version == Version::V3_0
                ? File::create(path)
-               : File::create_marked(path, options.level, options.shuffle);
+               : File::create_marked(path, options.level, true);
   try {
     layout(f);
     f.close();
