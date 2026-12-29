@@ -152,8 +152,8 @@ declares and other `gamut/2` files whole. Neither command evaluates a model.
   `metadata.marking` if present. A model contract lists `operations`.
   A prediction names its model and query under `attribution`.
   `format_version` is `3.0` or `3.1`, and `validated` is false when only the
-  declarations were checked. The summary omits user notes and observation
-  arrays.
+  declarations were checked. `notes` has the notes of the file. The summary omits
+  observation arrays.
 - `gamut validate FILE --json` returns `file`, `ok`, `errors`,
   `warnings` and `findings`. An identified `gamut/2` file adds
   `"format": "gamut/2"`. A failed identification has no format.

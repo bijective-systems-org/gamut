@@ -81,6 +81,8 @@ PROGRAMS = {
                                   "cpp": ["cpp/parts.cpp"], "rust": ["rust/parts.rs"]},
     "guide/09-combining-files.md": {"matlab": ["matlab/combining.m"], "julia": ["julia/combining.jl"],
                                     "cpp": ["cpp/combining.cpp"], "rust": ["rust/combining.rs"]},
+    "guide/11-several-meshes.md": {"matlab": ["matlab/forces.m"], "julia": ["julia/forces.jl"],
+                                   "cpp": ["cpp/forces.cpp"], "rust": ["rust/forces.rs"]},
     "guide/12-missing-values.md": {"matlab": ["matlab/missing.m"], "julia": ["julia/missing.jl"],
                                    "cpp": ["cpp/missing.cpp"], "rust": ["rust/missing.rs"]},
     "reference/matlab.md": {"matlab": ["matlab/read_with_ncread.m", "matlab/evaluate_model.m"]},

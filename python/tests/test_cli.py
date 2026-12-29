@@ -1321,7 +1321,7 @@ def test_info_names_what_a_smaller_file_still_holds(tmp_path, capsys):
     assert run(capsys, "get", p, "--where", "customer == Alpha", "-o", part)[0] == 0
     out = run(capsys, "info", part)[1]
     assert re.search(r"customer +one per row, categorical: 1 Alpha; without rows: Beta Ltd\n", out)
-    assert "  notes     contact\n" in out and "  private   deck\n" in out and re.search(r"y +1 +one per row, float32\n", out)
+    assert "  notes     contact: Beta Ltd\n" in out and "  private   deck\n" in out and re.search(r"y +1 +one per row, float32\n", out)
     doc = json.loads(run(capsys, "info", part, "--json")[1])
     assert doc["notes"] == {"contact": "Beta Ltd"} and doc["private_records"] == ["deck"]
 

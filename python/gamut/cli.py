@@ -184,7 +184,7 @@ def _exchange_operations(operations: list) -> list[dict]:
 
 def _exchange_summary(path: str, opened: Any) -> dict:
     """What an open gamut/2 file declares, from metadata, counts and constants.
-    Notes, other stored arrays and an operation's numbers are left out."""
+    Other stored arrays and an operation's numbers are left out."""
     if isinstance(opened, exchange.Contract):
         layout, claim, kind = opened.layout(), None, "model contract"
         (file_id, revision), parent = opened.identity(), opened.parent_revision()
@@ -203,7 +203,7 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         "file_bytes": os.path.getsize(path),
         "metadata": {k: v for k, v in metadata.items() if v is not None},
         "supports": [], "axes": [], "quantities": [], "row_labels": [], "mesh_labels": [],
-        "correspondences": [],
+        "correspondences": [], "notes": layout.notes(),
     }
     derived = layout.text("derived_from_version_ids")
     if derived is not None:
@@ -517,9 +517,8 @@ def _human(doc: dict, study: Any) -> str:
     more += [(key, metadata[key]) for key in ("license", "references") if metadata.get(key)]
     if metadata.get("trained_on"):
         more.append(("trained on", metadata["trained_on"]))
-    for what, held in (("notes", doc["notes"]), ("private", doc["private_records"])):
-        if held:
-            more.append((what, ", ".join(held)))
+    if doc["private_records"]:
+        more.append(("private", ", ".join(doc["private_records"])))
     size = doc["file_bytes"]
     unit = "kB" if size < 1e6 else ("MB" if size < 1e9 else "GB")
     scale = 1e3 if unit == "kB" else (1e6 if unit == "MB" else 1e9)
@@ -555,12 +554,12 @@ def cmd_info(args: argparse.Namespace) -> int:
     extent}], value?, role?, lower?, upper?, run_group?, relation?, component?,
     round_bits?}], "row_labels": [{name, role, categories}], "mesh_labels":
     [{name, support, dimension, categories}], "correspondences": [{name,
-    from_support, to_support, pairs}], "operations"?: [{name, type, inputs,
+    from_support, to_support, pairs}], "notes": {key: value}, "operations"?: [{name, type, inputs,
     results, repr?}], "attribution"?: {model, query, operations}}. An object
     with a long name has "long_name", one that is described "description". A null
     stands for something the file does not declare. `value` is a constant's.
     A model contract has "operations", a prediction "attribution". This is a
-    summary. It omits notes and an operation's numbers, and gives counts or
+    summary. It omits an operation's numbers, and gives counts or
     extents in place of axis positions and other stored arrays."""
     # Read with the notice caught, so the marking is shown in the output, as
     # the core composes it, and not again on stderr. --json carries it as data.
@@ -1779,7 +1778,7 @@ def main(argv: list[str] | None = None) -> int:
     as_json = "print one JSON document in place of the text"
     readable = "a gamut/1 data or model file, or a gamut/2 study, prediction or model contract"
     p = sub.add_parser("info", help="describe a file", description="Summarize a file. Of a large gamut/2 "
-                       "file only the declarations are checked. Its notes are not shown. No model is run.")
+                       "file only the declarations are checked. No model is run.")
     p.add_argument("file", help=readable)
     p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_info)

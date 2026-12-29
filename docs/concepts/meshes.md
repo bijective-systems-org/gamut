@@ -69,7 +69,9 @@ faces, with its values as inputs or as fields on those faces.
 A field lives at the nodes or at the cells, as it was declared. A vector is
 stored as one field per component: `velocity_x`, `velocity_y`, `velocity_z`.
 Declared with `"vector": ["x", "y", "z"]`, it is given and read as one array
-with a column per direction. A field stores its values at the precision it
+with a column per direction. Where x points is said in the description of the mesh or
+the vector (`gamut/2`) or in a note. For one force per run, `gamut/2` has
+[axes with labels](../guide/11-several-meshes.md#say-where-the-axes-point). A field stores its values at the precision it
 was given, float32 or float64.
 
 ## The changing mesh

@@ -13,8 +13,9 @@ any size. `validate` checks every value.
 ## See what it holds
 
 `gamut info FILE` lists the inputs, results, labels and meshes, each with its
-unit and where its values belong. In Python, `print(gamut.open(path))` gives
-the same list. For a script, `gamut info FILE --json` gives the same facts
+unit and where its values belong. The source and the notes of the file follow, a
+long note shortened. In Python, `print(gamut.open(path))` gives much the same list.
+For a script, `gamut info FILE --json` gives the same facts
 under fixed names. Look for `format`, which is `gamut/1` or `gamut/2`, and
 `kind`.
 

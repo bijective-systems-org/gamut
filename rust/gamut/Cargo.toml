@@ -61,3 +61,7 @@ path = "../../examples/rust/sweep.rs"
 [[example]]
 name = "missing"
 path = "../../examples/rust/missing.rs"
+
+[[example]]
+name = "forces"
+path = "../../examples/rust/forces.rs"

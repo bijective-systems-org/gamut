@@ -94,6 +94,178 @@ numbers that the producer gave: here run 12 is at position 1. `mesh` takes the
 name of the mesh where a study has several. It has one array for each field
 that lives on it, and `point_ids` in the order of the points.
 
+## Say where the axes point
+
+A force along x, y and z leaves open where x points. Put it on an axis whose
+labels say so, such as `x aft`, `y starboard` and `z up`.
+
+Wind axes turn with the angle of attack. Give each run a matrix with one row for
+each wind axis and one column for each body axis. The labels of both say which way the
+matrix goes.
+
+/// tab | Python
+
+```python
+with gamut.create("forces.gamut", format="gamut/2",
+                  inputs={"alpha": {"units": "degree", "role": "condition",
+                                    "description": "Angle of attack, positive nose up"}},
+                  axes={"body": ["x aft", "y starboard", "z up"],
+                        "wind": ["x downstream", "y starboard", "z along lift"]},
+                  results={"force": {"units": "N", "axes": ["body"]},
+                           "wind_axes": {"units": "1", "axes": ["wind", "body"],
+                                         "description": "Each wind axis in body axes; "
+                                                        "wind_axes times force is in wind axes"}}) as study:
+    for alpha, force in ((0.0, [12.0, 0.0, 300.0]), (8.0, [-30.0, 0.0, 820.0])):
+        c, s = np.cos(np.radians(alpha)), np.sin(np.radians(alpha))
+        study.add_run({"alpha": alpha, "force": force, "wind_axes": [[c, 0, s], [0, 1, 0], [-s, 0, c]]})
+
+with gamut.open("forces.gamut") as study:
+    print(study)
+    for alpha, force, turn in zip(study.values("alpha"), study.values("force"), study.values("wind_axes")):
+        drag, _, lift = turn @ force
+        print(f"{alpha:g} degree: drag {drag:.1f} N, lift {lift:.1f} N")
+```
+
+///
+
+/// tab | MATLAB
+
+```matlab
+study = gamut.create('forces.gamut', format="gamut/2", ...
+    inputs=struct('alpha', struct('units', 'degree', 'role', 'condition', 'description', 'Angle of attack, positive nose up')), ...
+    axes=struct('body', ["x aft" "y starboard" "z up"], 'wind', ["x downstream" "y starboard" "z along lift"]), ...
+    results=struct('force', struct('units', 'N', 'axes', "body"), ...
+                   'wind_axes', struct('units', '1', 'axes', ["wind" "body"], ...
+                       'description', 'Each wind axis in body axes; wind_axes times force is in wind axes')));
+alpha = [0 8];
+force = [12 0 300; -30 0 820];
+for k = 1:numel(alpha)
+    c = cosd(alpha(k));
+    s = sind(alpha(k));
+    study.addRun(struct('alpha', alpha(k), 'force', force(k, :), 'wind_axes', [c 0 s; 0 1 0; -s 0 c]));
+end
+study.close();
+
+study = gamut.open('forces.gamut');
+disp(study)
+alpha = study.values('alpha');
+for row = 1:study.nRows
+    force = study.values('force', rows=row);
+    wind = study.values('wind_axes', rows=row) * force(:);
+    fprintf('%g degree: drag %.1f N, lift %.1f N\n', alpha(row), wind(1), wind(3));
+end
+study.close();
+```
+
+///
+
+/// tab | Julia
+
+```julia
+GamutFile.create("forces.gamut"; format="gamut/2",
+                 inputs=(alpha=(units="degree", role="condition", description="Angle of attack, positive nose up"),),
+                 axes=(body=["x aft", "y starboard", "z up"], wind=["x downstream", "y starboard", "z along lift"]),
+                 results=(force=(units="N", axes=["body"]),
+                          wind_axes=(units="1", axes=["wind", "body"],
+                                     description="Each wind axis in body axes; wind_axes times force is in wind axes"))) do study
+    for (alpha, force) in (0.0 => [12.0, 0.0, 300.0], 8.0 => [-30.0, 0.0, 820.0])
+        s, c = sind(alpha), cosd(alpha)
+        GamutFile.add_run!(study, (; alpha, force, wind_axes=[c 0 s; 0 1 0; -s 0 c]))
+    end
+end
+
+GamutFile.open("forces.gamut") do study
+    println(study)
+    alpha = GamutFile.values(study, "alpha")
+    for row in 1:study.n_rows
+        drag, _, lift = GamutFile.values(study, "wind_axes"; rows=row) * GamutFile.values(study, "force"; rows=row)
+        @printf("%g degree: drag %.1f N, lift %.1f N\n", alpha[row], drag, lift)
+    end
+end
+```
+
+///
+
+/// tab | C++
+
+```cpp
+auto forces = gamut::create_study("forces.gamut", "gamut/2");
+forces.input("alpha", {{"units", "degree"}, {"role", "condition"},
+                       {"description", "Angle of attack, positive nose up"}});
+forces.axis("body", {{"labels", {"x aft", "y starboard", "z up"}}});
+forces.axis("wind", {{"labels", {"x downstream", "y starboard", "z along lift"}}});
+forces.result("force", {{"units", "N"}, {"axes", {"body"}}});
+forces.result("wind_axes", {{"units", "1"}, {"axes", {"wind", "body"}},
+                            {"description", "Each wind axis in body axes; wind_axes times force is in wind axes"}});
+for (const auto& [alpha, force] : std::vector<std::pair<double, std::vector<double>>>{
+         {0.0, {12.0, 0.0, 300.0}}, {8.0, {-30.0, 0.0, 820.0}}}) {
+  const double a = alpha * std::acos(-1.0) / 180, c = std::cos(a), s = std::sin(a);
+  const gamut::Array<double> turn{{3, 3}, {c, 0, s,  0, 1, 0,  -s, 0, c}};
+  forces.add_run({{"alpha", alpha}, {"force", force}, {"wind_axes", turn}});
+}
+forces.close();
+
+const auto study = gamut::open_study("forces.gamut");
+std::cout << study << "\n";
+const auto alpha = study.values("alpha");
+for (int64_t row = 0; row < study.n_rows(); ++row) {
+  const auto force = study.values("force", gamut::row(row)), turn = study.values("wind_axes", gamut::row(row));
+  double wind[3] = {0, 0, 0};
+  for (int64_t i = 0; i < 3; ++i)
+    for (int64_t k = 0; k < 3; ++k) wind[i] += turn(i, k) * force[size_t(k)];
+  std::printf("%g degree: drag %.1f N, lift %.1f N\n", alpha[size_t(row)], wind[0], wind[2]);
+}
+```
+
+///
+
+/// tab | Rust
+
+```rust
+let mut forces = study::create("forces.gamut", "gamut/2")?;
+forces.input("alpha", &[("units", "degree".into()), ("role", "condition".into()),
+                        ("description", "Angle of attack, positive nose up".into())])?;
+forces.axis("body", &[("labels", ["x aft", "y starboard", "z up"].into())])?;
+forces.axis("wind", &[("labels", ["x downstream", "y starboard", "z along lift"].into())])?;
+forces.result("force", &[("units", "N".into()), ("axes", ["body"].into())])?;
+forces.result("wind_axes", &[("units", "1".into()), ("axes", ["wind", "body"].into()),
+                             ("description", "Each wind axis in body axes; wind_axes times force is in wind axes".into())])?;
+for (alpha, force) in [(0.0_f64, [12.0, 0.0, 300.0]), (8.0, [-30.0, 0.0, 820.0])] {
+    let (s, c) = alpha.to_radians().sin_cos();
+    let turn = Array { shape: vec![3, 3], values: vec![c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c] };
+    forces.add_run(&[("alpha", alpha.into()), ("force", force.to_vec().into()), ("wind_axes", turn.into())], &[])?;
+}
+forces.close()?;
+
+let study = study::open("forces.gamut")?;
+println!("{study}");
+let alpha = study.values::<f64>("alpha", ..)?;
+for k in 0..study.n_rows()? {
+    let (force, turn) = (study.values::<f64>("force", row(k))?, study.values::<f64>("wind_axes", row(k))?);
+    let wind: Vec<f64> = (0..3).map(|i| (0..3).map(|j| turn[[i, j]] * force[j]).sum()).collect();
+    println!("{} degree: drag {:.1} N, lift {:.1} N", alpha[k], wind[0], wind[2]);
+}
+```
+
+///
+
+Each prints:
+
+```text
+Study 'forces.gamut' (gamut/2)
+  rows      2, IDs 0, 1
+  inputs    alpha      degree  one per row, condition
+  results   force      N       one per row, over body
+            wind_axes  1       one per row, over wind and body
+  axes      body               3 positions: x aft, y starboard and z up
+            wind               3 positions: x downstream, y starboard and z along lift
+  also      2 descriptions
+0 degree: drag 12.0 N, lift 300.0 N
+8 degree: drag 84.4 N, lift 816.2 N
+```
+
+Gamut stores the matrix and does not check that its axes are at right angles.
+
 ## Say what the numbers mean
 
 A name and a unit leave open what two engineers can take to be opposite. Say
@@ -147,8 +319,12 @@ Descriptions and long names are in `gamut info`. They need `gamut/2`.
 - When all values are at hand, or are larger than memory, write the study
   [a column at a time](large-studies.md).
 
-Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/11_several_meshes.py).
+Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/11_several_meshes.py),
+and for the forces [MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/forces.m),
+[Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/forces.jl),
+[C++](https://github.com/bijective-systems-org/gamut/blob/main/examples/cpp/forces.cpp),
+[Rust](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/forces.rs).
 [Run the examples](README.md#run-the-examples) with
-`examples/11_several_meshes.py`.
+`examples/11_several_meshes.py` in Python or `forces` in the other languages.
 
 Next: [missing values](12-missing-values.md).

@@ -1628,7 +1628,7 @@ def test_what_printing_leaves_out_is_named(tmp_path):
                       results={"cl": {"units": "1", "description": "wind axes"}, "cd": "1"}) as s:
         s.add_run({"alpha": 1.0, "model": "sa", "kind": "steady", "cl": "failed", "cd": 1.0})
     with gamut.open(tmp_path / "s.gamut") as s:
-        assert str(s).splitlines()[-1].split(maxsplit=1) == ["also", "2 descriptions, 1 note, missing values in cl"]
+        assert str(s).splitlines()[-1].split(maxsplit=1) == ["also", "2 descriptions, missing values in cl"]
         assert s.names("inputs") == ["alpha", "model"] and s.names("labels") == ["model", "kind"]
         assert str(s).count("model ") == 1
 
@@ -2172,3 +2172,28 @@ def test_a_note_while_runs_are_added_in_place(tmp_path):
         s.notes["by"] = "L"
         s.add_run({"a": 3.0, "y": 1.0})
     assert gamut.open(tmp_path / "s").notes == {"setup": "run 1 fine, the others coarse", "by": "L"}
+
+
+@BOTH
+def test_printing_shows_the_notes(tmp_path, fmt):
+    long = "é" * 99 + "x and more"
+    notes = {"mesher": "v2\nwith care", "steps": 12, "tolerance": 0.5, "long": long}
+    with gamut.create(tmp_path / "s", format=fmt, results={"y": "1"}, notes=notes) as s:
+        s.add_run({"y": 1.0})
+    text = str(gamut.open(tmp_path / "s"))
+    for line in ("  notes     long: " + long[:100] + "... (109 characters)", "            mesher: v2 with care", "            steps: 12", "            tolerance: 0.5"):
+        assert line in text.splitlines(), text
+    with gamut.create(tmp_path / "many", format=fmt, results={"y": "1"}, notes={f"n{k:02d}": k for k in range(20)}) as s:
+        s.add_run({"y": 1.0})
+    text = str(gamut.open(tmp_path / "many")).splitlines()
+    assert "            n09: 9" in text and "            and 10 more" in text and not any("n10" in line for line in text)
+
+
+def test_printing_shows_the_labels_of_an_axis(tmp_path):
+    axes = {"part": ["x aft", "y starboard", "z up"], "mode": [f"m{k}" for k in range(9)], "k": 2, "f": ([1.0, 2.0], "Hz")}
+    with gamut.create(tmp_path / "s", format="gamut/2", axes=axes, results={"force": {"units": "N", "axes": ["part"]}}) as s:
+        s.add_run({"force": [1.0, 2.0, 3.0]})
+    text = str(gamut.open(tmp_path / "s"))
+    text += "\n"
+    assert "3 positions: x aft, y starboard and z up\n" in text and "9 positions: m0, m1, m2, m3, m4 and 4 more\n" in text
+    assert "2 positions\n" in text and "Hz  2 positions\n" in text

@@ -1510,6 +1510,23 @@ std::string padded(const std::string& s, std::size_t width) {
   return s + std::string(width - std::min(width, characters(s)), ' ');
 }
 
+// The start of a text that is long, and how long it is.
+std::string brief(std::string s) {
+  const std::size_t n = characters(s), most = 100;
+  if (n <= most) return s;
+  std::size_t end = 0;
+  for (std::size_t seen = 0; seen < most; ++end) seen += (s[end] & 0xC0) != 0x80 ? 1 : 0;
+  while ((s[end] & 0xC0) == 0x80) ++end;   // no character is cut
+  return s.substr(0, end) + "... (" + std::to_string(n) + " characters)";
+}
+
+// The names of a list, some of them where it is long.
+std::string some_of(Names all) {
+  const std::size_t n = all.size();
+  if (n > 6) all.resize(5);
+  return listed(all, n > 6 ? "," : "and") + (n > 6 ? " and " + std::to_string(n - 5) + " more" : "");
+}
+
 std::string mesh_words(const Dict& d, std::size_t rows) {
   const std::string varies = or_empty(d.at("varies"));
   std::string counts;
@@ -1546,6 +1563,28 @@ std::string constant_words(const gamut_study& s, const std::string& name) {
     return format_f64(single ? static_cast<double>(narrow) : v);
   } catch (const Error&) {
     return "one for the study";
+  }
+}
+
+std::string shown_note(const AttrValue& v) {
+  return v.kind() == AttrValue::Kind::Str     ? v.as_text()
+         : v.kind() == AttrValue::Kind::Float ? format_f64(v.as_float())
+         : v.kind() == AttrValue::Kind::Bool  ? (v.as_bool() ? "true" : "false")
+                                              : std::to_string(v.as_int());
+}
+std::string shown_note(const ex::NoteValue& v) {
+  if (const auto* text = std::get_if<std::string>(&v)) return *text;
+  if (const auto* whole = std::get_if<std::int64_t>(&v)) return std::to_string(*whole);
+  return format_f64(std::get<double>(v));
+}
+
+// The labels of an axis, such as directions, or nothing where they cannot be read.
+std::string axis_words(const gamut_study& s, const std::string& name, const Dict& d) {
+  if (or_empty(d.at("kind")) != "labels" || d.at("length").as_int() == 0) return {};
+  try {
+    return ": " + some_of(read_texts(s, request(s, name, {nullptr, 0, "", nullptr, 0})));
+  } catch (const Error&) {
+    return {};   // what else the file declares still prints
   }
 }
 
@@ -1596,10 +1635,21 @@ Names summary(const gamut_study& s) {
     }
     if (differ) origin.push_back({"order", "", "", "the models read their inputs in different orders: " + each});
   }
-  for (const char* key : {"title", "source", "portion_marking"}) {
-    if (or_empty(file.at(key)).empty()) continue;
-    origin.push_back({key == std::string("portion_marking") ? "marking" : key, "", "", or_empty(file.at(key))});
+  for (const char* key : {"title", "source", "portion_marking", "note"}) {
+    const auto at = file.find(key);
+    if (at == file.end() || or_empty(at->second).empty()) continue;
+    origin.push_back({key == std::string("portion_marking") ? "marking" : key, "", "",
+                      key == std::string("note") ? brief(or_empty(at->second)) : or_empty(at->second)});
   }
+  Names notes;
+  if (one) {
+    for (const auto& [key, v] : s.one->reader->notes()) notes.push_back(key + ": " + brief(shown_note(v)));
+  } else {
+    for (const auto& [key, v] : s.study().metadata.keyed_notes) notes.push_back(key + ": " + brief(shown_note(v)));
+  }
+  const std::size_t shown_notes = notes.size() > 12 ? 10 : notes.size();
+  for (std::size_t i = 0; i < shown_notes; ++i) origin.push_back({i == 0 ? "notes" : "", "", "", notes[i]});
+  if (notes.size() > shown_notes) origin.push_back({"", "", "", "and " + std::to_string(notes.size() - shown_notes) + " more"});
   std::size_t described = file.count("description") == 0 || or_empty(file.at("description")).empty() ? 0 : 1;
   for (const char* kind : {"inputs", "results", "other", "labels", "constants", "axes", "meshes", "mesh_labels",
                            "correspondences"}) {
@@ -1617,7 +1667,7 @@ Names summary(const gamut_study& s) {
         l.what = mesh_words(d, row_count(s));
       } else if (is == "axes") {
         const std::int64_t n = d.at("length").as_int();
-        l.what = std::to_string(n) + (n == 1 ? " position" : " positions");
+        l.what = std::to_string(n) + (n == 1 ? " position" : " positions") + axis_words(s, name, d);
       } else if (is == "correspondences") {
         l.what = "points of " + or_empty(d.at("from_mesh")) + " to points of " + or_empty(d.at("to_mesh"));
       } else {
@@ -1632,10 +1682,7 @@ Names summary(const gamut_study& s) {
         const std::string role = or_empty(d.at("role"));
         if (is == "inputs" || is == "labels") l.what += ", " + role;
         if ((is == "labels" || is == "mesh_labels") && d.at("categories").kind() == Value::Kind::Strings) {
-          Names all = d.at("categories").items();
-          const std::size_t n = all.size();
-          if (n > 6) all.resize(5);
-          l.what += ": " + listed(all, n > 6 ? "," : "and") + (n > 6 ? " and " + std::to_string(n - 5) + " more" : "");
+          l.what += ": " + some_of(d.at("categories").items());
         }
         if (d.at("bounds").kind() == Value::Kind::Numbers) {
           double both[2];
@@ -1665,9 +1712,7 @@ Names summary(const gamut_study& s) {
   }
   // What the lines above leave out, so that nobody has to guess that it is there.
   Names also;
-  const std::size_t noted = one ? s.one->reader->notes().size() : s.study().metadata.keyed_notes.size();
   if (described > 0) also.push_back(std::to_string(described) + (described == 1 ? " description" : " descriptions"));
-  if (noted > 0) also.push_back(std::to_string(noted) + (noted == 1 ? " note" : " notes"));
   Names missing;
   if (!one) {
     for (const ex::Quantity& q : s.study().quantities) {

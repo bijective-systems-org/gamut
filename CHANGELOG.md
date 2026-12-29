@@ -13,7 +13,7 @@ can hardly want, they now say so; the list is under "What changed for existing p
 ### One set of calls for both formats
 
 - `gamut.open` opens a study of either format, and `print(study)` says what it
-  holds.
+  holds, with the labels of its axes, its source and its notes.
 - `study.values(name)` reads any quantity, label or axis, for all rows or some, and
   all nodes or cells or some. `study.reasons(name)` says why values are missing.
 - `study.mesh(row=...)` gives the mesh of a run with the values on it, as a
@@ -93,7 +93,7 @@ What changed for existing programs:
 - `gamut info` lists the inputs of a `gamut/1` model in the order in which the model reads them, where
   3.0 listed them by name. A tool that takes them as one array needs that order.
 - `gamut info` prints the lines that `print(study)` does. A program that reads
-  its text should use `gamut info --json`.
+  its text should use `gamut info --json`, which for `gamut/2` now has the `notes`.
 - `gamut.create` refuses a word that a declaration does not know, such as `unit` for
   `units`. In the earlier form, where it had no effect, it still has none, and a warning
   says so.

@@ -2,7 +2,9 @@
 
 Each run has pressures in the cells of a wing, temperatures at two probes
 and a spectrum over frequency. Runs, probes and cells have the numbers that
-the test gave them.
+the test gave them. The last part stores forces with the direction of each
+axis. The MATLAB, Julia, C++ and Rust examples forces are the same as that
+part and print the same lines.
 """
 import numpy as np
 
@@ -48,3 +50,22 @@ with gamut.create("described.gamut", format="gamut/2",
 with gamut.open("described.gamut") as study:
     print(study.describe("pressure").description)
     print(study.describe("ld").long_name, "for angles", study.describe("angle").bounds)
+
+with gamut.create("forces.gamut", format="gamut/2",
+                  inputs={"alpha": {"units": "degree", "role": "condition",
+                                    "description": "Angle of attack, positive nose up"}},
+                  axes={"body": ["x aft", "y starboard", "z up"],
+                        "wind": ["x downstream", "y starboard", "z along lift"]},
+                  results={"force": {"units": "N", "axes": ["body"]},
+                           "wind_axes": {"units": "1", "axes": ["wind", "body"],
+                                         "description": "Each wind axis in body axes; "
+                                                        "wind_axes times force is in wind axes"}}) as study:
+    for alpha, force in ((0.0, [12.0, 0.0, 300.0]), (8.0, [-30.0, 0.0, 820.0])):
+        c, s = np.cos(np.radians(alpha)), np.sin(np.radians(alpha))
+        study.add_run({"alpha": alpha, "force": force, "wind_axes": [[c, 0, s], [0, 1, 0], [-s, 0, c]]})
+
+with gamut.open("forces.gamut") as study:
+    print(study)
+    for alpha, force, turn in zip(study.values("alpha"), study.values("force"), study.values("wind_axes")):
+        drag, _, lift = turn @ force
+        print(f"{alpha:g} degree: drag {drag:.1f} N, lift {lift:.1f} N")
