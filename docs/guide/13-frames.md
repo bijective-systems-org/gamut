@@ -476,8 +476,8 @@ Study 'wing.gamut' (gamut/2)
   inputs     alpha           degree  one per row, condition
              q               Pa      one per row, condition
   results    force           N       one per row, along x, y, z of body
-             cd              1       one per row, along x of wind; made with sref, q
-             cl              1       one per row, along z of wind; made with sref, q
+             cd              1       one per row, along x of wind; made with area sref, dynamic_pressure q
+             cl              1       one per row, along z of wind; made with area sref, dynamic_pressure q
   other      drag_direction  1       one per row, the x axis of wind, written in body
              lift_direction  1       one per row, the z axis of wind, written in body
   constants  sref            m2      12.5
@@ -507,8 +507,8 @@ Study 'wing.gamut' (gamut/2)
   inputs     alpha           degree  one per row, condition
              q               Pa      one per row, condition
   results    force           N       one per row, along x, y, z of body
-             cd              1       one per row, along x of wind; made with sref, q
-             cl              1       one per row, along z of wind; made with sref, q
+             cd              1       one per row, along x of wind; made with area sref, dynamic_pressure q
+             cl              1       one per row, along z of wind; made with area sref, dynamic_pressure q
   other      drag_direction  1       one per row, the x axis of wind, written in body
              lift_direction  1       one per row, the z axis of wind, written in body
   constants  sref            m2      12.5
@@ -541,8 +541,8 @@ Study 'wing.gamut' (gamut/2)
   inputs     alpha           degree  one per row, condition
              q               Pa      one per row, condition
   results    force           N       one per row, along x, y, z of body
-             cd              1       one per row, along x of wind; made with sref, q
-             cl              1       one per row, along z of wind; made with sref, q
+             cd              1       one per row, along x of wind; made with area sref, dynamic_pressure q
+             cl              1       one per row, along z of wind; made with area sref, dynamic_pressure q
   other      drag_direction  1       one per row, the x axis of wind, written in body
              lift_direction  1       one per row, the z axis of wind, written in body
   constants  sref            m2      12.5
@@ -576,8 +576,8 @@ Study 'wing.gamut' (gamut/2)
   inputs     alpha           degree  one per row, condition
              q               Pa      one per row, condition
   results    force           N       one per row, along x, y, z of body
-             cd              1       one per row, along x of wind; made with sref, q
-             cl              1       one per row, along z of wind; made with sref, q
+             cd              1       one per row, along x of wind; made with area sref, dynamic_pressure q
+             cl              1       one per row, along z of wind; made with area sref, dynamic_pressure q
   other      drag_direction  1       one per row, the x axis of wind, written in body
              lift_direction  1       one per row, the z axis of wind, written in body
   constants  sref            m2      12.5
@@ -610,8 +610,8 @@ Study 'wing.gamut' (gamut/2)
   inputs     alpha           degree  one per row, condition
              q               Pa      one per row, condition
   results    force           N       one per row, along x, y, z of body
-             cd              1       one per row, along x of wind; made with sref, q
-             cl              1       one per row, along z of wind; made with sref, q
+             cd              1       one per row, along x of wind; made with area sref, dynamic_pressure q
+             cl              1       one per row, along z of wind; made with area sref, dynamic_pressure q
   other      drag_direction  1       one per row, the x axis of wind, written in body
              lift_direction  1       one per row, the z axis of wind, written in body
   constants  sref            m2      12.5
@@ -927,12 +927,14 @@ turn them into the frame of the aircraft: the origin, plus each coordinate times
 - Two axes are perpendicular, within 0.002.
 - Three axes are right-handed, as every frame is.
 
-This finds an angle given in place of a direction, and most wrong signs. It misses a
-mistake that all axes share, such as a wrong sign of the angle itself. The next points are never
+This finds an angle given in place of a direction, and with three axes one that points the
+opposite way. With two, neither shows by itself which way it should point, and with one only its length is
+checked. A mistake that all axes share, such as a wrong sign of the angle itself, is never found. Nor are these
 checked:
 
 - whether the words of a description are true;
-- about which point a moment is taken, which `moment_center` says and the origin of a frame does not;
+- about which point a moment is taken, which `moment_center` says and the origin of a frame does not. A
+  moment coefficient without it is stored like any other: look for it in the line that `print` shows;
 - what a velocity is relative to. A frame says along which axes it is given. Say the rest
   in the description;
 - whether a coefficient equals the force divided by its reference values.
@@ -946,8 +948,9 @@ of the two leaves out is a difference too, since only the person who wrote a fil
 point. A late value comes with everything of its run that it depends on: its axes and reference values, and for a field on
 a mesh the place of that mesh. A late pressure comes with the coefficients that were divided by it.
 
-A [model](exchange.md#ask-a-model-for-a-prediction) can have frames. A query that states other axes is
-refused, and what only one of them says is told, or refused with `strict=True`. Where axes follow from the inputs, as
+A [model](exchange.md#ask-a-model-for-a-prediction) can have frames. A query that states other axes, or describes
+a frame in other words, is refused. What only one of the two says is told, or refused with `strict=True`, and so is a
+frame that neither describes. Where axes follow from the inputs, as
 wind axes do from the angle of attack, let the model compute them.
 
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/13_frames.py),

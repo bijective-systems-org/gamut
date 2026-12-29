@@ -24,6 +24,7 @@
 
 #include <deque>
 #include "../formats/gamut2/src/exchange_capi.hpp"
+#include "../formats/gamut2/src/align.hpp"
 #include "../formats/gamut2/src/frames.hpp"
 #include "../formats/gamut2/src/stored.hpp"
 
@@ -1852,8 +1853,14 @@ Names summary(const gamut_study& s) {
         }
         if (d.at("reference_values").kind() == Value::Kind::Dict) {
           Names made;
-          for (const auto& [word, of] : d.at("reference_values").as_dict()) made.push_back(of.as_text());
+          for (const auto& [word, of] : d.at("reference_values").as_dict()) made.push_back(word + " " + of.as_text());
           l.what += "; made with " + listed(made, ",");
+        } else if (!one && is == "results" && !frame.empty() && use.empty()) {
+          const ex::Quantity* q = s.study().find_quantity(name);
+          for (const ex::Quantity& part : s.study().quantities) {
+            if (q == nullptr && part.component.vector == name) q = &part;
+          }
+          if (q != nullptr && q->relation.empty() && ex::lacks_reference_values(*q)) l.what += "; no reference values";
         }
       }
       lines.push_back(std::move(l));

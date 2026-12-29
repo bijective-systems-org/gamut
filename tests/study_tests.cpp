@@ -768,7 +768,7 @@ void test_forces_in_a_frame() {
   cl.add_run({{"alpha", 4.0}, {"q", 520.0}, {"cl", 0.43}});
   cl.close();
   const gamut::OpenStudy c = gamut::open_study("case_coefficient.gamut");
-  CHECK(c.describe("cl").reference_values == kMade && c.names("frames").empty() && holds(c, "one per row; made with sref, q"));
+  CHECK(c.describe("cl").reference_values == kMade && c.names("frames").empty() && holds(c, "one per row; made with area sref, dynamic_pressure q"));
 }
 
 // A wind tunnel model with z down.
@@ -803,7 +803,7 @@ void test_a_balance() {
   CHECK(r.names("vectors") == (Texts{"force", "moment", "balance_center"}));
   CHECK(r.describe("cn").component == "-z" && r.describe("cn").vector.empty() && r.describe("cn").directions.empty());
   CHECK(r.describe("pitching").reference_values.at("length") == "cref" && r.describe("yawing").reference_values.at("length") == "bref");
-  CHECK(r.values("balance_center").shape == Ints{3} && holds(r, "along -z of model; made with sref, q"));
+  CHECK(r.values("balance_center").shape == Ints{3} && holds(r, "along -z of model; made with area sref, dynamic_pressure q"));
 }
 
 std::pair<V3, V3> wind_axes(double alpha, double beta) {

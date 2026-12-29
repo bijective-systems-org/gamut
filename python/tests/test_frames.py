@@ -99,7 +99,7 @@ def test_reference_values_need_no_frame(tmp_path):
         study.add_run({"alpha": 4.0, "q": 520.0, "cl": 0.43})
     with gamut.open(tmp_path / "s") as study:
         assert study.describe("cl").reference_values == MADE and study.names("frames") == []
-        assert "  results    cl     1       one per row; made with sref, q" in str(study).split("\n")
+        assert "  results    cl     1       one per row; made with area sref, dynamic_pressure q" in str(study).split("\n")
 
 
 def test_a_wind_tunnel_model_with_z_down(tmp_path):
@@ -125,7 +125,7 @@ def test_a_wind_tunnel_model_with_z_down(tmp_path):
         # A component by itself is no vector.
         assert study.names("vectors") == ["force", "moment", "balance_center"]
         assert (study.describe("cn").component, study.describe("cn").vector) == ("-z", None)
-        assert "along -z of model; made with sref, q" in str(study)
+        assert "along -z of model; made with area sref, dynamic_pressure q" in str(study)
         assert "balance_center  m       -0.5, 0, 0, along x, y, z of model" in str(study)
 
 
@@ -673,15 +673,50 @@ def test_a_model_and_a_query_with_other_axes(tmp_path, capfd):
         with pytest.raises(gamut.GamutError, match=words) as e:
             ask(name, lift=axes, point=point)()
         assert e.value.rule == "P2"
-    for name, words in (("silent", None), ("down", "x aft, z down")):
-        with pytest.raises(gamut.GamutError, match="body"):
-            ask(name, lift=axes, words=words)(strict=True)
-        assert "body" in ask(name + "-told", lift=axes, words=words)()[0]
+    with pytest.raises(gamut.GamutError, match="body"):
+        ask("silent", lift=axes, words=None)(strict=True)
+    assert "body" in ask("silent-told", lift=axes, words=None)()[0]
+    with pytest.raises(gamut.GamutError, match='body is described as "x aft, z down" in the query and as "x aft, z up" in the model') as e:
+        ask("down", lift=axes, words="x aft, z down")()
+    assert e.value.rule == "P2"
     turned = ask("turned", lift=axes * [-1, 1, 1])
     assert "the query states other values than the model computes" in turned()[1]
     with pytest.raises(gamut.GamutError, match='the query states other values than .*"lift_x" 0.1 and -0.1 in row ID 0') as e:
         turned(strict=True)
     assert e.value.rule == "P2" and not (tmp_path / "turned-1").exists()
+
+
+def test_a_frame_that_neither_the_model_nor_the_query_describes(tmp_path):
+    def of(study, rows):
+        study.set_rows(np.arange(rows))
+        study.add_frame("body")
+        study.add_quantity("push", "N", np.arange(float(rows)), role="condition", lower=0.0, upper=9.0, frame="body", component="z")
+        return study
+
+    with of(exchange.new_study(), 0) as layout:
+        layout.add_quantity("cl", "1", np.empty(0), role="result", frame="body", component="z")
+        layout.create_contract("model", 1, [exchange.Operation("solve", "tests.none", ["push"], {"cl": "cl"})], tmp_path / "model")
+    with of(exchange.new_study(), 2) as query:
+        query.set_text("file_id", "query"), query.set_revision(1)
+        query.create(tmp_path / "query")
+    model, query = exchange.open_contract(tmp_path / "model"), exchange.open_study(tmp_path / "query")
+    words = 'neither the query nor the model says in words where the axes of "body" point'
+    with model.prepare_request(query, np.arange(2), "prediction", 1) as request:
+        assert words in " ".join(request.remarks())
+    with pytest.raises(gamut.GamutError, match=words):
+        model.prepare_request(query, np.arange(2), "prediction", 1, strict=True)
+
+
+def test_print_says_what_a_coefficient_was_made_with_or_that_nothing_is_said(tmp_path):
+    made = {"area": "sref"}
+    with gamut.create(tmp_path / "s", format="gamut/2", frames={"body": "z up"}, constants={"sref": (2.0, "m2")},
+                      results={"cl": {"units": "1", "frame": "body", "component": "z", "reference_values": made},
+                               "cm": {"units": "1", "frame": "body", "component": "y"}, "f": {"units": "N", "frame": "body", "component": "z"},
+                               "eta": "1"}) as s:
+        s.add_run({"cl": 1.0, "cm": 1.0, "f": 1.0, "eta": 0.5})
+    lines = {line.split()[1 if line.split()[0] == "results" else 0]: line for line in str(gamut.open(tmp_path / "s")).split("\n") if "per row" in line}
+    assert lines["cl"].endswith("along z of body; made with area sref") and lines["cm"].endswith("along y of body; no reference values")
+    assert lines["f"].endswith("along z of body") and lines["eta"].endswith("one per row")
 
 
 def test_what_two_files_leave_out_of_their_frames(tmp_path, capfd):
@@ -785,7 +820,7 @@ def test_gamut_info(tmp_path, capsys):
     path = wind(tmp_path / "s")
     assert cli.main(["info", str(path)]) == 0
     out = capsys.readouterr().out
-    assert "one per row, along x of wind; made with sref, q" in out
+    assert "one per row, along x of wind; made with area sref, dynamic_pressure q" in out
     assert "x aft, y to starboard, z up, origin at the nose" in out and out.count("x aft") == 1
     assert cli.main(["info", "--json", str(path)]) == 0
     doc = json.loads(capsys.readouterr().out)

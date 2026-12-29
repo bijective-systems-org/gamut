@@ -1,6 +1,7 @@
 // The C interface to frames and reference values (gamut/exchange.h).
 #include <cstdint>
 #include <iterator>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -174,14 +175,14 @@ int gamut_exchange_set_reference_values(gamut_exchange* s, const char* quantity,
     const std::size_t count = count_in(n, ex::kMaxObjectAttributes, "reference values");
     need(count == 0 || (words != nullptr && names != nullptr),
          "the pointer to the words or the names of the reference values is NULL");
-    ex::ReferenceValues values;
+    std::map<std::string, std::string> values;
     for (std::size_t k = 0; k < count; ++k) {
       const std::string word = text_in(words[k], kMaxInputBytes, "the word of a reference value");
       if (!values.emplace(word, text_in(names[k], kMaxInputBytes, "the name of a reference value")).second) {
         throw Error("X3", "the reference value \"" + word + "\" is given twice", ex::quantity_path(of));
       }
     }
-    ex::set_reference_values(study, of, values);
+    ex::set_reference_values(study, of, {values.begin(), values.end()});
     return 0;
   } catch (...) {
     return fail(err);

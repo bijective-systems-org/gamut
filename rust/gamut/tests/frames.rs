@@ -122,7 +122,7 @@ fn forces_and_coefficients() {
     s.close().unwrap();
     let r = study::open(&path).unwrap();
     assert_eq!(r.describe("cl").unwrap().reference_values, map(&[("area", "sref"), ("dynamic_pressure", "q")]));
-    assert!(r.names("frames").unwrap().is_empty() && r.to_string().contains("one per row; made with sref, q"));
+    assert!(r.names("frames").unwrap().is_empty() && r.to_string().contains("one per row; made with area sref, dynamic_pressure q"));
 }
 
 // A wind tunnel model with z down.

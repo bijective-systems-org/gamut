@@ -2500,8 +2500,8 @@ void read_directions(Quantity& q, const Attrs& attrs, const std::string& subject
                  declared_text(attrs, kFrameAttr, subject)};
   for (auto at = attrs.lower_bound(kReferenceValueAttr);
        at != attrs.end() && starts_with(at->first, kReferenceValueAttr); ++at) {
-    q.reference_values.emplace(at->first.substr(sizeof kReferenceValueAttr - 1),
-                               declared_text(attrs, at->first, subject));
+    q.reference_values.emplace_back(at->first.substr(sizeof kReferenceValueAttr - 1),
+                                    declared_text(attrs, at->first, subject));
   }
 }
 

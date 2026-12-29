@@ -782,6 +782,13 @@ void test_reference_rules() {
                                        &e) != 0);
   CHECK(gamut_exchange_reference_value(s.handle(), s.find(GAMUT_EXCHANGE_QUANTITIES, "cl"), 1, nullptr, 0, nullptr, 0,
                                        &e) != 0);
+  // The words have the same order from a caller and from a file.
+  const char* reversed[] = {"length", "area"};
+  CHECK(gamut_exchange_set_reference_values(s.handle(), "cl", reversed, names, 2, &e) == 0);
+  char word[GAMUT_EXCHANGE_NAME_SIZE]{}, value[GAMUT_EXCHANGE_NAME_SIZE]{};
+  CHECK(gamut_exchange_reference_value(s.handle(), s.find(GAMUT_EXCHANGE_QUANTITIES, "cl"), 0,
+                                       word, sizeof word, value, sizeof value, &e) == 0);
+  CHECK(std::string(word) == "area" && std::string(value) == "cref");
   CHECK(set("cl", {}) == "ok" && s.reference_values("cl").empty());
 }
 
@@ -1048,7 +1055,7 @@ void test_equality() {
   CHECK(differs([&](ex::Study& s) { s.supports[0].frame = "casing"; }));
   CHECK(differs([&](ex::Study& s) { s.supports[0].directions[0] = "y"; }));
   CHECK(differs([&](ex::Study& s) { s.quantities[0].component.frame = "other"; }));
-  CHECK(differs([&](ex::Study& s) { s.quantities[0].reference_values["area"] = "k"; }));
+  CHECK(differs([&](ex::Study& s) { s.quantities[0].reference_values = {{"area", "k"}}; }));
 }
 
 // A frame in an unmarked file is content that 3.0 does not define.
@@ -1454,6 +1461,7 @@ struct Model {
   std::string section_frame = "body";
   Values made = {{"area", "sref"}};
   bool direction_is_result = false;
+  std::string body_description;
 };
 
 // The layout of a model, or with rows a query of it.
@@ -1463,6 +1471,7 @@ gx::Study declared(const Model& m, std::size_t rows, bool query) {
   for (std::size_t r = 0; r < rows; ++r) ids.push_back(static_cast<int64_t>(r));
   s.set_rows(ids);
   s.add_frame(frame("body"));
+  if (!m.body_description.empty()) s.set_description("body", m.body_description);
   s.add_frame(frame("wind", "body", "", "", "", m.wind_z));
   s.add_frame(frame("hinge", "body", "hinge_at", "gamut_same", "", ""));
   add_fixed(s, "hinge_at", "m", "body", {6, 0, std::stod(m.origin_z)});
@@ -1533,11 +1542,16 @@ void test_models() {
     for (const std::string& r : ask(m, change).remarks()) out += r + "\n";
     return out;
   };
-  CHECK(got({}) == "ok" && remarks({}).empty());
+  CHECK(got({}) == "ok" && remarks({}).find("neither the query nor the model says in words") != std::string::npos);
   gx::Options strict, own;
   strict.strict = true;
   own.use_model_constants = true;
-  CHECK(got({}, {}, strict) == "ok");
+  CHECK(got({}, {}, strict) == "P2" && said("body"));
+  Model described;
+  described.body_description = "x aft, y to starboard, z up, origin at the nose";
+  const gx::Contract known = gx::open_contract(model_file(described, "described.gamut"));
+  gx::Study aligned = declared(described, 2, true);
+  CHECK(known.prepare_request(aligned, {1, 0}, "aligned", 1, strict).remarks().empty());
   // The prediction has the frames and the reference values of the model.
   {
     const gx::Request r = ask({});

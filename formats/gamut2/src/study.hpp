@@ -507,8 +507,10 @@ inline bool operator!=(const Component& a, const Component& b) { return !(a == b
 const char* const kComponentAxes[kMaxDimensions] = {"x", "y", "z"};
 
 // What a quantity was made with (SPEC.md 2.5.8): the producer's word, such as
-// "area", and the name of the constant, row quantity or vector.
-using ReferenceValues = std::map<std::string, std::string>;
+// "area", and the name of the constant, row quantity or vector. Both readers
+// supply distinct words in order. Moving a Quantity must never allocate,
+// even on platforms where moving a map allocates its end node.
+using ReferenceValues = std::vector<std::pair<std::string, std::string>>;
 
 // Its axes, in order: row; for a node quantity, the sites of `support`; for
 // a cell quantity, the cells of `support`, a support with cells; then

@@ -301,7 +301,7 @@ struct Placed {
   std::string name;
   Names directions;                   // of a vector, one for each column
   std::string frame, component;       // component: of one that is no vector
-  ex::ReferenceValues made_with;
+  std::map<std::string, std::string> made_with;
 
   std::size_t columns() const { return directions.empty() ? 1 : directions.size(); }
   // The name in the file of column c.  It shows a minus sign, for programs that read the name alone.

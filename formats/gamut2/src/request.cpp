@@ -127,6 +127,11 @@ void match_named(const std::string& path, const std::string& what, const std::st
 void match_frame(const Frame& want, const Frame& got, const Study& layout, const Study& query,
                  std::vector<std::string>* told) {
   const std::string path = frame_path(want.name);
+  // Its words alone say where the axes of a frame without a parent point.
+  const std::string &mine = want.shown.description, &theirs = got.shown.description;
+  need(mine.empty() || theirs.empty() || mine == theirs, "P2",
+       path + " is described as " + shown_text(theirs) + " in the query and as " + shown_text(mine) + " in the model. If they are the "
+       "same axes, give the query the model's words", path);
   match_stated(path, "its parent", want.parent, got.parent, told);
   match_stated(path, "its cylindrical axis", want.cylindrical_axis, got.cylindrical_axis, told);
   const auto part = [&](const std::string& what, const std::string& model, const std::string& theirs) {
@@ -146,8 +151,9 @@ void match_reference_values(const Quantity& want, const Quantity& got, const Stu
   for (const auto& entry : want.reference_values) words.insert(entry.first);
   for (const auto& entry : got.reference_values) words.insert(entry.first);
   const auto of = [](const ReferenceValues& values, const std::string& word) {
-    const auto at = values.find(word);
-    return at == values.end() ? std::string() : at->second;
+    const auto at = std::lower_bound(values.begin(), values.end(), word,
+                                     [](const auto& entry, const auto& key) { return entry.first < key; });
+    return at != values.end() && at->first == word ? at->second : std::string();
   };
   for (const std::string& word : words) {
     const std::string what = "its reference value " + quoted(word);
@@ -645,8 +651,18 @@ void say_words(const Study& query, const Study& layout, const Study& inputs, std
   // A frame that both name and one alone describes: nothing else says where the other's axes point.
   Words frames;
   frames.compare(query.frames, layout.frames, frame_path);
-  for (const Words::Said& w : frames.other) {
-    out.push_back(w.path + " is described as " + quoted(w.first) + " in the query and as " + quoted(w.second) + " in the model");
+  for (const Words::Said& w : frames.other) {   // by a long name, since another description is refused
+    out.push_back(w.path + " is called " + quoted(w.first) + " in the query and " + quoted(w.second) + " in the model");
+  }
+  std::set<std::string> nowhere;
+  for (const Frame& f : layout.frames) {
+    if (query.find_frame(f.name) == nullptr) continue;
+    const Frame &here = root_of(query, f.name), &there = root_of(layout, f.name);
+    if (here.shown.description.empty() && there.shown.description.empty()) nowhere.insert(quoted(there.name));
+  }
+  if (!nowhere.empty()) {
+    out.push_back("neither the query nor the model says in words where the axes of " + listed({nowhere.begin(), nowhere.end()}) +
+                  " point, so they are taken to be the same in both");
   }
   if (!frames.first.empty()) out.push_back(said_by_one("the query", frames.first, "nothing shows that the model means the same"));
   if (!frames.second.empty()) out.push_back(said_by_one("the model", frames.second, "nothing shows that the query means the same"));

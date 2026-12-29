@@ -2533,9 +2533,8 @@ names another rule.
   input, what both state is the same: names byte for byte, and of an origin, an axis
   or a reference value the constants so named by number, with the same
   element type, units, direction and frame. A name that is a constant in the one and varies by row in
-  the other is a difference. No option of the request excuses one.
-  What only one of the two states is reported, as is a frame that only one of them describes, or that they describe
-  differently. What the model computes and an input or a frame depends on (section 6.4), such as an axis, an origin or a reference
+  the other is a difference, as are two descriptions of one frame. No option of the request excuses one.
+  What only one of the two states is reported, as is a frame that only one of them describes, or neither. What the model computes and an input or a frame depends on (section 6.4), such as an axis, an origin or a reference
   value that varies by row, is compared with what the query states for it when the prediction is made. A difference
   in a row of more than 1e-6 of the number, or of the length of the vector, is reported. So is what the two declare otherwise of it.
 - **Components without a frame.** **3.1** A component that names no frame is compared

@@ -140,6 +140,8 @@ std::string said_by_one(const std::string& who, const std::vector<Words::Said>& 
 // A text of a study for a message: in quotation marks, on one line and cut when long.
 std::string shown_text(const std::string& text);
 
+// Whether a quantity along a direction of a frame is likely made with something that it does not name.
+bool lacks_reference_values(const Quantity& q);
 // Says which quantities that both hold, or those of `only`, neither describes: what their sign, axes
 // and reference values are is taken to be the same.
 void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told);

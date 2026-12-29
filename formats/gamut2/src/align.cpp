@@ -743,6 +743,10 @@ bool of_two_factors(const std::string& units) {
 
 }  // namespace
 
+bool lacks_reference_values(const Quantity& q) {
+  return q.reference_values.empty() && (q.units == "1" || of_two_factors(q.units));   // a coefficient, or what can be a moment
+}
+
 void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told) {
   std::string silent, unmade;
   std::size_t n = 0, made = 0;
@@ -764,8 +768,7 @@ void tell_undescribed(const Study& base, const Study& batch, const std::set<std:
       const Frame& root = root_of(base, frame);
       if (root.shown.description.empty()) nowhere.insert(root.name);
       const bool part = parts.count(q.name) != 0 || parts.count(q.component.vector) != 0;
-      const bool asks = q.units == "1" || of_two_factors(q.units);   // a coefficient, or what can be a moment
-      if (!part && asks && q.reference_values.empty() && ++made <= 6) unmade += (unmade.empty() ? "" : ", ") + quoted(q.name);
+      if (!part && lacks_reference_values(q) && ++made <= 6) unmade += (unmade.empty() ? "" : ", ") + quoted(q.name);
       continue;
     }
     if (++n <= 6) silent += (silent.empty() ? "" : ", ") + quoted(q.name);
