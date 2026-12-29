@@ -14,10 +14,12 @@ checkout with `cargo run --example run_table`.
 ## The same calls
 
 The module `gamut::study` reads and writes studies of both formats.
+`study::create(path)?` writes `gamut/2`. Use
+`study::create_with_format(path, "gamut/1")?` for an older reader.
 
 | Python | Rust, in `gamut::study` |
 |---|---|
-| `gamut.create(path, format=f, inputs=..., results=..., meshes=...)` | `create(path, f)?`, then `study.input(name, entries)?`, `result`, `mesh`, `label`, `mesh_label`, `axis`, and `study.start()?` to check them together |
+| `gamut.create(path, inputs=..., results=..., meshes=...)` | `study::create(path)?`, then `study.input(name, entries)?`, `result`, `mesh`, `label`, `mesh_label`, `axis`, and `study.start()?` to check them together |
 | `constants={"area": (12.5, "m2")}` | `study.constant("area", 12.5, "m2")?` |
 | `notes={"solver": "OpenFOAM"}` | `study.note("solver", "OpenFOAM")?` |
 | `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")?`, `study.set("title", "Polar")?` |

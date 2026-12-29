@@ -68,6 +68,23 @@ def refused(what, call, *args, **kw):
 # --- runs, written and read ---------------------------------------------------------
 
 
+def test_new_writer_defaults_to_two_and_earlier_calls_still_write_one(tmp_path):
+    for name, declared, expected in [
+        ("new", {"results": {"cl": "1"}, "source": "t"}, "gamut/2"),
+        ("explicit", {"results": {"cl": "1"}, "format": "gamut/1", "writer": "t"}, "gamut/1"),
+        ("earlier", {"scalars": {"cl": "1"}, "writer": "t"}, "gamut/1"),
+    ]:
+        path = tmp_path / name
+        with gamut.create(path, **declared) as s:
+            s.add_run({"cl": 0.25})
+        with gamut.open(path) as s:
+            assert s.format == expected
+            np.testing.assert_array_equal(s.values("cl"), [0.25])
+    assert gamut.FORMAT == "gamut/1"
+    with pytest.raises(gamut.GamutError, match="format"):
+        gamut.create(tmp_path / "empty", format="", results={"cl": "1"})
+
+
 @BOTH
 def test_the_same_code_reads_what_the_same_code_wrote(tmp_path, fmt):
     path, name = tmp_path / "s.gamut", the_mesh(fmt)
@@ -268,10 +285,10 @@ def test_a_mesh_declaration_that_is_refused(tmp_path, fmt):
 
 def test_what_a_format_has_no_place_for_is_refused(tmp_path):
     path = tmp_path / "s.gamut"
-    refused("wing", gamut.create, path, writer="t", results={"y": "1"}, meshes={"wing": "m"})
+    refused("wing", gamut.create, path, format="gamut/1", writer="t", results={"y": "1"}, meshes={"wing": "m"})
     refused("source", gamut.create, path, writer="t", results={"y": "1"}, format="gamut/2")
     refused("format", gamut.create, path, results={"y": "1"}, format="gamut/3")
-    refused("gamut/2", gamut.create, path, writer="t", n_rows=3)
+    refused("gamut/2", gamut.create, path, format="gamut/1", writer="t", n_rows=3)
     refused("scalars", gamut.create, path, writer="t", results={"y": "1"}, scalars={"x": "1"})
     refused("row_id", new(path, "gamut/1").add_run, {"angle": 1.0, "cl": 1.0}, mesh=solved(1.0), row_id=7)
 
@@ -699,7 +716,7 @@ def test_one_rule_for_the_type_of_a_number(tmp_path, fmt):
 
 
 def test_a_float32_result_that_gamut1_cannot_widen(tmp_path):
-    with gamut.create(tmp_path / "s", results={"y": "1", "z": "1"}) as study:
+    with gamut.create(tmp_path / "s", format="gamut/1", results={"y": "1", "z": "1"}) as study:
         study.add_run({"y": np.float32(0.5), "z": NAN})
         study.add_run({"y": NAN, "z": np.float32(0.5)})
         refused("Declare its dtype", study.add_run, {"y": 0.1, "z": 1.0})
@@ -929,7 +946,7 @@ def test_a_view_of_a_study_of_exchange(tmp_path):
     with gamut.open(tmp_path / "corrected") as study:
         told = study.describe()
         assert (told.file_id, told.revision, told.parent_revision, told.derived_from_version_ids) == ("a", 4, 3, [first])
-    refused("gamut/2", gamut.create, tmp_path / "x", results={"y": "1"}, revision=2)
+    refused("gamut/2", gamut.create, tmp_path / "x", format="gamut/1", results={"y": "1"}, revision=2)
 
 
 def test_open_says_why_a_gamut2_file_is_refused(tmp_path):
@@ -1148,7 +1165,7 @@ def test_runs_are_added_to_a_file_with_the_same_call(tmp_path, varies):
                 "results": {"cl": "1", "p": {"units": "Pa", "at": "node"}, "u": {"units": "m s-1", "at": "node", "vector": ["x", "y"]}},
                 "labels": {"s": "status"}, "meshes": {"mesh": {"units": "m", "varies": varies}},
                 "mesh_labels": {"z": {"at": "cell", "categories": ["wall", "inlet"]}}}
-    with gamut.create(path, **declared) as s:
+    with gamut.create(path, format="gamut/1", **declared) as s:
         for k in (0.0, 1.0):
             s.add_run(run(k)[0], mesh=run(k)[1])
     with gamut.open(path, "a") as s:
@@ -1164,7 +1181,7 @@ def test_runs_are_added_to_a_file_with_the_same_call(tmp_path, varies):
         else:
             assert s.add_run(run(3.0)[0], mesh=run(3.0)[1]) == 3
         refused("not both", s.add_run, values, mesh=mesh, fields={"p": np.ones(4)})
-    with gamut.create(tmp_path / "whole.gamut", **declared) as s:
+    with gamut.create(tmp_path / "whole.gamut", format="gamut/1", **declared) as s:
         for k in range(4):
             s.add_run(run(float(k))[0], mesh=run(float(k))[1])
     with gamut.open(path) as a, gamut.open(tmp_path / "whole.gamut") as b:
@@ -1198,7 +1215,7 @@ def test_runs_stay_when_the_program_is_killed(tmp_path):
     path = tmp_path / "s.gamut"
     done = subprocess.run([sys.executable, "-c", f"""
 import gamut, numpy as np, os, time
-s = gamut.create({str(path)!r}, results={{"cl": "1", "p": {{"units": "Pa", "at": "node"}}}}, meshes={{"mesh": "m"}})
+s = gamut.create({str(path)!r}, format="gamut/1", results={{"cl": "1", "p": {{"units": "Pa", "at": "node"}}}}, meshes={{"mesh": "m"}})
 for k in range(3):
     s.add_run({{"cl": float(k)}}, mesh=gamut.Mesh([[0.0, 0], [1, 0]], point_data={{"p": [k, k]}}))
     time.sleep(0.3)
@@ -1216,7 +1233,7 @@ def test_float32_and_float64_points_in_gamut_1(tmp_path):
     narrow.points = narrow.points.astype(np.float32)
     for dtype, first, ok in ((None, narrow, False), (None, quad(), True), ("float64", narrow, True), ("float32", narrow, True)):
         path = tmp_path / f"{dtype}{ok}.gamut"
-        with gamut.create(path, results={"cl": "1"}, meshes={"mesh": {"units": "m", "varies": "points", "dtype": dtype}}) as s:
+        with gamut.create(path, format="gamut/1", results={"cl": "1"}, meshes={"mesh": {"units": "m", "varies": "points", "dtype": dtype}}) as s:
             s.add_run({"cl": 1.0}, mesh=first)
             other = quad(0.1)
             if ok:
@@ -1535,7 +1552,7 @@ def test_a_joined_file_says_where_all_its_runs_come_from(tmp_path):
 
 def test_a_gamut_1_study_says_that_it_has_no_revisions(tmp_path, capfd):
     def study(name, source):
-        with gamut.create(tmp_path / name, results={"cl": "1"}, source=source) as s:
+        with gamut.create(tmp_path / name, format="gamut/1", results={"cl": "1"}, source=source) as s:
             s.add_run({"cl": 1.0})
         return gamut.open(tmp_path / name)
 
@@ -1549,12 +1566,12 @@ def test_a_gamut_1_study_says_that_it_has_no_revisions(tmp_path, capfd):
     gamut.append(tmp_path / "a.gamut", tmp_path / "b.gamut")
     said = capfd.readouterr().err
     assert 'b.gamut", "solver B", is not in' in said and "these are not in" not in said
-    with gamut.create(tmp_path / "silent.gamut", results={"cl": "1"}) as s:
+    with gamut.create(tmp_path / "silent.gamut", format="gamut/1", results={"cl": "1"}) as s:
         s.add_run({"cl": 1.0})
     gamut.append(tmp_path / "a.gamut", tmp_path / "silent.gamut")
     assert 'silent.gamut" does not say where its runs come from' in capfd.readouterr().err
     for name, more in (("c.gamut", {"title": "T", "notes": {"k": 1, "same": "x"}}), ("d.gamut", {"title": "U", "notes": {"k": 2, "same": "x"}})):
-        with gamut.create(tmp_path / name, results={"cl": "1"}, **more) as s:
+        with gamut.create(tmp_path / name, format="gamut/1", results={"cl": "1"}, **more) as s:
             s.add_run({"cl": 1.0})
     gamut.append(tmp_path / "c.gamut", tmp_path / "d.gamut")
     assert 'which has its own or none: title, note "k". Its notes can be changed' in capfd.readouterr().err
@@ -1672,7 +1689,7 @@ def test_a_study_that_is_released_while_a_quantity_is_added():
 
 def test_a_gamut_1_file_that_is_removed_or_has_many_categories(tmp_path):
     p = tmp_path / "a.gamut"
-    s = gamut.create(p, inputs={"a": {"units": "1", "role": "design"}})
+    s = gamut.create(p, format="gamut/1", inputs={"a": {"units": "1", "role": "design"}})
     s.add_run({"a": 1.0})
     if sys.platform != "win32":
         os.remove(p)
@@ -1681,7 +1698,7 @@ def test_a_gamut_1_file_that_is_removed_or_has_many_categories(tmp_path):
             s.close()
     # The points of a mesh that the file rounds are those of the same mesh again.
     m = gamut.Mesh(np.array([[0.0, 0.1], [0.2, 0.3]]))
-    with gamut.create(tmp_path / "m", inputs={"a": {"units": "1", "role": "design"}}, meshes={"mesh": {"units": "m", "dtype": "float32"}}) as s:
+    with gamut.create(tmp_path / "m", format="gamut/1", inputs={"a": {"units": "1", "role": "design"}}, meshes={"mesh": {"units": "m", "dtype": "float32"}}) as s:
         s.add_run({"a": 1}, mesh=m)
     with gamut.open(tmp_path / "m", "a") as s:
         s.add_run({"a": 2}, mesh=m)
@@ -1693,7 +1710,7 @@ def test_a_write_that_fails_leaves_the_runs_before(tmp_path):
     script = f"""
 import resource, signal, numpy as np, gamut
 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
-s = gamut.create({str(p)!r}, results={{"p": {{"units": "1", "axes": ["k"]}}}}, axes={{"k": 20000}})
+s = gamut.create({str(p)!r}, format="gamut/1", results={{"p": {{"units": "1", "axes": ["k"]}}}}, axes={{"k": 20000}})
 s.add_run({{"p": np.random.rand(20000)}})
 resource.setrlimit(resource.RLIMIT_FSIZE, (300_000, 300_000))
 for _ in range(9): s.add_run({{"p": np.random.rand(20000)}})
@@ -1741,7 +1758,7 @@ def test_shapes_have_the_ids_of_their_runs(tmp_path):
 
 def test_adding_with_a_mesh_or_without_one_has_the_same_rules(tmp_path, capfd):
     p = tmp_path / "s.gamut"
-    with gamut.create(p, results={"cl": {"units": "1", "dtype": "float32"}, "cd": "1", "e": {"units": "1", "of": "cd", "statistic": "std"}},
+    with gamut.create(p, format="gamut/1", results={"cl": {"units": "1", "dtype": "float32"}, "cd": "1", "e": {"units": "1", "of": "cd", "statistic": "std"}},
                       labels={"ok": {"categories": ["True", "False"]}}, meshes={"mesh": "m"}) as s:
         s.add_run({"cl": 1.0, "cd": 1.0, "e": 0.0, "ok": "True"}, mesh=quad())
     given = {"cd": 1.0, "e": 0.0, "ok": False}
@@ -1890,13 +1907,13 @@ def test_a_vector_whose_fields_have_names_of_their_own(tmp_path):
 
 def test_a_study_that_ends_without_being_closed_keeps_its_runs(tmp_path):
     p = tmp_path / "s.gamut"
-    s = gamut.create(p, results={"cl": "1"})
+    s = gamut.create(p, format="gamut/1", results={"cl": "1"})
     s.add_run({"cl": 1.0})
     s._free()                                    # as where an interrupt stops close
     with gamut.open(p) as r:
         assert r.values("cl").tolist() == [1.0]
     q = tmp_path / "t.gamut"
-    gamut.create(q, results={"cl": "1"})._free()
+    gamut.create(q, format="gamut/1", results={"cl": "1"})._free()
     assert not q.exists()
 
 
@@ -1935,7 +1952,7 @@ def test_a_note_that_is_true_in_a_program_of_3_0(tmp_path):
 @pytest.mark.skipif(sys.platform == "win32", reason="no open file moves there")
 def test_a_file_that_is_moved_while_it_is_written(tmp_path, capfd):
     (tmp_path / "d").mkdir()
-    s = gamut.create(tmp_path / "d" / "s.gamut", results={"cl": "1"})
+    s = gamut.create(tmp_path / "d" / "s.gamut", format="gamut/1", results={"cl": "1"})
     s.add_run({"cl": 1.0})
     os.rename(tmp_path / "d", tmp_path / "e")
     capfd.readouterr()
@@ -2013,7 +2030,7 @@ def test_small_runs_leave_a_file_as_small_as_a_table(tmp_path, compression):
 
 def test_a_second_word_for_false_is_said(tmp_path, capfd):
     p = tmp_path / "s.gamut"
-    with gamut.create(p, results={"cl": "1"}, labels={"ok": {"categories": ["True", "False"]}}) as s:
+    with gamut.create(p, format="gamut/1", results={"cl": "1"}, labels={"ok": {"categories": ["True", "False"]}}) as s:
         s.add_run({"cl": 1.0, "ok": "False"})
     capfd.readouterr()
     with gamut.open(p, "a") as s:

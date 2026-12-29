@@ -4385,11 +4385,13 @@ void say(gamut_error* err, const std::string& remark) {
 
 }  // namespace
 
+const char* gamut_writer_default_format(void) { return gamut_exchange_format(); }
+
 int gamut_writer_new(const char* path, const char* format, gamut_writer** out, gamut_error* err) {
   return guarded(err, [&] {
     require(out != nullptr, "out is NULL");
     *out = nullptr;
-    const std::string f = given(format);
+    const std::string f = format == nullptr ? gamut_writer_default_format() : given(format);
     require(f == gamut_format() || f == gamut_exchange_format(),
             "the format is \"gamut/1\" or \"gamut/2\", not \"" + f + "\"");
     auto w = std::make_unique<gamut_writer>();

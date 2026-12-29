@@ -7,27 +7,28 @@ joins studies of the same format. `get`, `build` and appending a JSON
 document work with `gamut/1` studies, and `repack` with
 [`gamut/2` files](#gamut2-files).
 
-The sessions below run in a folder holding the files of the first two
-examples (`polar.gamut`, `cylinder.gamut`) and the documents in
+The sessions below use `polar.gamut` and `cylinder.gamut` from the first
+two examples, `parts.gamut` from [Reading parts](../guide/08-reading-parts.md)
+and the documents in
 [`examples/cli/`](https://github.com/bijective-systems-org/gamut/tree/main/examples/cli).
 
 ## Looking inside
 
 ```console
 $ gamut info cylinder.gamut
-Study 'cylinder.gamut' (gamut/1)
+Study 'cylinder.gamut' (gamut/2, version 3.1)
   rows         9, IDs 0, 1, 2, 3, ...
-  inputs       gamma    m2 s-1  one per row, condition; values 0 to 4
-  results      cp       1       at the nodes of the mesh
+  inputs       gamma    m2 s-1  one per row, condition
+  results      cp       1       at the nodes of mesh
   meshes       mesh     m       the same in every row, 576 points, 528 cells
-  mesh labels  surface          at the nodes of the mesh: field and wall
+  mesh labels  surface          at the nodes of mesh: field and wall
+  identity     ... revision 2, parent revision 1, grew from 1 earlier version
   source       example sweep
-  file         ... kB
+  made         ... with Gamut ...
+  marking      none declared
+  checked      what the file declares; gamut validate checks every value
 $ gamut validate polar.gamut
-no errors, 3 warnings
-  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file may leave such rows out or refuse the file
-  W3 cd: 1 value is missing or not finite, the first at row 17 (counting from 0)
-  W3 cl: 1 value is missing or not finite, the first at row 17 (counting from 0)
+gamut/2: no errors
 ```
 
 `info` prints what `print(study)` prints in Python, and more about the values and
@@ -42,13 +43,16 @@ For `gamut/2`, see [the commands for its files](#gamut2-files).
 
 ## Taking data out
 
+`gamut get` takes a `gamut/1` study. For either format you can
+[write a column to CSV in Python](../inspect.md#read-a-column).
+
 ```console
-$ gamut get polar.gamut mach alpha cl --where "status == converged" -o polar.csv
-wrote polar.csv: mach 17 [1], alpha 17 [degree], cl 17 [1]
-$ gamut get cylinder.gamut cp --zone surface=wall --rows 0:3 -o wall.npy
-wrote wall.npy: cp 3x48 [1]
-$ gamut get polar.gamut --where "mach == 0.7" -o mach07.gamut
-wrote 6 runs to mach07.gamut
+$ gamut get parts.gamut speed gamma --where "speed >= 20" -o speeds.csv
+wrote speeds.csv: speed 6 [m s-1], gamma 6 [m2 s-1]
+$ gamut get parts.gamut p --zone surface=wall --rows 0:3 -o wall.npy
+wrote wall.npy: p 3x48 [Pa]
+$ gamut get parts.gamut --where "speed == 40" -o fast.gamut
+wrote 3 runs to fast.gamut
 ```
 
 - `--where` chooses runs by condition, `--rows` by increasing position

@@ -1,5 +1,8 @@
 # 8. Reading parts
 
+The example chooses `gamut/1` to show its selection expressions.
+Filtering rows with arrays of values works with both formats.
+
 A study file can be much larger than memory. Reads name what they want:
 runs by their values, and nodes or cells by position or by zone.
 

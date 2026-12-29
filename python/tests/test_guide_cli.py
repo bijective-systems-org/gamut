@@ -28,7 +28,7 @@ def test_the_command_line_page_runs(tmp_path, capsys, monkeypatch):
     import gamut
     if pathlib.Path(gamut.__file__).resolve().is_relative_to(package):
         env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(package), env.get("PYTHONPATH")]))
-    for script in ("01_run_table.py", "02_one_mesh.py"):
+    for script in ("01_run_table.py", "02_one_mesh.py", "08_selecting_parts.py"):
         subprocess.run([sys.executable, str(ROOT / "examples" / script)], cwd=tmp_path, env=env,
                        check=True, capture_output=True)
     # The models page's model, for How it works; the example's other files

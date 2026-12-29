@@ -5,8 +5,10 @@ The package is `bijective-gamut` on PyPI, imported as `gamut`
 docstrings, which `help()` shows in Python. The [guide](../guide/README.md)
 includes runnable Python examples. Positions count from 0,
 and a refusal raises `GamutError`, with the rule when one applies.
-`gamut.FORMAT` is the format that `create` writes unless told, `gamut/1`, and
-`gamut.__version__` the version of the core library in use.
+`gamut.create` with `inputs` or `results` writes `gamut/2` by default.
+`gamut.FORMAT` still identifies the earlier format, `gamut/1`. Use
+`study.format` for an open study and `gamut.__version__` for the version
+of the core library in use.
 
 The calls in short:
 

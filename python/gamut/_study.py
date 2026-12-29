@@ -1086,7 +1086,8 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
                           meshes={"wing": {"units": "m", "varies": "points"}}) as study:
             study.add_run({"angle": 2.0, "cl": 0.23}, mesh=grid)
 
-    `format` is "gamut/1", the default, or "gamut/2". If an error ends the block, Gamut tries
+    The new calls write "gamut/2" by default. Use `format="gamut/1"` for an
+    older reader. If an error ends the block, Gamut tries
     to save the runs already accepted. In gamut/2, runs are saved beside the study until
     close. After an interruption, use `gamut.open(path, "a")` and check `study.row_ids`
     before continuing. A study written by column needs a successful close.
@@ -1154,7 +1155,9 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
         raise GamutError("", f"{', '.join(newer)} and {', '.join(older)} belong to two ways to declare a study; use "
                              "inputs, results and meshes for all of it")
     if newer:
-        return new_study(path, format or "gamut/1", inputs=inputs, results=results, meshes=meshes, labels=labels,
+        if format is None:
+            format = _lib.writer_default_format()
+        return new_study(path, format, inputs=inputs, results=results, meshes=meshes, labels=labels,
                          mesh_labels=mesh_labels, constants=constants, axes=axes, frames=frames, notes=notes,
                          n_rows=n_rows, row_ids=row_ids, compression=compression,
                          texts={"writer": writer, "title": title, "license": license, "references": references,

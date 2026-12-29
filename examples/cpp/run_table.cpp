@@ -26,7 +26,7 @@ int main() {
       const double cl = 0.11 * alpha / std::sqrt(1 - mach * mach);  // stand-in for a solver
       const double cd = 0.008 + 0.04 * cl * cl;
       if (mach == 0.8 && alpha == 8)
-        polar.add_run({{"mach", mach}, {"alpha", alpha}, {"status", "failed"}, {"cl", NAN}, {"cd", NAN}});
+        polar.add_run({{"mach", mach}, {"alpha", alpha}, {"status", "failed"}, {"cl", "failed"}, {"cd", "failed"}});
       else
         polar.add_run({{"mach", mach}, {"alpha", alpha}, {"status", "converged"}, {"cl", cl}, {"cd", cd}});
     }

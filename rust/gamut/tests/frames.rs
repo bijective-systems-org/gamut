@@ -52,7 +52,7 @@ fn component(direction: &str, frame: &str, made: Entry) -> Vec<(&'static str, En
     vec![("units", "1".into()), ("component", direction.into()), ("frame", frame.into()), ("reference_values", made)]
 }
 fn with_input(path: &str, name: &str, units: &str, role: &str) -> NewStudy<'static> {
-    let mut s = study::create(path, "gamut/2").unwrap();
+    let mut s = study::create_with_format(path, "gamut/2").unwrap();
     s.input(name, &[("units", units.into()), ("role", role.into())]).unwrap();
     s
 }
@@ -205,7 +205,7 @@ fn axes_that_turn_with_the_run() {
     s.close().unwrap();
 
     let by_column = folder.path("wind_by_column.gamut");
-    let mut s = study::create(&by_column, "gamut/2").unwrap();
+    let mut s = study::create_with_format(&by_column, "gamut/2").unwrap();
     s.n_rows(3).unwrap();
     s.constant("sref", 12.5, "m2").unwrap();
     let column = |mut entries: Vec<(&'static str, Entry)>| {
@@ -362,7 +362,7 @@ fn meshes_with_two_coordinates() {
     assert_eq!((back.point_data["lone"].frame.as_str(), &back.point_data["lone"].directions), ("body", &texts(&["x"])));
 
     let path = folder.path("by_column.gamut");
-    let mut s = study::create(&path, "gamut/2").unwrap();
+    let mut s = study::create_with_format(&path, "gamut/2").unwrap();
     s.n_rows(2).unwrap();
     refused("wall: \"duct\" is not declared as a frame", s.add_mesh("wall", &wall, &placed));
     s.add_frame("duct", &[("cylindrical_axis", "x".into()), ("description", "the outlet at x = 1".into())]).unwrap();
@@ -431,7 +431,7 @@ fn a_mesh_and_its_values_say_the_frame_they_come_from() {
     s.add_run(&run, &[("", &skin)]).unwrap();
     s.close().unwrap();
 
-    let mut s = study::create(&folder.path("old"), "gamut/1").unwrap();
+    let mut s = study::create_with_format(&folder.path("old"), "gamut/1").unwrap();
     s.input("a", &[("units", "1".into()), ("role", "design".into())]).unwrap();
     s.mesh("mesh", "m").unwrap();
     s.result("shear", &[("units", "Pa".into()), ("at", "node".into()), ("vector", up.into())]).unwrap();
@@ -477,7 +477,7 @@ fn what_frames_are_refused_for() {
 
     // gamut/1 has none of it.
     let one = |words: &str, f: &dyn Fn(&mut NewStudy) -> gamut::Result<()>| {
-        let mut s = study::create(&path, "gamut/1").unwrap();
+        let mut s = study::create_with_format(&path, "gamut/1").unwrap();
         refused(&format!("{words}; use format gamut/2"), f(&mut s).and_then(|()| s.start()));
         drop(s);
         let _ = std::fs::remove_file(&path);

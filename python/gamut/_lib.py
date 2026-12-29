@@ -271,6 +271,7 @@ _SIGNATURES: dict[str, tuple[Any, list[Any]]] = {
     "gamut_study_mesh_size": (_I, [_P, _S, _I, _L, *[ctypes.POINTER(t) for t in (_L, _I, _L, _L, _I, _L)], _E]),
     "gamut_study_mesh": (_I, [_P, _S, _I, _L, _L, _I, _L, _L, _P, _P, _P, _P, _P, _P, _E]),
     "gamut_study_mesh_data": (_I, [_P, _S, _S, _PP, _E]),
+    "gamut_writer_default_format": (_S, []),
     "gamut_writer_new": (_I, [_S, _S, _PP, _E]),
     "gamut_writer_set": (_I, [_P, _S, _S, _E]),
     "gamut_writer_note": (_I, [_P, _P, _E]),
@@ -676,6 +677,10 @@ def version() -> str:
 
 def format_string() -> str:
     return _lib.gamut_format().decode()
+
+
+def writer_default_format() -> str:
+    return _lib.gamut_writer_default_format().decode()
 
 
 def iterable(x: Any) -> bool:

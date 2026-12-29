@@ -35,7 +35,9 @@ names the file to replace.
 after an upgrade. If it is set, point it at the 3.0.2 library or unset
 it. `import gamut` warns when the core it loads is older than the package.
 
-Gamut 3 reads and writes `gamut/1` by default. In 3.0 model evaluation
+Gamut 3.1 writes `gamut/2` by default with the new study calls and
+reads both formats. The earlier calls keep their original defaults.
+In 3.0 model evaluation
 changed in every language, and Python no longer converts units. The
 [changelog](reference/changelog.md) lists each breaking change and
 how to update your code.
@@ -65,18 +67,21 @@ NumPy, 1.26 or later, 2.x included. To check the install:
 
 ```bash
 gamut --version
-python -c "import gamut; print(gamut.__version__, gamut.FORMAT)"
+python -c "import gamut; print(gamut.__version__)"
 ```
 
 **xarray and the netCDF tools.** The files are netCDF-4, so xarray and
 the netCDF tools read them without this package. xarray needs a netCDF
 backend beside it, `pip install xarray h5netcdf h5py`.
-`xr.open_dataset("polar.gamut")` gives one `row` per run, with units and
-roles as attributes. Labels arrive as integer codes: code c names entry c
-of the label's table, which `xr.open_dataset("polar.gamut",
-group="categories")` holds. With `h5netcdf` its names are bytes, so
-decode them, `.str.decode("utf-8")`, before comparing. Use these tools to
-read. A file that xarray or netCDF4 has saved again may no longer be a valid
+For the [run table](guide/01-run-tables.md),
+`xr.open_dataset("polar.gamut", engine="h5netcdf")` gives one `row` per
+run, with units and roles as attributes. The `status` column holds integer
+codes. Its `gamut_labels` attribute reads `converged/failed`, so 0 means
+`converged` and 1 means `failed`. Other studies can store the names in a
+separate table. Use `study.values("status")` with `gamut.open` to read
+the names in either format.
+
+Use xarray and the netCDF tools to read. A file that xarray or netCDF4 has saved again may no longer be a valid
 Gamut file, for they store text and missing values their own way, and
 `gamut validate` lists what it breaks. To keep a changed study, write the
 arrays with `gamut.create`.
@@ -114,8 +119,8 @@ python -I -c "import importlib.metadata as m, gamut; from gamut import exchange;
 ```
 
 Expect `3.0.2 3.0.2 gamut/1 gamut/2`. The first two values identify the
-Python package and its core. The last two are the default format and the
-other one ([Python reference](reference/python.md)).
+Python package and its core. The last two identify the two formats the
+library supports ([Python reference](reference/python.md)).
 
 ///
 

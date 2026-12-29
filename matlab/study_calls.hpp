@@ -940,6 +940,10 @@ class Calls {
 
   bool write(const std::string& cmd, int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     const auto arg = [&](int i) -> const mxArray* { return i < nrhs ? prhs[i] : nullptr; };
+    if (cmd == "writer_default_format") {
+      plhs[0] = mxCreateString(gamut_writer_default_format());
+      return true;
+    }
     if (cmd == "writer_new") {   // path, format
       plhs[0] = new_handle();
       const std::string path = text(arg(1), "the path"), format = text(arg(2), "format");

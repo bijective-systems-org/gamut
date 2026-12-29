@@ -363,7 +363,7 @@ void test_missing_values() {
   CHECK(refused("a holds NaN, and an input is a number", [&] { s.add_run({{"a", nan}, {"cl", 1.0}, {"cp", cp}, {"u", u}}, m); }));
   s.add_run(run, m, {}, {{"cl", "failed"}, {"cp", "failed"}, {"u", "failed"}});
   s.close();
-  gamut::NewStudy one = gamut::create_study("x.gamut");
+  gamut::NewStudy one = gamut::create_study("x.gamut", "gamut/1");
   one.result("cl", "1");
   CHECK(refused("gamut/1 has no place for why a value is missing", [&] { one.add_run({{"cl", nan}}, {}, {{"cl", "failed"}}); }));
 
@@ -448,7 +448,7 @@ void test_runs_without_a_mesh() {
 
   CHECK(refused("the same in every run", [&] { declared("x.gamut", nullptr).add_run(run, "failed"); }));
   CHECK(refused("Declare varies as \"mesh\"", [&] { declared("x.gamut", "points").add_run(run, "failed"); }));
-  gamut::NewStudy one = gamut::create_study("x.gamut");
+  gamut::NewStudy one = gamut::create_study("x.gamut", "gamut/1");
   one.mesh("mesh", {{"units", "m"}, {"varies", "mesh"}});
   CHECK(refused("gamut/1 has no place for a run without a mesh", [&] { one.add_run({}, "failed"); }));
 
@@ -1464,7 +1464,7 @@ void test_adding_runs() {
   for (const char* varies : {static_cast<const char*>(nullptr), "points", "mesh"}) {
     const std::string path = fresh("grown.gamut"), whole = fresh("whole.gamut");
     {
-      gamut::NewStudy s = gamut::create_study(path);
+      gamut::NewStudy s = gamut::create_study(path, "gamut/1");
       declare(s, "mesh", varies);
       add_runs(s, varies, {0, 1});
       s.close();
@@ -1484,7 +1484,7 @@ void test_adding_runs() {
     more.close();
     CHECK(refused("closed", [&] { more.add_run({}); }));
     {
-      gamut::NewStudy s = gamut::create_study(whole);
+      gamut::NewStudy s = gamut::create_study(whole, "gamut/1");
       declare(s, "mesh", varies);
       add_runs(s, varies, {0, 1, 2, 3});
     }                                                  // not closed, and keeps its runs
@@ -1567,7 +1567,7 @@ void test_types_of_a_mesh() {
   const double tenth = 0.1;
   for (const char* dtype : {"float32", "float64"}) {
     const std::string path = fresh("points.gamut");
-    gamut::NewStudy s = gamut::create_study(path);
+    gamut::NewStudy s = gamut::create_study(path, "gamut/1");
     s.result("cl", "1");
     s.mesh("mesh", {{"units", "m"}, {"varies", "points"}, {"dtype", dtype}});
     s.add_run({{"cl", 1.0}}, wing(tenth, 0));
@@ -1625,7 +1625,7 @@ void test_moved() {
   static_assert(!std::is_copy_constructible_v<gamut::OpenStudy> && !std::is_copy_constructible_v<gamut::NewStudy>);
   static_assert(std::is_nothrow_move_constructible_v<gamut::OpenStudy> && std::is_nothrow_move_assignable_v<gamut::NewStudy>);
   const std::string path = fresh("moved.gamut"), other = fresh("other.gamut");
-  gamut::NewStudy a = gamut::create_study(path, "gamut/2"), c = gamut::create_study(other);
+  gamut::NewStudy a = gamut::create_study(path), c = gamut::create_study(other, "gamut/1");
   a.input("a", {{"units", "1"}, {"role", "design"}});
   gamut::NewStudy b = std::move(a);
   CHECK(refused("closed", [&] { a.add_run({{"a", 1.0}}); }));        // NOLINT: what was moved from is refused
@@ -1638,6 +1638,7 @@ void test_moved() {
   b.add_run({{"a", 3.0}});
   b.close();
   gamut::OpenStudy r = gamut::open_study(path), q = gamut::open_study(other);
+  CHECK(r.format() == "gamut/2" && q.format() == "gamut/1");
   r = std::move(q);
   CHECK(r.values("a").values == (Reals{2, 3}) && refused("closed", [&] { q.values("a"); }) && refused("closed", [&] { q.describe(); }));
   gamut::OpenStudy& self = r;

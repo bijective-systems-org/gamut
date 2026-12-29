@@ -53,7 +53,7 @@ place holds names that no field can have, such as `p-mean`.
 
 | Setting | Meaning |
 |---|---|
-| `format` | `"gamut/1"`, the default, or `"gamut/2"` |
+| `format` | `"gamut/2"` by default. Use `"gamut/1"` for an older reader. |
 | `source`, `title`, `license`, `references`, `portionMarking` | Texts about the file. `source` says where the numbers come from, such as your program |
 | `generalisationGroup` | A label of the role `group` |
 | `compression` | `true`, `false` or a level from 0 to 9 |

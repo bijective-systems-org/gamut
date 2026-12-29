@@ -244,14 +244,23 @@ for format = {'gamut/1', 'gamut/2'}
     delete(bad);
 end
 
+% A new declaration uses the same default as the other languages.
+study = gamut.create(bad, results=struct('cl', '1'));
+study.addRun(struct('cl', 0.25));
+study.close();
+study = gamut.open(bad);
+ok(strcmp(study.format, 'gamut/2') && study.values('cl') == 0.25, 'the new calls write gamut/2');
+study.close();
+delete(bad);
+
 % What a format has no place for.
 results = {'results', s('y', '1')};
-refused(ok, 'wing', @() gamut.create(bad, results{:}, 'meshes', s('wing', 'm')));
+refused(ok, 'wing', @() gamut.create(bad, 'format', 'gamut/1', results{:}, 'meshes', s('wing', 'm')));
 refused(ok, 'writer', @() gamut.create(bad, 'scalars', s('y', '1')));
 refused(ok, 'gamut/3', @() gamut.create(bad, 'format', 'gamut/3', results{:}));
-refused(ok, 'gamut/2', @() gamut.create(bad, 'nRows', 3));
+refused(ok, 'gamut/2', @() gamut.create(bad, 'format', 'gamut/1', 'nRows', 3));
 refused(ok, 'no setting "forReader"', @() gamut.create(bad, results{:}, 'forReader', '3.0'));
-refused(ok, 'longName', @() gamut.create(bad, 'results', s('y', s('units', '1', 'longName', 'Y'))));
+refused(ok, 'longName', @() gamut.create(bad, 'format', 'gamut/1', 'results', s('y', s('units', '1', 'longName', 'Y'))));
 two = {'format', 'gamut/2'};
 refused(ok, 'one list', @() gamut.create(bad, two{:}, 'rowIds', [1 2; 3 4]));
 refused(ok, 'nRows is 3 and rowIds has 2', @() gamut.create(bad, two{:}, 'nRows', 3, 'rowIds', [1 2]));
@@ -259,7 +268,7 @@ refused(ok, 'one list', @() gamut.create(bad, two{:}, results{:}, 'axes', s('f',
 refused(ok, 'an axis is', @() gamut.create(bad, two{:}, results{:}, 'axes', s('f', [1 2])));
 refused(ok, 'order', @() gamut.create(bad, two{:}, 'meshes', s('w', 'm'), ...
     'results', s('u', s('units', '1', 'at', 'node', 'vector', ["y" "x"]))));
-study = gamut.create(bad, results{:});
+study = gamut.create(bad, 'format', 'gamut/1', results{:});
 refused(ok, 'leave rowId out', @() study.addRun(s('y', 1), 'rowId', 7));
 study.close();
 delete(bad);
@@ -742,7 +751,7 @@ for varies = {'', 'points', 'mesh'}
     path = fullfile(tmp, 'added.gamut');
     whole = fullfile(tmp, 'whole.gamut');
     values = @(k) s('a', k, 'n', int64(2)^53 + k, 'w', k * [1 2 3], 'cl', k, 's', sprintf('s%d', k));
-    study = gamut.create(path, declared{:});
+    study = gamut.create(path, 'format', 'gamut/1', declared{:});
     for k = 0:1
         study.addRun(values(k), mesh=moving(k, varies{1}));
         copyfile(path, whole);               % each run is on the disk, whatever ends the program
@@ -781,7 +790,7 @@ for varies = {'', 'points', 'mesh'}
     study.close();
     study.close();
     refused(ok, '', @() study.addRun(values(6), mesh=moving(6, varies{1})));
-    study = gamut.create(whole, declared{:});
+    study = gamut.create(whole, 'format', 'gamut/1', declared{:});
     for k = 0:5
         run = values(k);
         if k == 3, run.cl = NaN; end
@@ -883,7 +892,7 @@ for given = {{'', 'single', false}, {'', 'double', true}, {'double', 'single', t
     path = fullfile(tmp, 'points.gamut');
     shape = struct('units', 'm', 'varies', 'points');
     if ~isempty(type), shape.dtype = type; end
-    study = gamut.create(path, results=struct('cl', '1'), meshes=struct('mesh', shape));
+    study = gamut.create(path, format="gamut/1", results=struct('cl', '1'), meshes=struct('mesh', shape));
     study.addRun(struct('cl', 1), mesh=quad(0, first));
     if holds
         study.addRun(struct('cl', 1), mesh=quad(0.1, 'double'));
@@ -1067,7 +1076,7 @@ ok(count(said, '7 values of cl and cp are NaN without a reason, first in run 1')
 study = gamut.open(path);
 ok(isequal(study.reasons('cp'), ["" x "" x; x x x x]) && isequal(study.reasons('cl'), [x; ""]), 'and are unspecified');
 study.close();
-study = gamut.create([path '1'], results=struct('cl', '1'));
+study = gamut.create([path '1'], format="gamut/1", results=struct('cl', '1'));
 no('gamut/1 has no place for why a value is missing', @() study.addRun(struct('cl', NaN), reasons=struct('cl', 'failed')));
 study.addRun(struct('cl', NaN));
 study.close();

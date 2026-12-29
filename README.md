@@ -79,7 +79,7 @@ print("cl:", " ".join(f"{value:.2f}" for value in lift))
 ```
 
 ```text
-Study 'first.gamut' (gamut/1)
+Study 'first.gamut' (gamut/2)
   rows      3, IDs 0, 1, 2
   inputs    alpha  degree  one per row, condition
   results   cl     1       one per row
@@ -122,9 +122,10 @@ ring.plot(scalars="cp", cpos="xy")
 [One mesh](https://bijective-systems-org.github.io/gamut/guide/02-one-mesh.html)
 has the whole program and the plot.
 
-A study with several meshes in one run, values over frequency or reasons for missing
-values is stored in a second format, `gamut/2`, with the same calls
-([two formats](https://bijective-systems-org.github.io/gamut/concepts/formats.html)).
+New studies use `gamut/2`. A run can have several meshes, values over
+frequency and a reason for each missing value. You can still open
+`gamut/1` files. For an older reader, choose
+[`format="gamut/1"`](https://bijective-systems-org.github.io/gamut/concepts/formats.html).
 
 For a full study, see the
 [capsule aeroheating dataset](https://huggingface.co/datasets/bijective/capsule-aeroheating).

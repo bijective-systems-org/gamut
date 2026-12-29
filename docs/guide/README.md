@@ -24,8 +24,9 @@ field and plots one run. Then pick the example that fits your study.
 | | [Studies larger than memory](large-studies.md) | data written by column, each field in parts, and read a part at a time | Python |
 | | [Models, predictions and revisions](exchange.md) | results that arrive later, and models that take or give fields | Python |
 
-Examples 1 to 10 write `gamut/1`, the default format, and the others
-`gamut/2`. The calls are the same. For irregular data, such as several meshes in a
+New studies use `gamut/2`. Examples 7 to 9 choose `gamut/1` for the
+earlier model, selection and extraction calls. The VTK folder tools
+also use `gamut/1`. For irregular data, such as several meshes in a
 run, values over axes or gaps with a reason, start with
 [several meshes](11-several-meshes.md) and [missing values](12-missing-values.md).
 [Two formats](../concepts/formats.md) says which format to choose.

@@ -11,7 +11,7 @@ include(joinpath(@__DIR__, "_cylinder.jl"))
 points, cells, t, r = ring()
 surface = [ρ == minimum(r) ? "wall" : "field" for ρ in r]
 cylinder = GamutFile.Mesh(points, cells; point_data=(; surface))
-GamutFile.create("parts.gamut"; source="example parts",
+GamutFile.create("parts.gamut"; format="gamut/1", source="example parts",
                  inputs=(gamma=(units="m2 s-1", role="condition"),
                          speed=(units="m s-1", role="condition")),
                  labels=(status=(role="status", categories=["converged", "failed"]),),

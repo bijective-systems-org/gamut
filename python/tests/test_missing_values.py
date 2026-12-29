@@ -53,7 +53,7 @@ def test_by_column_as_a_word_or_a_code(tmp_path):
 
 
 def test_gamut1_has_no_place_for_it(tmp_path):
-    with gamut.create(tmp_path / "s.gamut", inputs={"alpha": {"units": "degree", "role": "condition"}}, results={"cl": "1"}) as study:
+    with gamut.create(tmp_path / "s.gamut", format="gamut/1", inputs={"alpha": {"units": "degree", "role": "condition"}}, results={"cl": "1"}) as study:
         refused("gamut/1 has no place for why a value is missing", study.add_run, {"alpha": 1.0, "cl": "not applicable"})
         study.add_run({"alpha": 1.0, "cl": NAN})
     assert gamut.open(tmp_path / "s.gamut").reasons("cl").tolist() == ["unspecified"]
@@ -178,7 +178,7 @@ def test_reasons_that_do_not_fit_the_values(tmp_path):
         with pytest.raises(TypeError, match="reasons gives those of each result by its name"):
             study.add_run(run, mesh=square(2), reasons="failed")
         study.add_run(run, mesh=square(2), reasons={"cp": "failed"})
-    with gamut.create(tmp_path / "one.gamut", inputs={"alpha": {"units": "degree", "role": "condition"}}, results={"cl": "1"}) as study:
+    with gamut.create(tmp_path / "one.gamut", format="gamut/1", inputs={"alpha": {"units": "degree", "role": "condition"}}, results={"cl": "1"}) as study:
         refused("gamut/1 has no place for why a value is missing", study.add_run, {"alpha": 1.0, "cl": NAN}, reasons={"cl": "failed"})
         study.add_run({"alpha": 1.0, "cl": NAN})
 
@@ -288,7 +288,7 @@ def test_where_every_run_has_the_points(tmp_path):
                           results={"p": {"units": "Pa", "at": "node"}}, meshes={"part": {"units": "m", "varies": varies}}) as study:
             refused(words, study.add_run, {"a": 1.0}, mesh="failed")
             study.add_run({"a": 1.0, "p": np.ones(4)}, mesh=square(2))
-    with gamut.create(tmp_path / "one.gamut", inputs={"a": {"units": "1", "role": "design"}}, results={"p": {"units": "Pa", "at": "node"}},
+    with gamut.create(tmp_path / "one.gamut", format="gamut/1", inputs={"a": {"units": "1", "role": "design"}}, results={"p": {"units": "Pa", "at": "node"}},
                       meshes={"mesh": {"units": "m", "varies": "mesh"}}) as study:
         refused("gamut/1 has no place for a run without a mesh", study.add_run, {"a": 1.0}, mesh="failed")
         study.add_run({"a": 1.0, "p": np.ones(4)}, mesh=square(2))

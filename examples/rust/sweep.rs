@@ -6,7 +6,7 @@ use gamut::study;
 fn main() -> Result<(), gamut::Error> {
     let runs = [(0.0, 0.0), (2.0, 0.22), (4.0, 0.44)]; // alpha, cl
 
-    let mut sweep = study::create("first.gamut", "gamut/1")?;
+    let mut sweep = study::create("first.gamut")?;
     sweep.set("source", "example sweep")?;
     sweep.input("alpha", &[("units", "degree".into()), ("role", "condition".into())])?;
     sweep.result("cl", "1")?;

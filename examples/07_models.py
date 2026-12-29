@@ -16,7 +16,7 @@ import numpy as np
 import gamut
 
 # Training sweep with six converged runs and one failed run.
-with gamut.create("training_sweep.gamut", source="example sweep",
+with gamut.create("training_sweep.gamut", format="gamut/1", source="example sweep",
                   inputs={"alpha": {"units": "degree", "role": "condition"}},
                   labels={"status": {"role": "status", "categories": ["converged", "failed"]}},
                   results={"cl": "1"}) as study:

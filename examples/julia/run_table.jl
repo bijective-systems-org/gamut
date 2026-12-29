@@ -18,7 +18,7 @@ GamutFile.create("polar.gamut"; source="example sweep",
         cl = 0.11 * alpha / sqrt(1 - mach^2)          # stand-in for a solver
         cd = 0.008 + 0.04 * cl^2
         if mach == 0.8 && alpha == 8
-            GamutFile.add_run!(study, (; mach, alpha, status="failed", cl=NaN, cd=NaN))
+            GamutFile.add_run!(study, (; mach, alpha, status="failed", cl="failed", cd="failed"))
         else
             GamutFile.add_run!(study, (; mach, alpha, status="converged", cl, cd))
         end

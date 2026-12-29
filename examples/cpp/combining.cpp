@@ -15,7 +15,7 @@
 #include <gamut/study.hpp>
 
 void sweep(const std::string& path, const std::vector<double>& machs) {
-  auto study = gamut::create_study(path);
+  auto study = gamut::create_study(path, "gamut/1");
   study.set("source", "example sweep");
   study.input("mach", {{"units", "1"}, {"role", "condition"}});
   study.label("status", {{"role", "status"}, {"categories", {"converged", "failed"}}});

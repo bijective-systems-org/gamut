@@ -11,7 +11,7 @@ its storage foundations. The comparison with another simulation format is
 about the data model and the operations it offers; a custom HDF5 layout
 is a storage baseline, not another simulation standard.
 
-This page describes `gamut/1`, the default format. `gamut/2` adds several
+This page describes `gamut/1`. The default for new studies, `gamut/2`, adds several
 meshes in one run, axes such as frequency, and model contracts and
 predictions. [Two formats](concepts/formats.md) compares them.
 

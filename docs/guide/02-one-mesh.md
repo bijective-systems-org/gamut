@@ -88,7 +88,7 @@ sweep.close();
 
 ```rust
 ring.point_data.insert("surface".into(), surface.into());
-let mut sweep = study::create("cylinder.gamut", "gamut/1")?;
+let mut sweep = study::create("cylinder.gamut")?;
 sweep.set("source", "example sweep")?;
 sweep.input("gamma", &[("units", "m2 s-1".into()), ("role", "condition".into())])?;
 sweep.result("cp", &[("units", "1".into()), ("at", "node".into())])?;
@@ -139,8 +139,8 @@ stands for the solver, returning `cp` at every node.
 
 ## Adding runs
 
-Give a result that a run lacks as NaN. A run without fields and mesh, as in a table, may also leave the
-result out: it is then stored as NaN, with a message.
+Supply every declared result. For a missing result, give NaN or, in
+`gamut/2`, the [reason it is missing](12-missing-values.md).
 
 Open the study again to add a ninth run. The mesh is already in the file,
 so you can omit it when every run shares it. This works in both formats.
@@ -343,7 +343,7 @@ alone, where every run has the same.
   chunk holds many whole runs; on a mesh of more than about 32000 nodes it
   holds part of one run, so a region of every run reads a small part of
   the file ([benchmarks](../benchmarks.md)).
-- With `format="gamut/2"`, the mesh can have a name of its own.
+- In `gamut/2`, the mesh can have a name of its own.
   Closing the study after adding runs replaces the file with a new revision.
   See [how to resume a stopped writer](../concepts/formats.md#a-long-sweep).
 

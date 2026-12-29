@@ -173,7 +173,11 @@ GAMUT_API int gamut_study_mesh_data(const gamut_study* s, const char* mesh, cons
  * mesh that moved where it was declared fixed. */
 typedef struct gamut_writer gamut_writer;
 
-/* format is "gamut/1" or "gamut/2".  path must be free.  Nothing is written
+/* The default for the study writer, "gamut/2". Static storage. The earlier
+ * gamut_create and gamut_format calls still refer to gamut/1. */
+GAMUT_API const char* gamut_writer_default_format(void);
+/* format is "gamut/1", "gamut/2" or NULL for the default.
+ * path must be free. Nothing is written
  * before the first call after the declarations. */
 GAMUT_API int gamut_writer_new(const char* path, const char* format, gamut_writer** out,
                                gamut_error* err);

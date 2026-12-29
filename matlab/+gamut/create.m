@@ -8,7 +8,7 @@ function s = create(path, varargin)
 %       study.addRun(struct('angle', 2, 'cl', 0.22), mesh=wing);
 %       study.close();
 %
-%   format is "gamut/2" or, unless given, "gamut/1", which has one mesh, called
+%   format defaults to "gamut/2". Use "gamut/1" for an older reader. It has one mesh, called
 %   "mesh". The study is a gamut.NewStudy: give it the runs with addRun and close
 %   it. gamut/2 saves each run beside the study until close. After an interruption,
 %   use gamut.open(path, mode="a") and check study.rowIds before continuing.

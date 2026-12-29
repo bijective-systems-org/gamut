@@ -22,23 +22,22 @@ where they are made, not when someone else opens the file.
 
 ## Checked when received
 
-`gamut validate` checks a file from anywhere, written by any tool. For a
-`gamut/1` file it reports every finding it can decide at once:
+`gamut validate` checks a file from anywhere, written by any tool. These two studies use `gamut/2`.
 
 ```console
 $ gamut validate polar.gamut
-no errors, 3 warnings
-  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file may leave such rows out or refuse the file
-  W3 cd: 1 value is missing or not finite, the first at row 17 (counting from 0)
-  W3 cl: 1 value is missing or not finite, the first at row 17 (counting from 0)
+gamut/2: no errors
 $ gamut validate cylinder.gamut
-no errors, no warnings
+gamut/2: no errors
 ```
 
-The run that failed in [the first example](../guide/01-run-tables.md) is
-reported, so whoever receives the file sees it without being told. A row
-in a finding is a position in the file, counted from 0. An array of more
-than 2²⁶ values is reported (W11) rather than checked value by
+The [wing study](../guide/01-run-tables.md) includes a failed run.
+It is valid because the missing coefficients and their reasons are
+recorded. Read the status label to find the failed run.
+
+For a `gamut/1` file, validation reports all findings it can decide
+together. A row in a finding is a position in the file, counted from 0.
+An array of more than 2²⁶ values is reported (W11) rather than checked value by
 value. `validate` is
 also a call in every language, and `gamut validate --json` gives the
 findings to a script. Readers make the checks a read needs on what they
@@ -68,9 +67,9 @@ version 3.0 carries a marker that names the version it needs, such as
 `NEEDS_GAMUT_3.1_OR_LATER`, and an older reader refuses it. Nothing is
 ignored: a reader refuses anything that the file's version does not define.
 
-The version of the format is not the version of the libraries: Gamut 2
-writes and reads `gamut/1` files, the same files Gamut 1 wrote. Gamut 3
-still does so by default, and writes `gamut/2` when asked. `gamut.open`,
+Gamut 1 and Gamut 2 wrote `gamut/1` files. Gamut 3 reads both formats.
+The study calls introduced in 3.1 write `gamut/2` by default. The earlier
+calls keep their original format. `gamut.open`,
 `gamut info` and `gamut validate` choose the reader from the file. Files from
 the earlier `gamut-draft/2` prototype are refused. Every 3.x release reads
 all versions of `gamut/2` before it, and later major releases do so for at

@@ -10,7 +10,7 @@
 use gamut::study::{self, row};
 
 fn main() -> Result<(), gamut::Error> {
-    let mut ensemble = study::create("uncertain.gamut", "gamut/1")?;
+    let mut ensemble = study::create("uncertain.gamut")?;
     ensemble.set("source", "example ensemble")?;
     ensemble.input("alpha", &[("units", "degree".into()), ("role", "condition".into())])?;
     ensemble.result("cl", "1")?;

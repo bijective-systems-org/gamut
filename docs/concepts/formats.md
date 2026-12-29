@@ -1,14 +1,18 @@
 # Two formats
 
 A Gamut study is stored in one of two formats, `gamut/1` or `gamut/2`.
-The same calls write, print and read both, so a program that reads one
-reads the other. The format is chosen when a study is created:
-`gamut.create` writes `gamut/1` unless it is given `format="gamut/2"`.
-`gamut.open` opens either.
+`gamut.open` reads either. Opening a file leaves its format unchanged.
+The new study calls in Gamut 3.1 write `gamut/2` by default. The earlier
+calls with `parameters`, `scalars` or `fields` still write `gamut/1`.
 
 ## Which one to choose
 
-Start with `gamut/1`. Choose `gamut/2` for any of these:
+Use `gamut/2` for new studies. If a recipient needs `gamut/1`, choose
+`format="gamut/1"` in Python, Julia or MATLAB,
+`gamut::create_study(path, "gamut/1")` in C++ or
+`study::create_with_format(path, "gamut/1")?` in Rust.
+
+Choose `gamut/2` when you need any of these:
 
 - several [meshes in one run](../guide/11-several-meshes.md), such as a wing and a set of probes
 - values over axes, such as frequency or the [directions of a force](../guide/11-several-meshes.md#say-where-the-axes-point)

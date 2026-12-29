@@ -15,7 +15,7 @@ for mach = [0.6 0.7 0.8]
         cl = 0.11 * alpha / sqrt(1 - mach^2);           % stand-in for a solver
         cd = 0.008 + 0.04 * cl^2;
         if mach == 0.8 && alpha == 8
-            study.addRun(struct('mach', mach, 'alpha', alpha, 'status', 'failed', 'cl', NaN, 'cd', NaN));
+            study.addRun(struct('mach', mach, 'alpha', alpha, 'status', 'failed', 'cl', 'failed', 'cd', 'failed'));
         else
             study.addRun(struct('mach', mach, 'alpha', alpha, 'status', 'converged', 'cl', cl, 'cd', cd));
         end

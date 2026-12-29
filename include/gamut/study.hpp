@@ -851,7 +851,7 @@ struct Counts {
 // far. A study written by column needs an explicit close.
 class NewStudy {
  public:
-  explicit NewStudy(const std::string& path, const std::string& format = "gamut/1")
+  explicit NewStudy(const std::string& path, const std::string& format = gamut_writer_default_format())
       : path_(path) {
     call([&](gamut_error* e) { return gamut_writer_new(detail::text(path), detail::text(format), &w_, e); });
   }
@@ -1395,7 +1395,7 @@ class NewStudy {
 
 // A new study at a path that is free, in "gamut/1" or "gamut/2".  gamut/1 has each
 // run on the disk at once; gamut/2 writes its file when the study is closed.
-inline NewStudy create_study(const std::string& path, const std::string& format = "gamut/1") {
+inline NewStudy create_study(const std::string& path, const std::string& format = gamut_writer_default_format()) {
   return NewStudy(path, format);
 }
 // Add runs to a study of either format. A mesh shared by all runs is already

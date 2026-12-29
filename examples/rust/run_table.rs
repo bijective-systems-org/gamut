@@ -7,7 +7,7 @@
 use gamut::study::{self, rows};
 
 fn main() -> Result<(), gamut::Error> {
-    let mut polar = study::create("polar.gamut", "gamut/1")?;
+    let mut polar = study::create("polar.gamut")?;
     polar.set("source", "example sweep")?;
     polar.set("title", "Wing A polar")?;
     polar.input("mach", &[("units", "1".into()), ("role", "condition".into())])?;
@@ -21,9 +21,9 @@ fn main() -> Result<(), gamut::Error> {
             let cl = 0.11 * alpha / (1.0 - mach * mach).sqrt(); // stand-in for a solver
             let cd = 0.008 + 0.04 * cl * cl;
             let (status, cl, cd) =
-                if mach == 0.8 && alpha == 8.0 { ("failed", f64::NAN, f64::NAN) } else { ("converged", cl, cd) };
+                if mach == 0.8 && alpha == 8.0 { ("failed", "failed".into(), "failed".into()) } else { ("converged", cl.into(), cd.into()) };
             polar.add_run(&[("mach", mach.into()), ("alpha", alpha.into()), ("status", status.into()),
-                            ("cl", cl.into()), ("cd", cd.into())], &[])?;
+                            ("cl", cl), ("cd", cd)], &[])?;
         }
     }
     polar.close()?;

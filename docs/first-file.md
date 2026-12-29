@@ -1,7 +1,9 @@
 # First file
 
 If someone sent you a file, start with [Inspect a file](inspect.md).
-To make a study, choose your language below.
+To make a study, choose your language below. These examples write
+`gamut/2`, the default for new studies in Gamut 3.1. If your recipient
+uses older software, [check which format it reads](concepts/formats.md).
 
 ## Write and read three runs
 
@@ -216,7 +218,7 @@ use gamut::study;
 fn main() -> Result<(), gamut::Error> {
     let runs = [(0.0, 0.0), (2.0, 0.22), (4.0, 0.44)]; // alpha, cl
 
-    let mut sweep = study::create("first.gamut", "gamut/1")?;
+    let mut sweep = study::create("first.gamut")?;
     sweep.set("source", "example sweep")?;
     sweep.input("alpha", &[("units", "degree".into()), ("role", "condition".into())])?;
     sweep.result("cl", "1")?;
@@ -244,7 +246,7 @@ Each program prints what the file holds, then one lift coefficient per run, in
 order.
 
 ```text
-Study 'first.gamut' (gamut/1)
+Study 'first.gamut' (gamut/2)
   rows      3, IDs 0, 1, 2
   inputs    alpha  degree  one per row, condition
   results   cl     1       one per row
@@ -263,14 +265,17 @@ any of these languages. Run these commands in the folder with `first.gamut`.
 
 ```console
 $ gamut info first.gamut
-Study 'first.gamut' (gamut/1)
+Study 'first.gamut' (gamut/2, version 3.1)
   rows      3, IDs 0, 1, 2
-  inputs    alpha  degree  one per row, condition; values 0 to 4
+  inputs    alpha  degree  one per row, condition
   results   cl     1       one per row
   source    example sweep
-  file      ... kB
+  identity  ... revision 1
+  made      ... with Gamut ...
+  marking   none declared
+  checked   what the file declares; gamut validate checks every value
 $ gamut validate first.gamut
-no errors, no warnings
+gamut/2: no errors
 ```
 
 Each line gives a name, its unit and where its values belong. Use the name

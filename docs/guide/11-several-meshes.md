@@ -222,7 +222,7 @@ for (int64_t row = 0; row < study.n_rows(); ++row) {
 /// tab | Rust
 
 ```rust
-let mut forces = study::create("forces.gamut", "gamut/2")?;
+let mut forces = study::create("forces.gamut")?;
 forces.input("alpha", &[("units", "degree".into()), ("role", "condition".into()),
                         ("description", "Angle of attack, positive nose up".into())])?;
 forces.axis("body", &[("labels", ["x aft", "y starboard", "z up"].into())])?;

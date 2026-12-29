@@ -44,7 +44,7 @@ fn main() -> Result<(), gamut::Error> {
     let surface: Vec<&str> = (0..N_NODES).map(|k| if k < N_THETA { "wall" } else { "field" }).collect();
 
     ring.point_data.insert("surface".into(), surface.into());
-    let mut sweep = study::create("cylinder.gamut", "gamut/1")?;
+    let mut sweep = study::create("cylinder.gamut")?;
     sweep.set("source", "example sweep")?;
     sweep.input("gamma", &[("units", "m2 s-1".into()), ("role", "condition".into())])?;
     sweep.result("cp", &[("units", "1".into()), ("at", "node".into())])?;

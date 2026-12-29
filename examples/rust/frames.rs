@@ -18,7 +18,7 @@ fn wind_axes(alpha: f64) -> ([f64; 3], [f64; 3]) {
 }
 
 fn one_force() -> gamut::Result<()> {
-    let mut one = study::create("one_force.gamut", "gamut/2")?;
+    let mut one = study::create("one_force.gamut")?;
     one.frame("body", "x aft, y to starboard, z up, origin at the nose")?;
     one.input("alpha", &[("units", "degree".into()), ("role", "condition".into())])?;
     one.result("force", &[("units", "N".into()), ("vector", ["x", "y", "z"].into()), ("frame", "body".into())])?;
@@ -32,7 +32,7 @@ fn one_force() -> gamut::Result<()> {
 }
 
 fn coefficient() -> gamut::Result<()> {
-    let mut one = study::create("coefficient.gamut", "gamut/2")?;
+    let mut one = study::create("coefficient.gamut")?;
     one.input("alpha", &[("units", "degree".into()), ("role", "condition".into())])?;
     one.input("q", &[("units", "Pa".into()), ("role", "condition".into())])?;
     one.constant("sref", 12.5, "m2")?;
@@ -49,7 +49,7 @@ fn coefficient() -> gamut::Result<()> {
 }
 
 fn wing() -> gamut::Result<()> {
-    let mut wing = study::create("wing.gamut", "gamut/2")?;
+    let mut wing = study::create("wing.gamut")?;
     wing.frame("body", "x aft, y to starboard, z up, origin at the nose")?;
     wing.frame("wind", &[("parent", "body".into()), ("origin", "same".into()),
                          ("axes", [("x", "drag_direction"), ("z", "lift_direction")].into())])?;
@@ -91,7 +91,7 @@ fn store() -> gamut::Result<()> {
         cell_connectivity: vec![0, 1, 2],
         ..Default::default()
     };
-    let mut falling = study::create("store.gamut", "gamut/2")?;
+    let mut falling = study::create("store.gamut")?;
     falling.frame("aircraft", "x aft, y to starboard, z up, origin at the nose")?;
     falling.frame("store", &[("parent", "aircraft".into()), ("origin", "store_position".into()),
                              ("axes", [("x", "store_x"), ("y", "same"), ("z", "store_z")].into())])?;

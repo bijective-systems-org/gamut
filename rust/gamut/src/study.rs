@@ -1408,12 +1408,21 @@ fn held<T>(name: &str, a: &Array<T>) -> Result<Vec<i64>> {
     Ok(a.shape.iter().map(|&d| count(d)).collect())
 }
 
-/// A new study at a path that is free, in "gamut/1" or "gamut/2". gamut/1 has each
-/// run on the disk at once; gamut/2 writes its file when the study is closed.
-pub fn create(path: &str, format: &str) -> Result<NewStudy<'static>> {
+/// Create a gamut/2 study. Close it to write the completed file.
+pub fn create(path: &str) -> Result<NewStudy<'static>> {
+    new_study(path, None)
+}
+
+/// Choose "gamut/1" for an older reader, or "gamut/2".
+pub fn create_with_format(path: &str, format: &str) -> Result<NewStudy<'static>> {
+    new_study(path, Some(format))
+}
+
+fn new_study(path: &str, format: Option<&str>) -> Result<NewStudy<'static>> {
     let mut s = NewStudy::made(path);
-    let (path, format) = (c(path)?, c(format)?);
-    call(|e| unsafe { y::gamut_writer_new(path.as_ptr(), format.as_ptr(), &mut s.w, e) })?;
+    let (path, format) = (c(path)?, format.map(c).transpose()?);
+    let selected = format.as_ref().map_or(ptr::null(), |f| f.as_ptr());
+    call(|e| unsafe { y::gamut_writer_new(path.as_ptr(), selected, &mut s.w, e) })?;
     Ok(s)
 }
 

@@ -21,7 +21,7 @@ with gamut.create("polar.gamut", source="example sweep",
             cl = 0.11 * alpha / np.sqrt(1 - mach**2)        # stand-in for a solver
             cd = 0.008 + 0.04 * cl**2
             if mach == 0.8 and alpha == 8:
-                study.add_run({"mach": mach, "alpha": alpha, "status": "failed", "cl": np.nan, "cd": np.nan})
+                study.add_run({"mach": mach, "alpha": alpha, "status": "failed", "cl": "failed", "cd": "failed"})
             else:
                 study.add_run({"mach": mach, "alpha": alpha, "status": "converged", "cl": cl, "cd": cd})
 

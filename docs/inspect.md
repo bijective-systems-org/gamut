@@ -19,28 +19,43 @@ For a script, `gamut info FILE --json` gives the same facts
 under fixed names. Look for `format`, which is `gamut/1` or `gamut/2`, and
 `kind`.
 
-## Read a gamut/1 result
+## Read a column
 
 For the study in [First file](first-file.md), choose `cl` from the results
 and write its values and row IDs to a new CSV file.
 
 ```console
 $ gamut info first.gamut
-Study 'first.gamut' (gamut/1)
+Study 'first.gamut' (gamut/2, version 3.1)
   rows      3, IDs 0, 1, 2
-  inputs    alpha  degree  one per row, condition; values 0 to 4
+  inputs    alpha  degree  one per row, condition
   results   cl     1       one per row
   source    example sweep
-  file      ... kB
+  identity  ... revision 1
+  made      ... with Gamut ...
+  marking   none declared
+  checked   what the file declares; gamut validate checks every value
 $ gamut validate first.gamut
-no errors, no warnings
-$ gamut get first.gamut cl -o lift.csv
-wrote lift.csv: cl 3 [1]
+gamut/2: no errors
+```
+
+Use the same Python calls for either format. Pair each result with the
+row ID stored in the study. The IDs can differ from the row positions.
+
+```python
+import csv
+import gamut
+
+with gamut.open("first.gamut") as study, open("lift.csv", "x", newline="") as output:
+    table = csv.writer(output)
+    table.writerow(["row", "cl"])
+    table.writerows(zip(study.row_ids, study.values("cl")))
 ```
 
 In `lift.csv`, the three lift coefficients are 0, 0.22 and 0.44.
 For a different table, substitute its path and a result name from its
-report. Read the unit before using the numbers.
+report. Read the unit before using the numbers. For a `gamut/1` file,
+the command line also offers `gamut get FILE cl -o lift.csv`.
 
 ## Read a gamut/2 report
 
@@ -83,7 +98,7 @@ values belong to two frequencies.
 
 | What you received | How to use it |
 |---|---|
-| A `gamut/1` table or mesh study | [Read a column](#read-a-gamut1-result) or [select runs and fields](guide/08-reading-parts.md). |
+| A `gamut/1` table or mesh study | [Read a column](#read-a-column) or [select runs and fields](guide/08-reading-parts.md). |
 | A `gamut/1` model file | [Inspect its inputs and results](concepts/models.md). An application supplies the evaluator. |
 | A `gamut/2` study | Check the units, location and missing values for each quantity. [See the study example](guide/11-several-meshes.md#reading). |
 | A `gamut/2` model contract | Inspect the operation and its inputs and outputs. Running it requires an implementation of its type. |

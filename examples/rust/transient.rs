@@ -11,7 +11,7 @@ use std::f64::consts::PI;
 use gamut::study::{self, rows};
 
 fn main() -> Result<(), gamut::Error> {
-    let mut transient = study::create("transient.gamut", "gamut/1")?;
+    let mut transient = study::create("transient.gamut")?;
     transient.set("source", "example transient")?;
     transient.label("run", &[("role", "group".into())])?;
     transient.input("t", &[("units", "s".into()), ("role", "time".into()), ("run_group", "run".into())])?;

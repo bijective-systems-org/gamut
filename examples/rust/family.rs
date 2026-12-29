@@ -16,7 +16,7 @@ use cylinder::{pressure, ring};
 fn main() -> Result<(), gamut::Error> {
     let members = [("slim", 0.8), ("base", 1.0), ("wide", 1.2)];
 
-    let mut family = study::create("family.gamut", "gamut/1")?;
+    let mut family = study::create("family.gamut")?;
     family.set("source", "example family")?;
     family.set("generalisation_group", "member")?;
     family.label("member", &[("role", "group".into()), ("categories", ["slim", "base", "wide"].into())])?;

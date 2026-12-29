@@ -49,7 +49,8 @@ contracts, predictions and revisions among it, is in an interface of its own,
 ## Boundaries worth knowing before an edit
 
 Every build carries both formats. `gamut.open` opens a study of either, and
-`gamut.create` writes `gamut/1` unless told. `exchange_migrate` moves a `gamut/1` file to `gamut/2`
+the new study calls default to `gamut/2` through `gamut_writer_default_format`.
+Calls released in 3.0 keep their original format. `exchange_migrate` moves a `gamut/1` file to `gamut/2`
 where the content can be represented. Files of the retired draft,
 `gamut-draft/2`, are refused. `gamut/2` grows by versions, and a file that
 uses anything newer than 3.0 carries a marker that names the version it needs

@@ -13,7 +13,9 @@ folder with `julia --project=<checkout>/julia <checkout>/examples/julia/run_tabl
 
 ## The same calls
 
-These read and write studies of both formats.
+These read and write studies of both formats. With `inputs` or `results`,
+`GamutFile.create` writes `gamut/2` by default. Use `format="gamut/1"`
+for an older reader.
 
 | Python | Julia |
 |---|---|

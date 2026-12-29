@@ -1,7 +1,7 @@
-This page defines `gamut/1`, the format that `gamut.create` writes by default.
-[Its companion](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md)
-defines `gamut/2`, for studies with several meshes, model contracts and
-predictions that name their model and query.
+New study calls in 3.1 write
+[`gamut/2`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md)
+by default. That specification also covers model contracts and predictions
+that name their model and query. This page defines `gamut/1`.
 [Two formats](../concepts/formats.md) says when to choose which. Files marked
 `gamut-draft/2` require a fresh export.
 

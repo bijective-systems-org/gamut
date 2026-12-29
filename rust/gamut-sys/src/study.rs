@@ -45,6 +45,7 @@ extern "C" {
     pub fn gamut_study_mesh_size(s: *const gamut_study, mesh: *const c_char, which: c_int, at: i64, n_points: *mut i64, dimensions: *mut c_int, n_cells: *mut i64, n_corners: *mut i64, has_shape_id: *mut c_int, shape_id: *mut i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_study_mesh(s: *const gamut_study, mesh: *const c_char, which: c_int, at: i64, n_points: i64, dimensions: c_int, n_cells: i64, n_corners: i64, points: *mut f64, point_ids: *mut i64, cell_types: *mut u8, cell_offsets: *mut i64, cell_connectivity: *mut i64, cell_ids: *mut i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_study_mesh_data(s: *const gamut_study, mesh: *const c_char, where_: *const c_char, out: *mut *mut gamut_strings, err: *mut gamut_error) -> c_int;
+    pub fn gamut_writer_default_format() -> *const c_char;
     pub fn gamut_writer_new(path: *const c_char, format: *const c_char, out: *mut *mut gamut_writer, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_of(s: *mut gamut_exchange, out: *mut *mut gamut_writer, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_add_to(f: *mut gamut_file, path: *const c_char, out: *mut *mut gamut_writer, err: *mut gamut_error) -> c_int;

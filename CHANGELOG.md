@@ -5,7 +5,10 @@
 One set of calls now writes and reads studies of both formats. `gamut/2` files
 are compressed, carry checksums and can hold a study
 larger than the computer's memory. Results that arrive later can be added to a
-study. `gamut/1` stays the default, and a finished file is as before.
+study. New study calls such as `gamut.create(path, inputs=..., results=...)`
+write `gamut/2` by default. Use `format="gamut/1"` for an older reader.
+The earlier calls still write their original format. Opening an existing
+file leaves its format unchanged.
 
 Calls released in 3.0 keep working through 3.x. Where they did something that a program
 can hardly want, they now say so; the list is under "What changed for existing programs".

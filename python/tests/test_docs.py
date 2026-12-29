@@ -130,12 +130,15 @@ def test_inspect_page(tmp_path, monkeypatch, capsys):
     for script in ("00_readme.py", "11_several_meshes.py"):
         runpy.run_path(str(ROOT / "examples" / script))
     capsys.readouterr()
-    steps = sessions((ROOT / "docs/inspect.md").read_text(encoding="utf-8"))
-    assert len(steps) == 5
+    text = (ROOT / "docs/inspect.md").read_text(encoding="utf-8")
+    steps = sessions(text)
+    assert len(steps) == 4
     for command, lines in steps:
         assert cli.main(command.split()[1:]) == 0
         actual = capsys.readouterr().out.splitlines()
         assert len(actual) == len(lines) and all(map(matches, lines, actual)), "\n".join(actual)
+    program, = blocks(text, "python")
+    exec(program, {})
     assert (tmp_path / "lift.csv").read_text().splitlines() == ["row,cl", "0,0.0", "1,0.22", "2,0.44"]
 
 
@@ -159,6 +162,9 @@ def test_llms_txt_programs_run(tmp_path, monkeypatch, capsys):
     for block in shown:
         exec(block, {})
     assert "False" not in capsys.readouterr().out
+    for path, fmt in (("sweep.gamut", "gamut/2"), ("polar.gamut", "gamut/1")):
+        with gamut.open(tmp_path / path) as study:
+            assert study.format == fmt
 
 
 def test_the_package_overview_runs(tmp_path, monkeypatch):

@@ -661,7 +661,7 @@ def test_a_note_of_a_form_gamut_does_not_replace_says_what_to_do(tmp_path):
 SWEEP = """
 import sys, time, gamut, numpy as np
 (varies, _, group), path, n, pause, compression = sys.argv[2].partition(" "), sys.argv[1], int(sys.argv[3]), float(sys.argv[4]), sys.argv[5] == "True"
-s = gamut.create(path, inputs={"a": {"units": "1", "role": "design"}}, results={"q": {"units": "1", "at": "node"}},
+s = gamut.create(path, format="gamut/1", inputs={"a": {"units": "1", "role": "design"}}, results={"q": {"units": "1", "at": "node"}},
                  labels={"case": "group"}, meshes={"mesh": {"units": "m", "varies": varies or None, "group": group or None}}, compression=compression)
 points = np.arange(3.0 * n).reshape(-1, 3)
 for k in range(100000):

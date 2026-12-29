@@ -120,12 +120,23 @@ mktempdir() do folder
         end
     end
 
+    @testset "the default for a new declaration" begin
+        path = joinpath(folder, "default.gamut")
+        G.create(path; results=(cl="1",)) do study
+            G.add_run!(study, (cl=0.25,))
+        end
+        G.open(path) do study
+            @test study.format == "gamut/2"
+            @test G.values(study, "cl") == [0.25]
+        end
+    end
+
     @testset "what a format has no place for" begin
         p = joinpath(folder, "x.gamut")
-        @test refused(() -> G.create(p; writer="t", results=(y="1",), meshes=(wing="m",)), "wing")
+        @test refused(() -> G.create(p; format="gamut/1", writer="t", results=(y="1",), meshes=(wing="m",)), "wing")
         @test refused(() -> G.create(p; format="gamut/2", writer="t", results=(y="1",)), "source") && refused(() -> G.create(p; scalars=(y="1",)), "writer")
         @test refused(() -> G.create(p; format="gamut/3", results=(y="1",)), "gamut/3")
-        @test refused(() -> G.create(p; writer="t", n_rows=3), "gamut/2")
+        @test refused(() -> G.create(p; format="gamut/1", writer="t", n_rows=3), "gamut/2")
         # In the older form an unknown word goes on having no effect, and that is said.
         for (words, given) in ((r"a scalar has no \"unit\", so it has no effect; it has units", (scalars=(y=(units="1", unit="1"),),)),
                                (r"\"dtype\", so it has no effect; its type is its \"precision\"", (scalars=(y=(units="1", dtype="float32"),),)),
@@ -323,7 +334,7 @@ mktempdir() do folder
         declared = (inputs=(a=(units="1", role="design"), n=(units="1", role="condition", dtype=Int64)), results=(cl="1", p=(units="Pa", at="node"), u=(units="m s-1", at="node", vector=("x", "y"))),
                     labels=(s="status",), meshes=(mesh=(units="m", varies=varies),), mesh_labels=(z=(at="cell", categories=["wall", "inlet"]),))
         path, whole = joinpath(folder, "added.gamut"), joinpath(folder, "whole.gamut")
-        G.create(path; declared...) do study
+        G.create(path; format="gamut/1", declared...) do study
             foreach(k -> G.add_run!(study, run(k)[1]; mesh=run(k)[2]), 0:1)
         end
         G.open(path; mode="a") do study
@@ -341,7 +352,7 @@ mktempdir() do folder
                 @test G.add_run!(study, given; mesh=m) == 3
             end
         end
-        G.create(whole; declared...) do study
+        G.create(whole; format="gamut/1", declared...) do study
             foreach(k -> G.add_run!(study, run(k)[1]; mesh=run(k)[2]), 0:3)
         end
         G.open(path) do a
@@ -379,18 +390,31 @@ mktempdir() do folder
         end
     end
 
-    @testset "runs stay when the program is killed" begin
-        path = joinpath(folder, "killed.gamut")
+    @testset "runs stay when the program is killed in $format" for format in ("gamut/1", "gamut/2")
+        path = joinpath(folder, "killed-$(last(format)).gamut")
         program = """
             using GamutFile
-            s = GamutFile.create($(repr(path)); results=(cl="1", p=(units="Pa", at="node")), meshes=(mesh="m",))
+            s = GamutFile.create($(repr(path)); format=$(repr(format)), results=(cl="1", p=(units="Pa", at="node")), meshes=(mesh="m",))
             for k in 0.0:2
                 GamutFile.add_run!(s, (cl=k,); mesh=GamutFile.Mesh([0.0 0; 1 0]; point_data=(p=[k, k],)))
             end
             ccall(:_exit, Cvoid, (Cint,), 9)"""
         @test run(ignorestatus(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $program`)).exitcode == 9
-        G.open(s -> (@test values(s, "cl") == 0:2 && values(s, "p") == [0 0; 1 1; 2 2]), path)
-        G.open(s -> (@test G.add_run!(s, (cl=3.0, p=ones(2))) == 3), path; mode="a")
+        if format == "gamut/1"
+            G.open(path) do s
+                @test s.row_ids == 0:2
+                @test values(s, "cl") == 0:2 && values(s, "p") == [0 0; 1 1; 2 2]
+            end
+        else
+            @test refused(() -> G.open(path), "unfinished")
+        end
+        G.open(path; mode="a") do s
+            format == "gamut/2" && @test s.row_ids == 0:2
+            @test G.add_run!(s, (cl=3.0, p=ones(2))) == 3
+        end
+        G.open(path) do s
+            @test values(s, "cl") == 0:3 && values(s, "p") == [0 0; 1 1; 2 2; 1 1]
+        end
     end
 
     @testset "the type of the points of a gamut/1 mesh" begin
@@ -399,7 +423,7 @@ mktempdir() do folder
         for (dtype, first, ok) in ((nothing, narrow, false), (nothing, quad(), true), (Float64, narrow, true), ("float32", narrow, true))
             path = joinpath(folder, "points.gamut")
             other = quad(0.1)
-            G.create(path; results=(cl="1",), meshes=(mesh=(units="m", varies="points", dtype=dtype),)) do study
+            G.create(path; format="gamut/1", results=(cl="1",), meshes=(mesh=(units="m", varies="points", dtype=dtype),)) do study
                 G.add_run!(study, (cl=1.0,); mesh=first)
                 ok || @test refused(() -> G.add_run!(study, (cl=1.0,); mesh=other), "Declare the dtype of the mesh")
                 ok && G.add_run!(study, (cl=1.0,); mesh=other)
@@ -588,7 +612,7 @@ mktempdir() do folder
         @test refused(() -> G.open(good; mode="a", memory=5), "for reading") && refused(() -> G.open(good; threads=2), "one thread") && refused(() -> G.open(good; check="some"), "check")
         @test G.open(s -> values(s, "a"), good; check="all", memory=10^8) == [1.0]
         one = joinpath(folder, "one.gamut")
-        G.create(s -> G.add_run!(s, (a=1.0,)), one; inputs=(a=(units="1", role="design"),))
+        G.create(s -> G.add_run!(s, (a=1.0,)), one; format="gamut/1", inputs=(a=(units="1", role="design"),))
         @test refused(() -> G.open(one; check="all"), "check and memory are for gamut/2") && refused(() -> G.open(one; mode="a", memory=5), "check and memory are for gamut/2")
         @test refused(() -> G.extract(good, joinpath(folder, "no.gamut"), [1]), "is gamut/2, and this call is for gamut/1")
         X = G.Exchange
@@ -752,7 +776,7 @@ mktempdir() do folder
         x = "unspecified"
         G.open(s -> (@test G.reasons(s, "cp") == ["" x "" x; x x x x] && G.reasons(s, "cl") == [x, ""]), path)
         rm(path)
-        G.create(path; results=(cl="1",)) do study
+        G.create(path; format="gamut/1", results=(cl="1",)) do study
             @test refused(() -> G.add_run!(study, (cl=NaN,); reasons=(cl="failed",)), "gamut/1 has no place for why a value is missing")
             @test refused(() -> G.add_run!(study, (cl=missing,)), "give NaN there")
             G.add_run!(study, (cl=NaN,))

@@ -35,8 +35,8 @@ Families of shapes, time series, uncertainty and fitted models build on the same
 calls; the documentation has an example of each, in Python, MATLAB, Julia, C++ and
 Rust: https://bijective-systems-org.github.io/gamut/
 
-These calls serve both formats, gamut/1 (FORMAT), the default, and gamut/2, for
-several meshes, axes and reasons why a value is missing. gamut.exchange has what
+These calls write gamut/2 by default. Use format="gamut/1" for an older reader.
+The earlier calls still write gamut/1 (FORMAT). gamut.exchange has what
 only gamut/2 has: models that take and give fields, predictions and revisions.
 
 Every call goes to the shared core (a C library); this package is its

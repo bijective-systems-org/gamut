@@ -8,11 +8,13 @@ Install: `pip install bijective-gamut`, then `import gamut` (Python 3.11 or late
 
 ## Two formats, one set of calls
 
-A study is stored as `gamut/1`, the default, or `gamut/2` (`format="gamut/2"` in `gamut.create`). The calls below, new in Gamut 3.1, write and read both, and `gamut.open(path)` opens either. Gamut 3.0 has neither `inputs=` nor `values`.
+In Gamut 3.1, `gamut.create` with `inputs=`, `results=` or `meshes=` writes `gamut/2` by default. Earlier calls with `parameters=`, `scalars=` or `fields=` still write `gamut/1`. Use `gamut.open(path)` for either format. Check `study.format` to see which one you have. Opening a study leaves its format unchanged.
 
-- Choose `gamut/1` for a table of runs or one mesh per run, for appending runs in place, for `select`, `evaluate`, and `gamut-vtk`.
-- Choose `gamut/2` for several meshes in one run, values over named axes, reasons for missing values, your own run, point and cell numbers, descriptions, results that arrive after their study, or models that take or give fields.
-- Memory: `gamut/1` has each run in its file as `add_run` returns, and an error that ends the `with` block keeps them. `gamut/2` holds all runs in memory until the study is closed, and an error writes no file. A process that is killed leaves a `gamut/1` file with the runs added so far, and no `gamut/2` file. For a long sweep use `gamut/1`. For `gamut/2` data larger than memory, write by column.
+- Use `gamut/2` for new studies. It supports several meshes in one run, values over named axes, reasons for missing values, your own run, point and cell numbers, descriptions, results that arrive after their study, and models that take or give fields.
+- Choose `format="gamut/1"` for an older reader or to use `select`, `gamut.evaluate` or `gamut-vtk`.
+- To add runs to either format, use `gamut.open(path, "a")`. A new `gamut/1` study saves each run in the file. When adding to an existing study, close it to replace the original.
+- A `gamut/2` writer saves accepted runs beside the study until close. If an error ends the block, Gamut tries to finish the study. After a killed process, keep the `.unfinished` file beside the original path. Reopen the original path with `"a"` and check `study.row_ids` before continuing. A study written by column needs a successful close.
+- For parallel jobs, write separate studies with disjoint row IDs. Copy the first to `combined.gamut`, then use `gamut append combined.gamut second.gamut third.gamut`. The files must use the same format and compatible declarations. The first argument is the destination.
 - Differences in the calls: `gamut/1` has at most one mesh, named `mesh`. A missing result is NaN in both. `gamut/2` also keeps the reason, and `gamut/1` refuses a reason such as `"failed"`, which it could not keep; say it in a label.
 - [Two formats](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/concepts/formats.md) has the full table.
 
@@ -86,7 +88,7 @@ Reading, `gamut.open(path)`:
 
 `from gamut import exchange`. **In its calls of 3.0, `rows` are row IDs, as `int64` arrays, not positions.** `exchange.open_study(path)` returns a study with the calls of 3.0. It also has `values`, `reasons` and `mesh`, which take `row_ids` and `row_id` there and refuse positions.
 
-- `study.add_results(results, revision, path, status=, missing=, assume_same_study=)` writes a new file with results that arrived later. `results` is a `gamut/2` study with the same row IDs, created with `computed_from_version_id=study.describe().version_id`. A study from `gamut.open` has this call and the next, and takes such studies.
+- `study.add_results(results, revision, path, status=, missing=, assume_same_study=)` writes a new file with results that arrived later. `results` is a `gamut/2` study with the same row IDs, created with `computed_from_version_id=study.describe().version_id`. A study from `gamut.open` has this call and the next, and takes such studies. If the named version contributed to a join, check row membership in the original version before passing `assume_same_study=True`. A known contradiction is always refused.
 - `study.create_revision(batch, revision, path)` adds the rows of `batch`, a study with the same declarations, in a new file. This call and `add_results` take `title`, `license`, `references`, `source` and `notes`, needed where the two files say different things, and `source` also where the added file has none. `notes={"setup": "..."}` adds a note or replaces the one with that key. In a `gamut/1` study open to append, set `study.notes["setup"] = "..."`.
 - `exchange.new_study()`, then `set_rows`, `add_mesh` and `add_quantity` with the words above, and `create(path)` or `create_contract(model_id, revision, operations, path)`.
 - `exchange.open_contract(path).prepare_request(query, rows, result_id, result_revision)`, then `request.inputs()`, `request.expected()` and `request.publish(rows, answers, path)`. Gamut checks the request and the answers. The application computes them.

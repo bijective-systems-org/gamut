@@ -1,15 +1,16 @@
 # The gamut/2 format
 
-`gamut/2` is Gamut's format for studies with several meshes in one run,
+`gamut/2` is the default for new study calls in Gamut 3.1. It supports
+studies with several meshes in one run,
 values over named axes and reasons for missing values, and for model
 contracts and the predictions an application computes from them.
 [Two formats](../../docs/concepts/formats.md) says when to choose it over
 `gamut/1`.
 
-Studies are written and read with the calls that serve both formats,
-`gamut.create(path, format="gamut/2", ...)` and `gamut.open(path)` in Python.
-What only `gamut/2` has, models, predictions, revisions, late results and
-correspondences, is in the exchange interface of each language.
+In Python, use `gamut.create(path, inputs=..., results=...)` to write a
+study and `gamut.open(path)` to read one. The exchange interface in each
+language covers model contracts, predictions, revisions, late results and
+correspondences.
 
 | Language | Studies | Exchange interface |
 |---|---|---|
@@ -86,7 +87,7 @@ the request. A saved prediction reports which sources the producer
 declared. That record alone cannot establish how the numbers were
 calculated.
 
-For `gamut/1`, start with [your first file](../../docs/first-file.md).
+For a study in any of the five languages, start with [your first file](../../docs/first-file.md).
 
 ## Quickstart
 

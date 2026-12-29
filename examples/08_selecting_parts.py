@@ -10,7 +10,7 @@ from _cylinder import pressure, ring
 
 points, cells, t, r = ring()
 cylinder = gamut.Mesh(points, cells, point_data={"surface": np.where(r == r.min(), "wall", "field")})
-with gamut.create("parts.gamut", source="example parts",
+with gamut.create("parts.gamut", format="gamut/1", source="example parts",
                   inputs={"gamma": {"units": "m2 s-1", "role": "condition"},
                           "speed": {"units": "m s-1", "role": "condition"}},
                   labels={"status": {"role": "status", "categories": ["converged", "failed"]}},

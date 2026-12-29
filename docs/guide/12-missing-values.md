@@ -100,7 +100,7 @@ brackets.close();
 /// tab | Rust
 
 ```rust
-let mut brackets = study::create("brackets.gamut", "gamut/2")?;
+let mut brackets = study::create("brackets.gamut")?;
 brackets.input("width", &[("units", "mm".into()), ("role", "design".into())])?;
 brackets.result("mass", "kg")?;
 brackets.result("bolt_force", "N")?;
@@ -322,7 +322,7 @@ plates.close();
 /// tab | Rust
 
 ```rust
-let mut plates = study::create("plates.gamut", "gamut/2")?;
+let mut plates = study::create("plates.gamut")?;
 plates.n_rows(3)?;
 plates.add_quantity("width", &[("units", "mm".into()), ("role", "design".into())], &vec![20.0, 30.0, 40.0].into(), &[])?;
 plates.add_quantity("hole", "mm", &vec![f64::NAN, 6.0, 8.0].into(), "not applicable")?; // no role

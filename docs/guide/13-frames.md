@@ -119,7 +119,7 @@ Study 'one_force.gamut' (gamut/2)
 /// tab | Rust
 
 ```rust
-let mut one = study::create("one_force.gamut", "gamut/2")?;
+let mut one = study::create("one_force.gamut")?;
 one.frame("body", "x aft, y to starboard, z up, origin at the nose")?;
 one.input("alpha", &[("units", "degree".into()), ("role", "condition".into())])?;
 one.result("force", &[("units", "N".into()), ("vector", ["x", "y", "z"].into()), ("frame", "body".into())])?;
@@ -248,7 +248,7 @@ dynamic_pressure: q, 520
 /// tab | Rust
 
 ```rust
-let mut one = study::create("coefficient.gamut", "gamut/2")?;
+let mut one = study::create("coefficient.gamut")?;
 one.input("alpha", &[("units", "degree".into()), ("role", "condition".into())])?;
 one.input("q", &[("units", "Pa".into()), ("role", "condition".into())])?;
 one.constant("sref", 12.5, "m2")?;
@@ -428,7 +428,7 @@ fn wind_axes(alpha: f64) -> ([f64; 3], [f64; 3]) {
 ```
 
 ```rust
-let mut wing = study::create("wing.gamut", "gamut/2")?;
+let mut wing = study::create("wing.gamut")?;
 wing.frame("body", "x aft, y to starboard, z up, origin at the nose")?;
 wing.frame("wind", &[("parent", "body".into()), ("origin", "same".into()),
                      ("axes", [("x", "drag_direction"), ("z", "lift_direction")].into())])?;
@@ -838,7 +838,7 @@ let skin = Mesh {
     cell_connectivity: vec![0, 1, 2],
     ..Default::default()
 };
-let mut falling = study::create("store.gamut", "gamut/2")?;
+let mut falling = study::create("store.gamut")?;
 falling.frame("aircraft", "x aft, y to starboard, z up, origin at the nose")?;
 falling.frame("store", &[("parent", "aircraft".into()), ("origin", "store_position".into()),
                          ("axes", [("x", "store_x"), ("y", "same"), ("z", "store_z")].into())])?;

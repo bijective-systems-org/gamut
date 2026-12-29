@@ -25,7 +25,7 @@ int main() {
   gamut::Mesh cylinder = g.mesh;
   cylinder.point_data["surface"] = surface;
 
-  auto parts = gamut::create_study("parts.gamut");
+  auto parts = gamut::create_study("parts.gamut", "gamut/1");
   parts.set("source", "example parts");
   parts.input("gamma", {{"units", "m2 s-1"}, {"role", "condition"}});
   parts.input("speed", {{"units", "m s-1"}, {"role", "condition"}});

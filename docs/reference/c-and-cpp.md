@@ -72,7 +72,8 @@ does not find a 2.x core by that name.
 `entries` are the words of a Python declaration, as
 `{{"units", "Pa"}, {"at", "cell"}}`, or the units alone where nothing else is said. An input says its
 role, `"design"`, `"condition"` or `"time"`. `create_study` writes
-`gamut/1` unless told. `study.start()` ends the declarations, so that a wrong one
+`gamut/2` by default. In C, pass `NULL` as the format to `gamut_writer_new`
+to use that default. `study.start()` ends the declarations, so that a wrong one
 is refused before the first simulation. Without it the first `add_run` does so.
 `study.values<T>` reads any number that `T` holds exactly. `study.data(name)`
 gives the values in their stored type. `study.remarks()` of a new study lists

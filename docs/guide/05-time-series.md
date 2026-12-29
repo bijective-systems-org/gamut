@@ -92,7 +92,7 @@ transient.close();
 /// tab | Rust
 
 ```rust
-let mut transient = study::create("transient.gamut", "gamut/1")?;
+let mut transient = study::create("transient.gamut")?;
 transient.set("source", "example transient")?;
 transient.label("run", &[("role", "group".into())])?;
 transient.input("t", &[("units", "s".into()), ("role", "time".into()), ("run_group", "run".into())])?;
@@ -201,18 +201,21 @@ Each prints:
 fast run: 101 steps, peak |cl| 0.80 at t = 7.5 s
 ```
 
-On the command line, `gamut info` counts the runs as well as the rows:
+On the command line, `gamut info` shows the row count and the run names `slow` and `fast`.
 
 ```console
 $ gamut info transient.gamut
-Study 'transient.gamut' (gamut/1)
-  rows      202, IDs 0, 1, 2, 3, ...; saved steps of 2 runs
-  inputs    speed  m s-1  one per row, condition; values 20 to 35
-            t      s      one per row, time, its runs by run; values 0 to 10
+Study 'transient.gamut' (gamut/2, version 3.1)
+  rows      202, IDs 0, 1, 2, 3, ...
+  inputs    t      s      one per row, time, its runs by run
+            speed  m s-1  one per row, condition
   results   cl     1      one per row
-  labels    run           one per row, group: 101 slow, 101 fast
+  labels    run           one per row, group: slow and fast
   source    example transient
-  file      ... kB
+  identity  ... revision 1
+  made      ... with Gamut ...
+  marking   none declared
+  checked   what the file declares; gamut validate checks every value
 ```
 
 ## Notes

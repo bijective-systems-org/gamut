@@ -638,7 +638,7 @@ end
 
 """
     GamutFile.create(path; inputs, results, labels, meshes, mesh_labels, constants, axes, frames, notes,
-                     format="gamut/1", n_rows, row_ids, source, writer, title, license, references,
+                     format="gamut/2", n_rows, row_ids, source, writer, title, license, references,
                      portion_marking, generalisation_group, compression, ...)
 
 Creates a study to write, a `GamutFile.NewStudy`. Give its runs one at a time with
@@ -709,7 +709,10 @@ whose `add_run!` and `add_runs!` take `fields`, `points` and `cells`:
 function create(path::AbstractString; writer=nothing, mesh=nothing, per=nothing, kw...)
     if !isempty(intersect(keys(kw), NEWER_WORDS))
         old = (k => v for (k, v) in (:mesh => mesh, :per => per) if v !== nothing)
-        return new_study(path, get(kw, :format, "gamut/1"), Dict{Symbol,Any}(:writer => writer, old..., (k => v for (k, v) in kw if k !== :format)...))
+        format = get(kw, :format) do
+            unsafe_string(ccall(sym(:gamut_writer_default_format), Cstring, ()))
+        end
+        return new_study(path, format, Dict{Symbol,Any}(:writer => writer, old..., (k => v for (k, v) in kw if k !== :format)...))
     end
     writer === nothing && throw(GamutError("", "gamut/1 needs writer, the name of your program"))
     axes_of(kw)                      # before the file exists: a refusal leaves none

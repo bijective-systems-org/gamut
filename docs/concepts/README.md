@@ -6,7 +6,8 @@ accept. The [specification](../reference/specification.md) defines both.
 
 There are two formats, `gamut/1` and `gamut/2`.
 [Two formats](formats.md) says how they differ and which to choose. These
-pages describe `gamut/1`, the default, and say where `gamut/2` differs.
+pages describe `gamut/1` and say where `gamut/2`, the default for new
+studies, differs.
 
 ## The run table
 
@@ -22,17 +23,21 @@ member of a family. They are stored as a code per row with a table of names.
 
 ```console
 $ gamut info polar.gamut
-Study 'polar.gamut' (gamut/1)
+Study 'polar.gamut' (gamut/2, version 3.1)
   rows       18, IDs 0, 1, 2, 3, ...
-  inputs     alpha           degree  one per row, condition; values -2 to 8
-             mach            1       one per row, condition; values 0.6 to 0.8
-  results    cd              1       one per row
-             cl              1       one per row
-  labels     status                  one per row, status: 17 converged, 1 failed
+  inputs     mach            1       one per row, condition
+             alpha           degree  one per row, condition
+  results    cl              1       one per row
+             cd              1       one per row
+  labels     status                  one per row, status: converged and failed
   constants  reference_area  m2      12.5
   title      Wing A polar
   source     example sweep
-  file       ... kB
+  also       missing values in cl and cd
+  identity   ... revision 1
+  made       ... with Gamut ...
+  marking    none declared
+  checked    what the file declares; gamut validate checks every value
 ```
 
 That is the file of [the first example](../guide/01-run-tables.md). Every

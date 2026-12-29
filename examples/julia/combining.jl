@@ -10,7 +10,7 @@ using GamutFile
 using Printf
 
 function sweep(path, machs)
-    GamutFile.create(path; source="example sweep",
+    GamutFile.create(path; format="gamut/1", source="example sweep",
                      inputs=(mach=(units="1", role="condition"),),
                      labels=(status=(role="status", categories=["converged", "failed"]),),
                      results=(cd="1",)) do study

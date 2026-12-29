@@ -10,7 +10,7 @@
 use gamut::study;
 
 fn sweep(path: &str, machs: &[f64]) -> Result<(), gamut::Error> {
-    let mut study = study::create(path, "gamut/1")?;
+    let mut study = study::create_with_format(path, "gamut/1")?;
     study.set("source", "example sweep")?;
     study.input("mach", &[("units", "1".into()), ("role", "condition".into())])?;
     study.label("status", &[("role", "status".into()), ("categories", ["converged", "failed"].into())])?;

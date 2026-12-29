@@ -170,7 +170,7 @@ polar.constant("reference_area", 12.5, "m2");
 /// tab | Rust
 
 ```rust
-let mut polar = study::create("polar.gamut", "gamut/1")?;
+let mut polar = study::create("polar.gamut")?;
 polar.set("source", "example sweep")?;
 polar.set("title", "Wing A polar")?;
 polar.input("mach", &[("units", "1".into()), ("role", "condition".into())])?;
@@ -200,7 +200,8 @@ in place of `units`, is refused.
 
 The program then adds one run at a time, giving each value by name. The
 failed run keeps its `mach` and `alpha`, has the status `failed`, and has
-NaN for both results.
+`"failed"` in place of both results. Gamut stores the missing numbers
+as NaN and records the reason beside each one.
 
 /// tab | Python
 
@@ -210,7 +211,7 @@ for mach in (0.6, 0.7, 0.8):
         cl = 0.11 * alpha / np.sqrt(1 - mach**2)        # stand-in for a solver
         cd = 0.008 + 0.04 * cl**2
         if mach == 0.8 and alpha == 8:
-            study.add_run({"mach": mach, "alpha": alpha, "status": "failed", "cl": np.nan, "cd": np.nan})
+            study.add_run({"mach": mach, "alpha": alpha, "status": "failed", "cl": "failed", "cd": "failed"})
         else:
             study.add_run({"mach": mach, "alpha": alpha, "status": "converged", "cl": cl, "cd": cd})
 ```
@@ -225,7 +226,7 @@ for mach = [0.6 0.7 0.8]
         cl = 0.11 * alpha / sqrt(1 - mach^2);           % stand-in for a solver
         cd = 0.008 + 0.04 * cl^2;
         if mach == 0.8 && alpha == 8
-            study.addRun(struct('mach', mach, 'alpha', alpha, 'status', 'failed', 'cl', NaN, 'cd', NaN));
+            study.addRun(struct('mach', mach, 'alpha', alpha, 'status', 'failed', 'cl', 'failed', 'cd', 'failed'));
         else
             study.addRun(struct('mach', mach, 'alpha', alpha, 'status', 'converged', 'cl', cl, 'cd', cd));
         end
@@ -243,7 +244,7 @@ study.close();
         cl = 0.11 * alpha / sqrt(1 - mach^2)          # stand-in for a solver
         cd = 0.008 + 0.04 * cl^2
         if mach == 0.8 && alpha == 8
-            GamutFile.add_run!(study, (; mach, alpha, status="failed", cl=NaN, cd=NaN))
+            GamutFile.add_run!(study, (; mach, alpha, status="failed", cl="failed", cd="failed"))
         else
             GamutFile.add_run!(study, (; mach, alpha, status="converged", cl, cd))
         end
@@ -260,7 +261,7 @@ for (const double mach : {0.6, 0.7, 0.8}) {
     const double cl = 0.11 * alpha / std::sqrt(1 - mach * mach);  // stand-in for a solver
     const double cd = 0.008 + 0.04 * cl * cl;
     if (mach == 0.8 && alpha == 8)
-      polar.add_run({{"mach", mach}, {"alpha", alpha}, {"status", "failed"}, {"cl", NAN}, {"cd", NAN}});
+      polar.add_run({{"mach", mach}, {"alpha", alpha}, {"status", "failed"}, {"cl", "failed"}, {"cd", "failed"}});
     else
       polar.add_run({{"mach", mach}, {"alpha", alpha}, {"status", "converged"}, {"cl", cl}, {"cd", cd}});
   }
@@ -278,9 +279,9 @@ for mach in [0.6_f64, 0.7, 0.8] {
         let cl = 0.11 * alpha / (1.0 - mach * mach).sqrt(); // stand-in for a solver
         let cd = 0.008 + 0.04 * cl * cl;
         let (status, cl, cd) =
-            if mach == 0.8 && alpha == 8.0 { ("failed", f64::NAN, f64::NAN) } else { ("converged", cl, cd) };
+            if mach == 0.8 && alpha == 8.0 { ("failed", "failed".into(), "failed".into()) } else { ("converged", cl.into(), cd.into()) };
         polar.add_run(&[("mach", mach.into()), ("alpha", alpha.into()), ("status", status.into()),
-                        ("cl", cl.into()), ("cd", cd.into())], &[])?;
+                        ("cl", cl), ("cd", cd)], &[])?;
     }
 }
 polar.close()?;
@@ -436,16 +437,14 @@ condition as text, `"mach == 0.8 and status == converged"`.
 
 ### Check the file
 
-`gamut validate` reports the failed run and its two missing results as
-warnings. The file is still valid. The command comes with the Python
-package and counts rows from 0, so row 17 is the 18th run.
+`gamut validate` checks that the file follows the format. A failed
+run with missing results is valid. Use the status label above to find
+that run. In Python, `study.reasons("cl")` gives the reason for each
+missing lift coefficient.
 
 ```console
 $ gamut validate polar.gamut
-no errors, 3 warnings
-  W2 status: 1 row is not converged (1 failed), the first row 17 (counting from 0); tools that train on the file may leave such rows out or refuse the file
-  W3 cd: 1 value is missing or not finite, the first at row 17 (counting from 0)
-  W3 cl: 1 value is missing or not finite, the first at row 17 (counting from 0)
+gamut/2: no errors
 ```
 
 ## Notes
@@ -453,19 +452,17 @@ no errors, 3 warnings
 - `create` refuses a path that exists and leaves that file as it was. To
   add runs to an existing study, open it to append: `mode="a"` in Python
   and Julia, `'mode', 'a'` in MATLAB, `gamut::add_to_study(path)` in C++,
-  `study::add_to(path)` in Rust. [Combining files](09-combining-files.md#notes)
-  explains what happens if appending is interrupted.
-- Row IDs belong to the file. Extracting runs keeps their IDs.
-  Appending them to a different file assigns new IDs there.
+  `study::add_to(path)` in Rust. See [A long sweep](../concepts/formats.md#a-long-sweep)
+  to resume after an interruption.
+- When [joining parallel jobs](09-combining-files.md#parallel-jobs-in-gamut2),
+  `gamut/2` keeps the original row IDs and refuses duplicates. Assign
+  distinct IDs before splitting the work. In `gamut/1`, appending rows
+  from another file assigns them new IDs.
 - `add_run` adds one run. Runs that are at hand as a table are added in a loop over
   its rows. For a pandas DataFrame that is
   `for run in table.to_dict("records"): study.add_run(run)`.
-- For several meshes in a run, forces, spectra, descriptions or the reason why a value
-  is missing, choose the other format, `gamut/2`
-  ([two formats](../concepts/formats.md)).
-- Each column adds storage of its own, and above about 2500 columns the
-  file grows faster than their number: 10000 results of 20 runs take 175 MB.
-  Store thousands of inputs per run as one input with a `length`, and thousands of results
-  as a field on a mesh.
+- For a spectrum, give one result over a [frequency axis](11-several-meshes.md).
+  For pressures at the points of a mesh, use a field. Both keep the
+  values together with the coordinates that give them meaning.
 
 Next: [one mesh](02-one-mesh.md).

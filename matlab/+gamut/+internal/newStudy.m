@@ -20,8 +20,11 @@ o = gamut.internal.options(given, [{'format'}, kinds(:, 1).', {'notes', 'nRows',
     'revision', 'parentRevision', 'derivedFromVersionIds'}, texts], ...
     'gamut.create');
 get = @(name) gamut.internal.field(o, name, []);
-format = get('format');
-if isempty(format), format = 'gamut/1'; end
+if isfield(o, 'format')
+    format = o.format;
+else
+    format = gamut_mex('writer_default_format');
+end
 h = gamut_mex('writer_new', path, format);
 try
     for name = texts

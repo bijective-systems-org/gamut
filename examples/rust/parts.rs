@@ -20,7 +20,7 @@ fn main() -> Result<(), gamut::Error> {
     let mut cylinder = g.mesh;
     cylinder.point_data.insert("surface".into(), surface.into());
 
-    let mut parts = study::create("parts.gamut", "gamut/1")?;
+    let mut parts = study::create_with_format("parts.gamut", "gamut/1")?;
     parts.set("source", "example parts")?;
     parts.input("gamma", &[("units", "m2 s-1".into()), ("role", "condition".into())])?;
     parts.input("speed", &[("units", "m s-1".into()), ("role", "condition".into())])?;

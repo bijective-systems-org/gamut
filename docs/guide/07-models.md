@@ -1,5 +1,8 @@
 # 7. Models
 
+This example uses the `gamut/1` model interface. For a `gamut/2`
+model contract, start with [Ask a model for a prediction](exchange.md#ask-a-model-for-a-prediction).
+
 A model fitted to a study, such as a response surface, a reduced-order
 model or a Gaussian process, is saved as a file of the same format with no
 runs in it. The file carries what the model needs to be used correctly:
