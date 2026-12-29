@@ -460,14 +460,15 @@ std::unique_ptr<Writer> Writer::open_append(const std::string& path) {
 }
 
 std::unique_ptr<Writer> Writer::open_append(const std::string& path,
-                                            const std::string& evaluated_from) {
+                                            const std::string& evaluated_from,
+                                            const std::vector<std::string>& sources) {
   std::unique_ptr<Writer> w(new Writer());
   w->path_ = path;
   // The lock first, so the file cannot change between these checks and the
   // copy.  Everything is read and checked on a read-only handle and the
   // copy is made last, so a refused file costs no copy.  The file itself is
   // never opened to write: the copy replaces it on close.
-  w->session_ = AppendSession::lock(path);
+  w->session_ = AppendSession::lock(path, sources);
   {
     const File f = File::open_read(path);
     w->schema_ = load_schema(f, path);

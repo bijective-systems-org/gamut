@@ -1272,17 +1272,16 @@ def test_what_a_mistake_is_told(tmp_path):
     refused("three parts", study(n_rows=1).add_mesh, "w", iter([quad()]), units="m", varies="mesh", counts=([4], [2]))
     refused("by its key", study, **one, notes="hello")
     refused("gamut.open", gamut.OpenStudy, "a.gamut")
-    older = gamut.create(tmp_path / "old.gamut", results={"T": "K"})
+    older = gamut.create(tmp_path / "old.gamut", format="gamut/1", results={"T": "K"})
     refused("filled", older.add_run, {"T": np.ma.array(1.0, mask=True)})
     older.close()
     refused(str(tmp_path / "wing" / "support"), gamut.create, tmp_path / "wing" / "support" / "s.gamut", format="gamut/2", **one)
     with study(**one) as s:
         s.add_run({"a": 1.0})
-    for call in (lambda: gamut.extract(s.path, tmp_path / "x.gamut", [0]), lambda: gamut.append(s.path, older.path)):
-        refused("is gamut/2, and this call is for gamut/1", call)
-    with pytest.raises(gamut.GamutError) as e:
-        gamut.open(s.path, "a")
-    assert e.value.rule == "E1" and "create_revision" in str(e.value)
+    refused("is gamut/2, and this call is for gamut/1", gamut.extract, s.path, tmp_path / "x.gamut", [0])
+    refused("is gamut/1. All files must be gamut/2", gamut.append, s.path, older.path)
+    with gamut.open(s.path, "a") as writer:
+        refused("already", writer.add_run, {"a": 2.0}, row_id=0)
 
 
 def test_printing_a_study_says_which_revision_it_is(tmp_path):

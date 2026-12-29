@@ -793,8 +793,8 @@ function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1
     mode in ("r", "a") || throw(GamutError("", "mode is \"r\" or \"a\", not $(repr(mode))"))
     out = Ref{Ptr{Cvoid}}(C_NULL)
     if is_exchange(path)
-        mode == "a" && throw(GamutError("E1", "$path is a gamut/2 file, which is never changed in place; " *
-                                              "GamutFile.Exchange.create_revision writes a new file with the added runs"))
+        mode == "a" && throw(GamutError("E1", "$path is a gamut/2 file. To join studies, use GamutFile.append! " *
+                                              "to replace the first or GamutFile.Exchange.create_revision to write a new file"))
         Exchange.identify(path) == Exchange.CONTRACT &&
             throw(GamutError("E1", "$path is a model of gamut/2, not a study; open it with GamutFile.Exchange.open_contract"))
         threads == 1 || throw(GamutError("", "$path is a gamut/2 file, which is read in one thread; leave threads out"))
@@ -1391,8 +1391,10 @@ end
 """
     GamutFile.append!(dst, src; marking=nothing)
 
-Adds the rows of `src` to `dst` and returns how many: new ids
-continuing dst's, tables merged by name. Both need the same declarations
+Adds the rows of `src` to `dst` and returns how many. Use one format
+throughout. In `gamut/2`, one revision keeps every row ID. Give each job
+distinct IDs and the same marking. Omit `marking`. In `gamut/1`, rows get
+new IDs continuing dst's and tables merge by name. Both need the same declarations
 (bounds may differ), the same mesh, and one geometry for a group member
 found in both; everything is checked before the first row is written. A
 marked `src` whose portion marking is not dst's is refused (E27);

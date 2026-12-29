@@ -35,12 +35,12 @@ keep its runs when the program stops.
 | One shape shared by several runs | [per member of a group](../guide/03-geometry-families.md) | per member of a group, or for any runs with `shape_id` |
 | Runs given while the study is written | each is in the file at once | held in memory until the study is closed ([what that means](#a-long-sweep)) |
 | Studies larger than memory | written run by run | written [a column at a time](../guide/large-studies.md) |
-| More runs later | added [in place](../guide/02-one-mesh.md#adding-runs), or from [another file](../guide/09-combining-files.md) | a [new file](../guide/exchange.md#add-runs) with the next revision |
+| More runs later | added [in place](../guide/02-one-mesh.md#adding-runs), or from [another file](../guide/09-combining-files.md) | a new revision [at another path](../guide/exchange.md#add-runs) or [in place of the original](../guide/09-combining-files.md#join-runs-from-parallel-jobs) |
 | Results that arrive later | no | [added by run and node](../guide/exchange.md#add-results-that-arrive-later) in a new file |
 | Choose runs by a condition written as text | [`select`](../reference/selecting.md) | no; use a NumPy condition |
 | Models | [evaluated by one call](../guide/07-models.md) | take and give [fields and shapes](../guide/exchange.md#ask-a-model-for-a-prediction), through a request |
 | Derivatives with respect to node positions | yes | no |
-| Command line beyond `info` and `validate` | `get`, `build`, `append`, VTK import and export | `repack` |
+| Command line beyond `info` and `validate` | `get`, `build`, `append`, VTK import and export | [`append`](../guide/09-combining-files.md#join-runs-from-parallel-jobs), `repack` |
 | Opens in | every version of Gamut | Gamut 3.1 and later; a [copy for 3.0](#files-for-gamut-30) can be made |
 
 Changing the format later means writing the study again. Reading it run by

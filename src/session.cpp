@@ -299,7 +299,8 @@ std::optional<std::uint64_t> copy_file(const std::string& src, const std::string
 
 }  // namespace
 
-std::unique_ptr<AppendSession> AppendSession::lock(const std::string& path) {
+std::unique_ptr<AppendSession> AppendSession::lock(const std::string& path,
+                                                    const std::vector<std::string>& sources) {
   std::error_code ec;
   const fs::path given = fs::u8path(path);
   if (!fs::exists(given, ec)) throw Error("E1", "there is no file \"" + path + "\"");
@@ -318,6 +319,18 @@ std::unique_ptr<AppendSession> AppendSession::lock(const std::string& path) {
 #endif
   if (!writable) throw Error("", "cannot append to \"" + path + "\": " + why);
   s->lock_path_ = s->target_ + kLockSuffix;
+  // Both the lock and a stopped copy can be removed before a join has
+  // read all its sources. Compare the files, including through links.
+  auto protect_sources = [&](const fs::path& reserved) {
+    std::error_code ignored;
+    for (const auto& source : sources) {
+      if (fs::equivalent(fs::u8path(source), reserved, ignored)) {
+        throw Error("", "the source \"" + source + "\" is at \"" + reserved.u8string() +
+                            "\", a name reserved for appending. Move or rename it first");
+      }
+    }
+  };
+  protect_sources(fs::u8path(s->lock_path_));
 #if defined(_WIN32)
   // Opened without sharing and deleted when its handle closes, the process's
   // end included: a second session cannot open it.
@@ -380,6 +393,7 @@ std::unique_ptr<AppendSession> AppendSession::lock(const std::string& path) {
     const std::string name = entry.path().filename().u8string();
     if (name.size() == prefix.size() + 8 && name.compare(0, prefix.size(), prefix) == 0 &&
         is_hex8(name.substr(prefix.size()))) {
+      protect_sources(entry.path());
       std::error_code ignored;
       fs::remove(entry.path(), ignored);
     }

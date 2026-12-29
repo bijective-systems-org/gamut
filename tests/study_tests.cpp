@@ -1284,6 +1284,32 @@ void test_shapes_of_a_group(const std::string& format) {
   }
 }
 
+void test_joining_jobs() {
+  const auto job = [](const std::string& path, int64_t id) {
+    auto s = gamut::create_study(fresh(path), "gamut/2");
+    s.row_ids({id});
+    s.add_quantity("temperature", {{"units", "K"}, {"role", "result"}}, Reals{double(id)});
+    s.close();
+    return gamut::open_study(path).describe().version_id;
+  };
+  const auto first = job("all.gamut", 40);
+  const auto a = job("a.gamut", 12);
+  const auto b = job("b.gamut", 99);
+  const auto c = job("c.gamut", 33);
+  CHECK(gamut::append("all.gamut", "a.gamut") == 1);
+  const auto second = gamut::open_study("all.gamut").describe().version_id;
+  CHECK(refused("source 2 of 2", [] { gamut::append_files("all.gamut", {"b.gamut", "a.gamut"}); }));
+  CHECK(gamut::open_study("all.gamut").describe().version_id == second);
+  CHECK(gamut::append_files("all.gamut", {"c.gamut", "b.gamut"}) == 2);
+  const auto r = gamut::open_study("all.gamut");
+  const auto info = r.describe();
+  CHECK(info.revision == 3 && info.parent_revision == 2);
+  CHECK(info.ancestor_version_ids == (Texts{second, first}));
+  CHECK(info.added_version_ids == (Texts{b, c, a}));
+  CHECK(r.row_ids() == (Ints{40, 12, 33, 99}));
+  CHECK(r.values("temperature").values == (Reals{40, 12, 33, 99}));
+}
+
 // The notes of a file that joins two studies.
 void test_notes_of_a_joined_file() {
   namespace ex = gamut::exchange;
@@ -1666,6 +1692,7 @@ int run_all() {
   const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("gamut_study_tests_" + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id()) ^ static_cast<size_t>(std::chrono::steady_clock::now().time_since_epoch().count())));
   std::filesystem::create_directories(folder);
   std::filesystem::current_path(folder);
+  RUN(test_joining_jobs());
   for (const char* format : {"gamut/1", "gamut/2"}) {
     RUN(test_runs(format));
     RUN(test_given_up(format));

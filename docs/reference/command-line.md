@@ -2,7 +2,9 @@
 
 Use [`gamut info` and `gamut validate`](../inspect.md) with either
 file format. Both commands choose a reader from the file's declarations.
-`get`, `build` and `append` work with `gamut/1` studies, and `repack` with
+[`append`](../guide/09-combining-files.md#join-runs-from-parallel-jobs)
+joins studies of the same format. `get`, `build` and appending a JSON
+document work with `gamut/1` studies, and `repack` with
 [`gamut/2` files](#gamut2-files).
 
 The sessions below run in a folder holding the files of the first two
@@ -106,7 +108,7 @@ Windows PowerShell can write them. Each column is named once. A blank
 scalar is a missing value. A parameter declared `"dtype": "int64"`
 takes whole numbers.
 
-An appended document needs only its `runs`, whose values are in the
+In `gamut/1`, an appended document needs only its `runs`, whose values are in the
 file's units. What else it declares must be what the file declares, the
 mesh included: a difference in units, for one, is refused. As between two
 files, bounds, rounding, the title and the other texts may differ, and a
@@ -122,6 +124,14 @@ no runs from a document. For fields, the document names
 a mesh file (`.npz`), and each run's line names a `.npy` of its values;
 `gamut build --example` prints a complete document with the layout of
 both explained.
+
+## Joining gamut/2 studies
+
+`gamut append FILE SOURCE...` adds the sources in order as a single
+revision of FILE. Give every job distinct row IDs. A repeated ID refuses
+the whole command (R4). Each file must have the same marking or all must
+be unmarked (R2). The `--marking` option applies only to `gamut/1`.
+The new revision requires Gamut 3.1 or later.
 
 ## For scripts
 

@@ -13,7 +13,8 @@
 namespace gamut_core {
 namespace internal {
 
-// The rows of `src` added to `dst`, with new ids continuing
+// The rows of `src` added to `dst`. In gamut/2 one new revision keeps
+// each row's ID and requires matching markings. In gamut/1, new ids continue
 // dst's; tables merge by name. Both need the same declarations (bounds may
 // differ), the same mesh and, for members in both, the same geometry.
 // If either names a model file in evaluated_from, both must name the same one.
@@ -24,11 +25,8 @@ namespace internal {
 std::int64_t append_file(const std::string& dst, const std::string& src,
                          const std::optional<std::string>& marking = std::nullopt);
 
-// append_file for several sources at once, in the order given: the same
-// result as appending them one by one, in one append session (one copy of
-// dst) and all or none.  Every source is checked before dst is opened to
-// write; an error names the source it is about.  The marking rule holds
-// for each source; a stated marking is the result's whatever they carried.
+// append_file for several sources in order, all or none, in one session.
+// An error about one source names it.
 std::int64_t append_files(const std::string& dst, const std::vector<std::string>& srcs,
                           const std::optional<std::string>& marking = std::nullopt);
 

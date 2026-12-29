@@ -47,11 +47,11 @@ class Info(dict):
 
 
 # What people look for on a study that is read, and where it is.
+_ADD_RUN = ('the study is open to read. Close it and use gamut.open(path, mode="a") to add runs, '
+            'or use create_revision to join studies at a new path')
 _NOT_HERE = {
-    "add_run": "a gamut/2 file is never changed; write the new runs as a study of their own, and create_revision puts both "
-               "in a new file",
-    "add_runs": "a gamut/2 file is never changed; write the new runs as a study of their own, and create_revision puts both "
-                "in a new file",
+    "add_run": _ADD_RUN,
+    "add_runs": _ADD_RUN,
     "select": "it is for gamut/1; here compare values, as study.values(\"cl\", rows=study.values(\"alpha\") > 1)",
     "row_count": "it is n_rows here", "get_scalar": "it is values here", "get_parameter": "it is values here",
     "get_field": "it is values here", "get_label": "it is values here", "get_constant": "it is values here",

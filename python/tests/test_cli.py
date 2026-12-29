@@ -436,6 +436,101 @@ def test_rows_of_a_model_file_are_a_usage_error(tmp_path, capsys):
     assert not (tmp_path / "sub.gamut").exists()
 
 
+def _part(path, row, member, *, units="Pa", marking="Design team", offset=0):
+    # Each job's only member has local category code zero.
+    with gamut.create(path, format="gamut/2", source="solver", portion_marking=marking,
+                      labels={"member": {"role": "group"}},
+                      meshes={"wing": {"units": "m", "varies": "points", "group": "member"}},
+                      results={"p": {"at": "node", "units": units}}) as study:
+        points = np.array([[offset, 0., 0.], [offset, 1., 0.]])
+        study.add_run({"member": member, "p": [float(offset), np.nan]},
+                      row_id=row, mesh=gamut.Mesh(points))
+    with gamut.open(path) as study:
+        return study.describe()
+
+
+def test_append_parallel_studies(tmp_path, capsys):
+    dst, a, b = (tmp_path / name for name in ("family.gamut", "second.nc", "third"))
+    big = 2**53 + 1
+    first = _part(dst, 42, "root")
+    second = _part(a, big, "tip", offset=4)
+    third = _part(b, 7, "mid", offset=2)
+    originals = a.read_bytes(), b.read_bytes()
+    code, out, err = run(capsys, "append", str(dst), str(a), str(b), "--json")
+    assert code == 0, (out, err)
+    assert json.loads(out) == {"appended": str(dst), "rows": 2}
+    assert (a.read_bytes(), b.read_bytes()) == originals
+    assert gamut.validate(dst).ok
+    with gamut.open(dst) as joined:
+        assert joined.row_ids.tolist() == [42, big, 7]
+        assert joined.values("member").tolist() == ["root", "tip", "mid"]
+        for row, expected in [(42, 0), (big, 4), (7, 2)]:
+            assert joined.mesh("wing", row_id=row).points[0, 0] == expected
+        assert joined.values("p")[:, 0].tolist() == [0, 4, 2]
+        assert joined.reasons("p")[:, 1].tolist() == ["unspecified"] * 3
+        info = joined.describe()
+        assert info.file_id == first.file_id and info.version_id != first.version_id
+        assert (info.revision, info.parent_revision) == (2, 1)
+        assert info.ancestor_version_ids == [first.version_id]
+        assert info.added_version_ids == [third.version_id, second.version_id]
+        assert info.portion_marking == "Design team"
+    with gamut.exchange.open_study(dst) as study:
+        assert study.text("ancestor_row_counts") == "1"
+
+
+@pytest.mark.parametrize("suffix", [".appending", ".appending-1234abcd"])
+@pytest.mark.parametrize("fmt", ["gamut/1", "gamut/2"])
+def test_append_preserves_a_source_named_like_session_files(tmp_path, capsys, suffix, fmt):
+    dst = tmp_path / "family.gamut"
+    src = dst.with_name(dst.name + suffix)
+    for row, path in enumerate((dst, src)):
+        with gamut.create(path, format=fmt, results={"p": "Pa"}) as study:
+            study.add_run({"p": float(row)}, **({"row_id": row} if fmt == "gamut/2" else {}))
+    before = dst.read_bytes(), src.read_bytes()
+    code, out, err = run(capsys, "append", str(dst), str(src))
+    assert (dst.read_bytes(), src.read_bytes()) == before
+    assert code == 2 and "rename" in err, (out, err)
+
+
+@pytest.mark.parametrize("problem, rule", [("row", "R4"), ("units", "R3"), ("member", "R3"),
+                                         ("marking", "R2"), ("unfinished", ""), ("legacy", "E1")])
+def test_append_refuses_the_whole_batch(tmp_path, capsys, problem, rule):
+    dst, a, b = (tmp_path / name for name in ("family.gamut", "a.gamut", "b.gamut"))
+    _part(dst, 0, "root")
+    _part(a, 1, "tip", offset=1)
+    if problem == "legacy":
+        with gamut.create(b, format="gamut/1", results={"p": "Pa"}) as study:
+            study.add_run({"p": 1.})
+    else:
+        _part(b, 1 if problem == "row" else 2, "tip" if problem == "member" else "mid",
+              offset=2, units="K" if problem == "units" else "Pa",
+              marking=None if problem == "marking" else "Design team")
+    if problem == "unfinished":
+        (tmp_path / "b.gamut.unfinished").write_bytes(b"pending")
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    code, out, _ = run(capsys, "append", str(dst), str(a), str(b), "--json")
+    assert code == (1 if problem == "legacy" else 2)
+    error = json.loads(out)["problems"][0]
+    assert error["rule"] == rule and "source 2 of 2" in error["message"]
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+def test_append_keeps_recovery_files_and_refuses_legacy_options(tmp_path, capsys):
+    dst, src = tmp_path / "a.gamut", tmp_path / "b.gamut"
+    _part(dst, 1, "a")
+    _part(src, 2, "b")
+    doc = tmp_path / "rows.json"
+    doc.write_text("{}")
+    before = dst.read_bytes()
+    for args in [(src, "--marking", "Other"), (doc,), (src, src), (dst,)]:
+        code, out, _ = run(capsys, "append", str(dst), *map(str, args), "--json")
+        assert code == 2 and json.loads(out)["problems"]
+        assert dst.read_bytes() == before
+    log = tmp_path / "a.gamut.unfinished"
+    log.write_bytes(b"pending")
+    code, _, err = run(capsys, "append", str(dst), str(src))
+    assert code == 2 and "unfinished" in err
+    assert dst.read_bytes() == before and log.read_bytes() == b"pending"
 
 
 def test_appending_files_that_do_not_fit_together_is_a_usage_error(tmp_path, capsys):

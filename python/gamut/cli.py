@@ -3,7 +3,7 @@
     gamut info FILE [--json]
     gamut validate FILE [--json]
     gamut build DOC.json -o FILE [--json]       gamut build --example
-    gamut append FILE DOC.json|SRC.gamut [--marking TEXT] [--json]
+    gamut append FILE SOURCE... [--marking TEXT] [--json]
     gamut get FILE NAME... [--where EXPR] [--rows SEL] [--zone LABEL=NAME] -o OUT [--json]
     gamut repack FILE -o OUT [--complete NAME]... [--for-reader 3.0] [--compression N] [--json]
 
@@ -16,8 +16,9 @@ Big data goes to files. Exit status: 0 success, 1 the file or document has error
 otherwise (E27) among them.
 
 `info` and `validate` also read gamut/2 studies, predictions and model
-contracts, and `repack` writes one again; the other commands take gamut/1
-files only. `validate` and `repack` check the whole gamut/2 file and stop at
+contracts. `repack` writes one again. `append` joins studies of the same
+format. Documents, `build` and `get` take gamut/1 only.
+`validate` and `repack` check the whole gamut/2 file and stop at
 its first error. `info` checks what a study of version 3.1 declares, which is
 quick at any size, and other gamut/2 files whole. None runs a model.
 
@@ -1210,6 +1211,7 @@ def cmd_append(args: argparse.Namespace) -> int:
         raise _Usage("", "several sources are study files; a JSON document is "
                          "appended on its own")
     args.document = sources[0]
+    exchange_file = _exchange_opener(args.file) is not None
     if _is_study(args.document):
         def about(k: int) -> str:
             # With several sources, a message names the one it is about, as the core's do.
@@ -1218,33 +1220,39 @@ def cmd_append(args: argparse.Namespace) -> int:
             if os.path.exists(source) and os.path.exists(args.file) and \
                     os.path.samefile(source, args.file):
                 raise _Usage("", about(k) + "the source and the destination are one file")
-        with open_file(args.file) as f:
-            _rows_kept(f, "appending")
         empty = 0
-        for k, source in enumerate(sources):
-            try:
-                with open_file(source) as f:
-                    _rows_kept(f, "appending")
-                    empty += not f.row_count
-            except GamutError as e:
-                if not about(k):
-                    raise
-                raise type(e)(e.rule, about(k) + e.message, e.path) from None
+        if not exchange_file:
+            with open_file(args.file) as f:
+                _rows_kept(f, "appending")
+            for k, source in enumerate(sources):
+                try:
+                    if _exchange_opener(source) is not None:
+                        raise GamutError("E1", f"{source} is gamut/2. A gamut/1 study takes only gamut/1 files")
+                    with open_file(source) as f:
+                        _rows_kept(f, "appending")
+                        empty += not f.row_count
+                except GamutError as e:
+                    if not about(k):
+                        raise
+                    error = _Usage if isinstance(e, _Usage) else GamutError
+                    raise error(e.rule, about(k) + e.message, e.path) from None
         try:
             # Every row of the other files, in one session: all of them or none.
             with _interruptible(args):
                 n = gamut_append(args.file, sources if len(sources) > 1 else args.document,
                                  marking=args.marking)
         except GamutError as e:
-            # Valid files that do not fit together (no rule): the command's mistake.
-            if e.rule:
+            # A refusal to combine valid studies is a usage error.
+            if e.rule and e.rule not in ("R1", "R2", "R3", "R4", "P7"):
                 raise
-            raise _Usage("", e.message, e.path) from None
+            raise _Usage(e.rule, e.message, e.path) from None
         origin = args.document if len(sources) == 1 else _counted(len(sources), "file") + (
             f" ({empty} without runs)" if empty else "")      # a job that stopped early leaves such a file
         _emit(args, {"appended": args.file, "rows": n},
               f"appended {_counted(n, 'run')} from {origin} to {args.file}")
         return 0
+    if exchange_file:
+        raise _Usage("", "gamut/2 append takes study files. A JSON document is for gamut/1 only")
     doc = _document(args.document)
     base = os.path.dirname(os.path.abspath(args.document))
     problems = _checked(doc, base, appending=True)
@@ -1799,7 +1807,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = _Parser(prog="gamut", description=__doc__.split("\n\n")[0])
     from . import __version__, FORMAT
     parser.add_argument("--version", action="version",
-                        version=f"gamut {__version__} (reads {FORMAT} and {exchange.FORMAT}, writes {FORMAT})")
+                        version=f"gamut {__version__} (reads and writes {FORMAT} and {exchange.FORMAT})")
     parser.add_argument("--no-marking-notice", action="store_true",
                         help="do not print a marked file's portion marking on stderr when it opens")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1824,11 +1832,12 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_build)
     p = sub.add_parser("append", help="add runs to a file, from a JSON document or every row "
                                       "of other study files, all of them or none")
-    p.add_argument("file", help="the gamut/1 study file to add runs to")
-    p.add_argument("document", nargs="+", metavar="document",
-                   help="a JSON document, or one or more study files, whatever their names end in")
-    p.add_argument("--marking", help="the portion marking the result carries, whatever the "
-                                     "file and its sources carried")
+    p.add_argument("file", help="the study to extend. A gamut/2 study keeps every row ID, "
+                                "so give each job distinct IDs")
+    p.add_argument("document", nargs="+", metavar="SOURCE",
+                   help="one or more studies of the same format, or a JSON document for gamut/1")
+    p.add_argument("--marking", help="replacement portion marking for gamut/1. In gamut/2 all "
+                                     "files must have the same marking")
     p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_append)
     p = sub.add_parser("get", help="write selected data to a file")

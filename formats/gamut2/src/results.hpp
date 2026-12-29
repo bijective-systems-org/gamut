@@ -51,6 +51,10 @@ AddedResults add_results(const Study& base, const Study& results, std::int64_t r
 Metadata continued(const Study& base, const Study& added, std::int64_t revision,
                    const Stated& stated, std::vector<std::string>* told);
 
+// Text and origin of another contribution to the same unpublished revision.
+Metadata with_batch(Metadata next, const Study& added, const Stated& stated,
+                    std::vector<std::string>* told);
+
 }  // namespace exchange
 }  // namespace gamut_core
 

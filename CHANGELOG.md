@@ -12,6 +12,9 @@ can hardly want, they now say so; the list is under "What changed for existing p
 
 ### One set of calls for both formats
 
+- `gamut append` joins `gamut/2` studies in one revision. Each job must
+  use distinct row IDs. A repeated ID or a different marking stops the
+  whole join. The library calls use the same rules.
 - `gamut.open` opens a study of either format, and `print(study)` says what it
   holds, with the labels of its axes, its source and its notes.
 - `study.values(name)` reads any quantity, label or axis, for all rows or some, and

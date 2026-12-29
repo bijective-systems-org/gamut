@@ -1268,7 +1268,9 @@ pub fn open_append(path: &str) -> Result<Study> {
 }
 
 /// Adds the runs in `src` to `dst` and returns the count. The declarations,
-/// mesh and member geometry must agree. Both files must name the same model
+/// mesh and member geometry must agree. In `gamut/2`, one revision keeps all
+/// row IDs. Use distinct IDs and matching markings across the studies.
+/// In `gamut/1`, both files must name the same model
 /// file in `evaluated_from`, or both must leave it empty or absent.
 /// If `src` carries a different portion marking, use [`append_marked`] (E27).
 pub fn append(dst: &str, src: &str) -> Result<usize> {
@@ -1278,7 +1280,7 @@ pub fn append(dst: &str, src: &str) -> Result<usize> {
     Ok(n as usize)
 }
 
-/// Like [`append`], with an explicit nonempty portion marking for the result.
+/// Like [`append`] for `gamut/1`, with an explicit nonempty portion marking for the result.
 /// Only the marking rule changes. The model references must still agree.
 pub fn append_marked(dst: &str, src: &str, marking: &str) -> Result<usize> {
     let (dst, src, marking) = (c(dst)?, c(src)?, c(marking)?);

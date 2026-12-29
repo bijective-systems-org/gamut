@@ -6,8 +6,9 @@ This page shows these, and how to link the points of two meshes. Writing and
 reading a study is in [several meshes](11-several-meshes.md), and
 [two formats](../concepts/formats.md) says when to choose `gamut/2`.
 
-A `gamut/2` file is never changed in place. Every call here writes a new file
-at a path that is free.
+The examples here write each revision to a new path and keep the original.
+To join study files and replace the first one with the new revision, use
+[`gamut append`](09-combining-files.md#join-runs-from-parallel-jobs).
 
 ## Add results that arrive later
 
@@ -105,7 +106,9 @@ revision 3 has the runs [101 102 103]
 ```
 
 A revision keeps the `file_id` of the study and gets a `version_id` of its own.
-Writing one takes as long as writing the whole study.
+Writing one takes as long as writing the whole study. To combine several
+batches in one revision at the original path, use
+[`gamut append`](09-combining-files.md#join-runs-from-parallel-jobs).
 
 New runs often come from a colleague or another program. Four things then need a look:
 

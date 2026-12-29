@@ -1,8 +1,43 @@
 # 9. Combining files
 
-These calls are for `gamut/1` files. A `gamut/2` file is never changed in place;
-[adding runs or results](exchange.md) to one writes a new file, with its notes
-brought up to date in the same call.
+## Join runs from parallel jobs
+
+Give each job its own study. Copy the first study and add the others to
+the copy in one command. Use the same format for every file.
+
+```bash
+cp job1/out/family.gamut family.gamut
+gamut append family.gamut job2/out/family.gamut job3/out/family.gamut
+gamut validate family.gamut
+```
+
+The rows follow the files in command order. A refusal leaves the copy
+unchanged. Keep the originals until the combined file has been checked.
+
+### Parallel jobs in `gamut/2`
+
+**Assign row IDs before splitting the work.** For example,
+use each member's number in the full family as its `row_id` when each
+member has one run. If every job starts at 0, the first two jobs both
+claim row 0 and the command refuses the join. For several runs per member,
+give each run a distinct ID and use a group label for the member.
+
+The command writes one new revision and replaces the destination only
+after checking it. The original row IDs stay with their values. Group
+labels match by name, even when the codes differ. A member shared by two
+files must have the same geometry. The files must agree on units, frames,
+reference values and marking. Each source must have at least one new row
+and no repeated IDs. Finish any interrupted writes first.
+
+Check the combined file against the list of jobs. For a group label
+called `member`, `study.values("member")` gives its names in row order.
+Gamut cannot tell that a job was left out.
+
+Use [`create_revision`](exchange.md#add-runs) to keep the base at its original
+path or to supply updated notes. To fill in results for existing rows,
+use [`add_results`](exchange.md#add-results-that-arrive-later).
+
+## Copies and new row IDs in `gamut/1`
 
 Studies grow: a second batch of runs on another day, a few failed runs
 repeated. Three calls move runs between files, and each checks everything
@@ -190,14 +225,6 @@ command line (`gamut append study.gamut parts/*.gamut`). The result is
 that of appending them one by one, in order, but the destination is
 copied once rather than once per file, and it gets every file's runs or
 none; an error names the file it is about.
-
-The destination must exist first. Copy the first job's file, then append
-the others to the copy:
-
-```bash
-cp parts/job_1.gamut study.gamut
-gamut append study.gamut parts/job_2.gamut parts/job_3.gamut
-```
 
 Appending a file in two calls adds its runs twice; naming it twice in one
 call is refused. To repeat a merge, delete the

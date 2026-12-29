@@ -6,6 +6,7 @@
 #define GAMUT_EXCHANGE_REVISION_HPP
 
 #include <cstdint>
+#include <optional>
 
 #include "study.hpp"
 
@@ -29,7 +30,9 @@ namespace exchange {
 // Held to the limits of `version`, or to the base's where that is later.
 // `told` gets what a person should know of a revision that was made. `stated`: the texts about
 // the file that the caller gives, needed where the two say different things.
-Study compose_revision(const Study& base, const Study& batch, std::int64_t revision,
+// A number starts a revision. nullopt adds another batch to that same
+// unpublished revision, without making an ancestor of an intermediate study.
+Study compose_revision(const Study& base, const Study& batch, std::optional<std::int64_t> revision,
                        Version version = Version::V3_0,
                        std::vector<std::string>* told = nullptr, const Stated& stated = {});
 

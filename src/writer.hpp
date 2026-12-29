@@ -104,7 +104,8 @@ class Writer {
   // (empty: rows of no model file).  The file must name the same one, which
   // is checked under the lock, before the copy is made.
   static std::unique_ptr<Writer> open_append(const std::string& path,
-                                             const std::string& evaluated_from);
+                                             const std::string& evaluated_from,
+                                             const std::vector<std::string>& sources = {});
   // A new model file (spec section 7): no runs; inputs with bounds; results
   // served by models.  `mesh_kind` is "" or "shared", `per` "fixed" or "run".
   static std::unique_ptr<Writer> create_model(const std::string& path,

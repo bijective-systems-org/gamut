@@ -3,7 +3,9 @@ function n = append(dst, src, varargin)
 %   n = gamut.append(dst, src)
 %   n = gamut.append(dst, src, 'Marking', m)
 %   n = gamut.append(dst, {src1, src2, ...})
-%   The rows get new ids continuing dst's; category tables merge by name.
+%   Use one format throughout. In gamut/2, one revision keeps every row
+%   ID. Give each job distinct IDs and the same marking. Omit 'Marking'.
+%   In gamut/1, rows get new IDs continuing dst's. Tables merge by name.
 %   Both files need the same declarations (bounds may differ), the same
 %   mesh, and one geometry for a group member found in both.  Everything
 %   is checked before the first row is written.  A marked src whose
@@ -11,9 +13,8 @@ function n = append(dst, src, varargin)
 %   the marking the result carries, which dst then carries, whatever the
 %   two files did.
 %
-%   With several sources (a cell array or a string array), the result is
-%   that of appending them one by one, in order, made at once: dst is
-%   copied once and gets every file's rows or none.  An error names the
+%   With several sources (a cell array or a string array), dst gets
+%   every file's rows in order or none. An error names the
 %   file it is about.
 %
 %   Opening a marked file issues the warning gamut:marking, once per file;

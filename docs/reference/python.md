@@ -58,9 +58,11 @@ The calls in short:
 
 ::: gamut.register_model_type
 
-## Copies of gamut/1 files
+## Joining studies of the same format
 
 ::: gamut.append
+
+## Copies of gamut/1 files
 
 ::: gamut.extract
 

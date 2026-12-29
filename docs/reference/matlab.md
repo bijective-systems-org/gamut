@@ -16,6 +16,7 @@ The calls in short:
 | Write it a column at a time (`gamut/2`) | `gamut.create(path, format="gamut/2", nRows=n)`, `study.addMesh`, `addQuantity`, `addLabel`, `addFrame` |
 | Open a study of either format | `gamut.open(path)` |
 | Add runs to a `gamut/1` file | `gamut.open(path, mode="a")`, `study.addRun(values, mesh=...)` |
+| Join study files of the same format | [`gamut.append(dst, src)`](../guide/09-combining-files.md#join-runs-from-parallel-jobs) |
 | See what it holds | `disp(study)`, `study.names(kind)`, `study.describe(name)` |
 | Read values, and why some are missing | `study.values(name, rows=..., nodes=...)`, `study.reasons(name)` |
 | Read the mesh of a run | `study.mesh(row=...)` |
@@ -70,9 +71,9 @@ is no file.
 
 `gamut.open(path, mode="a")` opens a `gamut/1` file to add runs. `addRun` then takes a
 run as it does in a new study, and a mesh that is the same in every run is there
-already. A `gamut/2` file is never changed: `study.createRevision` writes a new
-file with the added rows. Its `notes=struct(...)` are added to those of the study, or take the
-place of one.
+already. For `gamut/2`, `study.createRevision` writes the combined study to a new
+path. Its `notes=struct(...)` add to or replace notes in the study.
+`gamut.append(dst, src)` writes the new revision at `dst`, replacing the original.
 
 `threads=4` decompresses the fields of a `gamut/1` file in 4 threads. For a `gamut/2` file,
 `check="all"` checks every value first, where otherwise each is checked before it is

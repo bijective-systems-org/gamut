@@ -12,8 +12,8 @@ layers over that interface; a validator; a command line; VTK conversion.
 There are two formats, `gamut/1` and `gamut/2`. One set of calls writes and
 reads the studies of both, in every language. What only `gamut/2` has, model
 contracts, predictions and revisions among it, is in an interface of its own,
-`gamut.exchange` in Python. The CLI's `info` and `validate` take both
-formats, `repack` takes `gamut/2`, and the others `gamut/1`.
+`gamut.exchange` in Python. The CLI's `info`, `validate` and file-to-file
+`append` take both formats. `repack` takes `gamut/2` and the others `gamut/1`.
 
 ## Where things are
 

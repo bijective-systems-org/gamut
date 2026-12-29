@@ -11,6 +11,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "file_state.hpp"
 #include "types.hpp"
@@ -22,7 +23,9 @@ class AppendSession {
  public:
   // Takes the append lock of the file at `path` and removes copies that
   // stopped sessions left.  Refuses a file another session is appending to.
-  static std::unique_ptr<AppendSession> lock(const std::string& path);
+  // A join must leave its sources alone, even one named like a stopped copy.
+  static std::unique_ptr<AppendSession> lock(const std::string& path,
+                                             const std::vector<std::string>& sources = {});
   ~AppendSession();
   AppendSession(const AppendSession&) = delete;
   AppendSession& operator=(const AppendSession&) = delete;

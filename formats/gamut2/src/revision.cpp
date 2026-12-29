@@ -266,7 +266,7 @@ void tell_taken_as_one(const Study& base, const Study& batch, const std::map<std
 
 }  // namespace
 
-Study compose_revision(const Study& of, const Study& added, std::int64_t revision,
+Study compose_revision(const Study& of, const Study& added, std::optional<std::int64_t> revision,
                        Version version, std::vector<std::string>* told, const Stated& stated) {
   validate(of);
   validate(added);
@@ -276,7 +276,8 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
   need(!base.attribution && !batch.attribution, "P7",
        "a prediction is not revised; its rows and quantities are fixed by its attribution",
        "attribution");
-  const Metadata metadata = continued(base, batch, revision, stated, told);
+  const Metadata metadata = revision ? continued(base, batch, *revision, stated, told)
+                                     : with_batch(base.metadata, batch, stated, told);
   check_annotation(base, batch);
   check_new_rows(base, batch);
 

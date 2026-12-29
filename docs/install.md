@@ -47,8 +47,9 @@ Python, are new in Gamut 3.1. A script that stops at one of them with 3.0 needs
 the newer package, or the [earlier calls](reference/earlier-calls.md).
 Models and predictions of `gamut/2` have an interface of their own, which each
 tab below names ([models, predictions and revisions](guide/exchange.md)).
-With the Python package, [inspect and validate](inspect.md) either
-format from the command line. `build`, `append` and `get` use `gamut/1`.
+With the Python package, [inspect and validate](inspect.md) either format
+from the command line. [`gamut append`](guide/09-combining-files.md#join-runs-from-parallel-jobs)
+joins studies of the same format. `build` and `get` use `gamut/1`.
 
 /// tab | Python
 

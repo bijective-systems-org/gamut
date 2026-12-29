@@ -5,6 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -14,8 +15,13 @@
 #include "names.hpp"
 #include "notice.hpp"
 #include "reader.hpp"
+#include "run_log.hpp"
+#include "session.hpp"
 #include "validate.hpp"
 #include "writer.hpp"
+#include "../formats/gamut2/src/identify.hpp"
+#include "../formats/gamut2/src/publish.hpp"
+#include "../formats/gamut2/src/revision.hpp"
 
 namespace gamut_core {
 namespace internal {
@@ -27,7 +33,7 @@ void need(bool ok, const std::string& rule, const std::string& message,
   if (!ok) throw Error(rule, message, path);
 }
 
-// Refuses a file of gamut/2, which these calls do not read.
+// Extract, write_copy and the gamut/1 append path read only gamut/1.
 void need_one(const std::string& path) {
   // One that cannot be opened says so itself.
   bool two = false;
@@ -327,7 +333,7 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
 
 void need_distinct(const std::string& src, const std::string& dst) {
   std::error_code e;
-  const bool same = std::filesystem::exists(dst, e) && std::filesystem::equivalent(src, dst, e);
+  const bool same = std::filesystem::equivalent(std::filesystem::u8path(src), std::filesystem::u8path(dst), e);
   need(!same, "", "the source and the destination are one file");
 }
 
@@ -803,6 +809,36 @@ void check_marking(const std::string& file_marking, const std::string& rows_mark
               "portion_marking");
 }
 
+namespace {
+
+namespace ex = gamut_core::exchange;
+
+// A stopped writer may have rows which a reader of the study alone cannot
+// see. Leave recovery to the writer, also when given a link to the study.
+ex::Study for_revision(const std::string& path) {
+  std::error_code ec;
+  const auto real = std::filesystem::canonical(std::filesystem::u8path(path), ec);
+  if (ec) throw Error("E1", "cannot open \"" + path + "\": " + ec.message());
+  const std::string file = real.u8string();
+  const std::string log = RunLog::beside(file);
+  FileState state;
+  const std::string error = state_of(log, state);
+  need(error.empty(), "", "cannot check \"" + log + "\": " + error);
+  need(!state.exists, "", "finish adding runs to \"" + path + "\" before joining files. The runs in \"" +
+                           log + "\" are separate from the study");
+  const auto kind = ex::identify(file);
+  need(kind != ex::ReaderKind::Contract, "", "\"" + path + "\" is a model contract. Append takes studies");
+  need(kind == ex::ReaderKind::Study, "E1", "\"" + path + "\" is gamut/1. All files must be gamut/2 studies");
+  ex::ReadOptions options;
+  options.as_read = true;
+  ex::Study study = ex::read_study(file, options);
+  const auto& m = study.metadata;
+  marking_opened(m.marking.value_or(""), m.file_id.value_or(""), path);
+  return study;
+}
+
+}  // namespace
+
 std::int64_t append_file(const std::string& dst, const std::string& src,
                          const std::optional<std::string>& marking) {
   return append_files(dst, {src}, marking);
@@ -823,6 +859,55 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
                   e.path());
     }
   };
+  const bool two = ex::declares_exchange(dst);
+  if (!two) need_one(dst);
+  for (std::size_t k = 0; k < srcs.size(); ++k) {
+    about(k, [&] {
+      need_distinct(srcs[k], dst);
+      for (std::size_t j = 0; j < k; ++j) {
+        std::error_code e;
+        need(!std::filesystem::equivalent(std::filesystem::u8path(srcs[j]), std::filesystem::u8path(srcs[k]), e), "",
+             "it is source " + std::to_string(j + 1) + " too; a file is appended once");
+      }
+      if (!two) need_valid(srcs[k]);
+    });
+  }
+  if (two) {
+    need(!marking, "", "gamut/2 requires the same marking in every study. A replacement marking is for gamut/1 only");
+    auto session = AppendSession::lock(dst, srcs);
+    std::vector<std::string> notes;
+    std::int64_t total = 0;
+    {
+      ex::Study study = for_revision(dst);
+      const auto parent = study.metadata.revision.value_or(1);
+      need(parent < std::numeric_limits<std::int64_t>::max(), "R1", "the study already has the largest revision", "revision");
+      std::optional<std::int64_t> revision = parent + 1;
+      const auto before = study.rows.size();
+      if (study.version == ex::Version::V3_0) {
+        notes.push_back("the new revision needs Gamut 3.1 or later. Gamut 3.0 cannot open it");
+      }
+      for (std::size_t k = 0; k < srcs.size(); ++k) {
+        about(k, [&] {
+          std::vector<std::string> told;
+          study = ex::compose_revision(study, for_revision(srcs[k]), revision, ex::kLatest, &told);
+          revision.reset();
+          for (const auto& text : told) notes.push_back("\"" + srcs[k] + "\": " + text);
+        });
+      }
+      total = static_cast<std::int64_t>(study.rows.size() - before);
+      std::array<char, 1024> note{};
+      ex::publish_study(study, session->place(), note.data(), note.size(), {ex::kLatest, 4});
+      if (note[0]) notes.emplace_back(note.data());
+    }  // Release the readers before replacing the destination on Windows.
+    const std::string note = session->publish();
+    try {
+      for (const auto& text : notes) tell(dst, text);
+      if (!note.empty()) tell(dst, note);
+    } catch (...) {
+      // The revision is already in place. A missed notice must not invite a retry.
+    }
+    return total;
+  }
   // What a source must hold against the destination; returns how its
   // mesh-label codes become the destination's.
   auto check = [&](const Reader& d, const Reader& s) {
@@ -832,20 +917,6 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
     check_marking(d.schema().portion_marking, s.schema().portion_marking, marking);
     return maps;
   };
-  need_one(dst);
-  // Every source is checked before the destination is opened to write, so
-  // a refusal costs no copy and leaves its bytes as they were.
-  for (std::size_t k = 0; k < srcs.size(); ++k) {
-    about(k, [&] {
-      need_distinct(srcs[k], dst);
-      for (std::size_t j = 0; j < k; ++j) {
-        std::error_code e;
-        need(!std::filesystem::equivalent(srcs[j], srcs[k], e), "",
-             "it is source " + std::to_string(j + 1) + " too; a file is appended once");
-      }
-      need_valid(srcs[k]);
-    });
-  }
   std::string evaluated_from;   // the destination's, as the sources were checked against it
   {
     const auto d = Reader::open(dst);
@@ -856,7 +927,7 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
   }
   // Check each source again against the locked destination, then copy
   // from the same open source. Keep just one source open at a time.
-  auto w = Writer::open_append(dst, evaluated_from);
+  auto w = Writer::open_append(dst, evaluated_from, srcs);
   // The rows go to a copy that replaces the destination only when every
   // source is in: a failure partway leaves the destination as it was.
   std::int64_t total = 0;

@@ -11,7 +11,15 @@ from ._lib import Selection, b, call, file_path
 
 
 def append(dst: str, src: Any, marking: str | None = None) -> int:
-    """Adds the rows of `src` to `dst` and returns how many. The rows get
+    """Adds the rows of `src` to `dst` and returns how many. All files use
+    the same format. Give one source or a list or tuple of sources in order.
+    The destination gets every source's rows or none.
+
+    In `gamut/2`, one new revision replaces `dst`. Every source must have
+    runs, with IDs distinct across all files. The files must agree on
+    their declarations and marking. Omit `marking`.
+
+    In `gamut/1`, the rows get
     new ids continuing dst's; category tables merge by name. Both files
     need the same declarations and mesh, with one geometry for a group
     member found in both. The model file IDs in `evaluated_from` must
@@ -22,10 +30,6 @@ def append(dst: str, src: Any, marking: str | None = None) -> int:
     portion marking is not dst's is refused (E27); `marking` states the
     marking the result carries, which dst then carries, whatever the two
     files did.
-
-    `src` may be a list (or tuple) of files: the result of appending them
-    one by one, in order, made at once, so `dst` is copied once and gets
-    every file's rows or none. An error names the file it is about.
 
     Python raises an interrupt (Ctrl-C) once the call has finished, so a
     note on that KeyboardInterrupt says when the rows were added."""

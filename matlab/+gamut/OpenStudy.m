@@ -10,8 +10,8 @@ classdef OpenStudy < gamut.internal.Opened
     %
     %   gamut.Study, which gamut.open gives for a gamut/1 file, has the same
     %   calls: names, describe, values, reasons, mesh, and the properties format,
-    %   nRows, rowIds and notes. A study of gamut/2 is never changed in place:
-    %   createRevision and addResults write a new file from it.
+    %   nRows, rowIds and notes. createRevision and addResults write a new file.
+    %   gamut.append joins studies and replaces the first with the new revision.
     %
     %   gamut.OpenStudy(study) gives these calls to a gamutexchange.Study, such as
     %   the inputs of a request, which stays open and is released by its owner.

@@ -459,7 +459,11 @@ GAMUT_API void gamut_evaluation_free(gamut_evaluation* ev);
 /* --- Checking ------------------------------------------------------------- */
 /* Copies between files.  Each validates its source
  * first and checks everything before the first row is written.
- * gamut_append adds src's rows to dst in place (new ids continuing dst's,
+ * gamut_append joins studies of the same format at dst. For gamut/2,
+ * it publishes one revision (section 6 of the gamut/2 specification)
+ * in place of dst. Row IDs are preserved and must be disjoint. Markings
+ * must agree. Each source must contain at least one row.
+ * For gamut/1, it adds src's rows to dst in place (new ids continuing dst's,
  * tables merged by name); both need the same declarations, mesh and
  * member geometry. Both must name the same model in evaluated_from, or
  * both have no reference (absent or empty). gamut_extract writes the
@@ -471,6 +475,7 @@ GAMUT_API void gamut_evaluation_free(gamut_evaluation* ev);
 GAMUT_API int gamut_append(const char* dst_path, const char* src_path, int64_t* rows_added,
                        gamut_error* err);
 /* gamut_append, and the result's portion marking (spec section 11.5).
+ * For gamut/2, marking must be NULL. For gamut/1:
  * With marking NULL, a source whose marking is not the destination's (an
  * empty marking is none) is refused (E27) and an unmarked source takes the
  * destination's.  With marking, the caller states the result's marking:
@@ -480,8 +485,8 @@ GAMUT_API int gamut_append(const char* dst_path, const char* src_path, int64_t* 
 GAMUT_API int gamut_append_marked(const char* dst_path, const char* src_path, const char* marking,
                               int64_t* rows_added, gamut_error* err);
 /* gamut_append_marked for `count` sources (one or more) at once, in order:
- * the result of appending them one by one, made in one append session, so
- * the destination is copied once and gets all of their rows or none.
+ * one append session, so the destination gets all of their rows or none.
+ * For gamut/2, all sources contribute to the same revision.
  * Every source is checked before the destination is opened to write; a
  * source given twice, or that is the destination, is refused, and an
  * error about one source names it.  rows_added is the total. */

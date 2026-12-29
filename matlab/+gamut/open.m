@@ -33,8 +33,8 @@ switch o.mode
         r = openOne(path, o);
         if isa(r, 'gamut.OpenStudy')
             r.close();
-            error('gamut:E1', ['%s is a gamut/2 file, which is never changed in place; createRevision of the study ' ...
-                'that gamut.open gives writes a new file with the added runs'], path);
+            error('gamut:E1', ['%s is a gamut/2 file. To join studies, use gamut.append to replace the first ' ...
+                'or study.createRevision to write a new file'], path);
         end
         kind = r.MeshKind; per = r.Per; arrays = r.names('arrays');
         declared = r.declared();

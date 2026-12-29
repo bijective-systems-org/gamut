@@ -6,7 +6,7 @@ The library every language uses is a C++ core behind a C interface. Its headers:
 |---|---|
 | [`gamut/study.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/study.hpp), C++17 | studies of both formats, with the names of the Python package |
 | [`gamut/study.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/study.h), C | the same |
-| [`gamut/gamut.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.hpp) and [`gamut/gamut.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.h) | what only `gamut/1` has: append, extract, select, model files, and its earlier calls |
+| [`gamut/gamut.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.hpp) and [`gamut/gamut.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.h) | append for both formats, plus extract, select, model files and the earlier calls for `gamut/1` |
 | [`gamut/exchange.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.hpp) and [`gamut/exchange.h`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.h) | what only `gamut/2` has: model contracts, predictions, revisions |
 
 The C++ headers are header-only, with exceptions for errors and standard
@@ -342,8 +342,10 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
   file open to append to, only `gamut_abandon` is left, and the error names
   the copy that has the added runs.
 - `gamut_validate`, `gamut_append`, `gamut_extract` and `gamut_write_copy` work on
-  paths, as in every language; `gamut_append_marked` states the marking
-  the result carries. Appending needs the same `evaluated_from` in both
+  paths. [Appending `gamut/2` studies](../guide/09-combining-files.md#join-runs-from-parallel-jobs)
+  preserves row IDs and needs matching markings. In `gamut/1`,
+  `gamut_append_marked` states the marking the result carries.
+  Appending `gamut/1` needs the same `evaluated_from` in both
   files, a missing one counting as empty
   ([`gamut append`](command-line.md#building-a-file)).
 - `gamut_set_marking_notice` gives the notice on opening a marked file to

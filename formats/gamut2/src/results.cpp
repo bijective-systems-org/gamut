@@ -1333,15 +1333,6 @@ Metadata continued(const Study& from, const Study& added, std::int64_t revision,
        "revision");
   next.revision = revision;
   next.parent_revision = parent;
-  std::vector<std::string> stands;   // over what is added, which does not say it
-  settle_texts(next, added.metadata, stated.texts, stands);
-  settle_notes(next, added.metadata, stated.notes, told, stands);
-  if (next.note && !added.metadata.note) stands.push_back("the note " + shown(next.note));
-  if (told != nullptr && !stands.empty()) {
-    told->push_back("the file that is added does not have " + listed(stands) + ", so the study's now " +
-                    (stands.size() == 1 ? "covers" : "cover") + " what it adds too" +
-                    (stands.size() == 1 && next.note && !added.metadata.note ? "" : "; title=\"...\", notes={...} and so on change them"));
-  }
   next.ancestors.clear();
   next.ancestor_rows.clear();
   if (base.version_id) {
@@ -1351,6 +1342,25 @@ Metadata continued(const Study& from, const Study& added, std::int64_t revision,
     next.ancestors.insert(next.ancestors.end(), base.ancestors.begin(), base.ancestors.begin() + more);
     next.ancestor_rows.insert(next.ancestor_rows.end(), base.ancestor_rows.begin(),
                               base.ancestor_rows.begin() + more);
+  }
+  next.version_id.reset();
+  next.created.reset();
+  next.writer.reset();
+  return with_batch(std::move(next), added, stated, told);
+}
+
+Metadata with_batch(Metadata next, const Study& added, const Stated& stated,
+                    std::vector<std::string>* told) {
+  need(next.parent_revision && !next.version_id, "R1",
+       "another batch needs a revision still being composed", "revision");
+  std::vector<std::string> stands;   // over what is added, which does not say it
+  settle_texts(next, added.metadata, stated.texts, stands);
+  settle_notes(next, added.metadata, stated.notes, told, stands);
+  if (next.note && !added.metadata.note) stands.push_back("the note " + shown(next.note));
+  if (told != nullptr && !stands.empty()) {
+    told->push_back("the file that is added does not have " + listed(stands) + ", so the study's now " +
+                    (stands.size() == 1 ? "covers" : "cover") + " what it adds too" +
+                    (stands.size() == 1 && next.note && !added.metadata.note ? "" : "; title=\"...\", notes={...} and so on change them"));
   }
   // The file that the new rows or results came in, then the versions it grew
   // from and the files that went into it, before those the base has.
@@ -1376,9 +1386,6 @@ Metadata continued(const Study& from, const Study& added, std::int64_t revision,
       next.derived_from.push_back(id);
     }
   }
-  next.version_id.reset();
-  next.created.reset();
-  next.writer.reset();
   return next;
 }
 
