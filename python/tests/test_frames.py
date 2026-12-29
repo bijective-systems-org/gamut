@@ -966,6 +966,44 @@ def test_what_two_files_leave_out_of_their_frames(tmp_path, capfd):
     assert 'neither file gives reference values for "cl"' in capfd.readouterr().err
 
 
+def test_a_join_reports_each_shared_frame_in_use_once(tmp_path, capfd):
+    frames = {"body": {}, "wind": {"parent": "body"}, "unused": {}}
+    gust = {"units": "m s-1", "role": "condition", "frame": "wind", "component": "x"}
+    force = {"units": "N", "frame": "wind", "component": "z", "description": "Normal force."}
+
+    def write(name, row, *, inputs=None, meshes=None, results=None):
+        with gamut.create(tmp_path / name, inputs={"a": ONE, **(inputs or {})}, frames=frames,
+                          meshes=meshes, results=results) as s:
+            run = {"a": 1., **{k: 2. for k in (inputs or {})}, **{k: 3. for k in (results or {})}}
+            s.add_run(run, row_id=row, mesh=gamut.Mesh(np.eye(3)) if meshes else None)
+        return gamut.open(tmp_path / name)
+
+    for k, options in enumerate((dict(inputs={"gust": gust}), dict(meshes={"wing": {"units": "m", "frame": "wind"}}),
+                                 dict(results={"f": force, "g": force}))):
+        with write(f"a{k}", 1, **options) as a, write(f"b{k}", 2, **options) as b:
+            capfd.readouterr()
+            a.create_revision(b, 2, tmp_path / f"c{k}")
+            text = capfd.readouterr().err
+            assert text.count('axes of "body"') == 1 and text.count('orientation of "wind"') == 1 and "unused" not in text
+    with write("d", 1, results={"f": force}) as a, write("e", 1, results={"g": force}) as b:
+        capfd.readouterr()
+        a.add_results(b, 2, tmp_path / "f", assume_same_study=True)
+        text = capfd.readouterr().err
+        assert text.count('axes of "body"') == 1 and text.count('orientation of "wind"') == 1 and "unused" not in text
+
+
+def test_a_join_distinguishes_missing_descriptions_from_checked_references(tmp_path, capfd):
+    for row in (1, 2):
+        with gamut.create(tmp_path / str(row), constants={"rho": (998., "kg m-3")},
+                          results={"cp": {"units": "1", "reference_values": {"density": "rho"}}}) as s:
+            s.add_run({"cp": .1}, row_id=row)
+    with gamut.open(tmp_path / "1") as a, gamut.open(tmp_path / "2") as b:
+        capfd.readouterr()
+        a.create_revision(b, 2, tmp_path / "out")
+        text = capfd.readouterr().err
+        assert 'neither file describes "cp"' in text and "reference values are taken" not in text
+
+
 def test_a_value_comes_with_what_gives_it_its_meaning_and_the_other_way(tmp_path):
     wind = {"body": "z up", "wind": {"parent": "body", "axes": {"x": "drag", "z": "lift"}}}
     made = {"cl": {"units": "1", "component": "z", "frame": "wind", "reference_values": {"dynamic_pressure": "q"}}, "q": {"units": "Pa", "description": "of the run"}}

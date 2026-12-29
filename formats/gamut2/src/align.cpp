@@ -741,6 +741,36 @@ bool of_two_factors(const std::string& units) {
   return n >= 2;
 }
 
+// A result description cannot place the axes of its frame. Follow frames
+// from the incoming data, including new results, back to each shared parent.
+void tell_unplaced_frames(const Study& base, const Study& batch, std::vector<std::string>& told) {
+  if (base.frames.empty() || batch.frames.empty()) return;
+  std::set<std::string> seen;
+  std::vector<std::string> roots, children;
+  const auto visit = [&](const std::string& name) {
+    if (name.empty()) return;
+    for (const Frame* f = batch.find_frame(name); f != nullptr && seen.insert(f->name).second;
+         f = batch.find_frame(f->parent)) {
+      if (!f->shown.description.empty() || base.find_frame(f->name) == nullptr) continue;
+      if (f->parent.empty()) {
+        roots.push_back(quoted(f->name));
+      } else if (std::all_of(f->axes.begin(), f->axes.end(), [](const auto& axis) { return axis.empty(); })) {
+        // One named axis can suffice for a component along that direction.
+        children.push_back(quoted(f->name) + " in " + quoted(f->parent));
+      }
+    }
+  };
+  for (const Support& s : batch.supports) visit(s.frame);
+  for (const Quantity& q : batch.quantities) visit(q.component.frame);
+  if (!roots.empty()) {
+    told.push_back("neither file says in words where the axes of " + listed(roots) + " point, so they are taken to be the same in both");
+  }
+  if (!children.empty()) {
+    told.push_back("neither file describes the orientation of " + listed(children) +
+                   " or gives any of its axes. Check that the frames agree");
+  }
+}
+
 }  // namespace
 
 bool lacks_reference_values(const Quantity& q) {
@@ -748,9 +778,9 @@ bool lacks_reference_values(const Quantity& q) {
 }
 
 void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told) {
+  tell_unplaced_frames(base, batch, told);
   std::string silent, unmade;
   std::size_t n = 0, made = 0;
-  std::set<std::string> nowhere;   // frames that no word places
   std::set<std::string> parts;     // origins and axes, of which their frame says all
   for (const Frame& f : base.frames) {
     parts.insert(f.origin);
@@ -765,18 +795,11 @@ void tell_undescribed(const Study& base, const Study& batch, const std::set<std:
     }
     const std::string frame = effective_frame(base, q);
     if (!frame.empty()) {
-      const Frame& root = root_of(base, frame);
-      if (root.shown.description.empty()) nowhere.insert(root.name);
       const bool part = parts.count(q.name) != 0 || parts.count(q.component.vector) != 0;
       if (!part && lacks_reference_values(q) && ++made <= 6) unmade += (unmade.empty() ? "" : ", ") + quoted(q.name);
       continue;
     }
     if (++n <= 6) silent += (silent.empty() ? "" : ", ") + quoted(q.name);
-  }
-  if (!nowhere.empty()) {
-    std::string names;
-    for (const std::string& name : nowhere) names += (names.empty() ? "" : ", ") + quoted(name);
-    told.push_back("neither file says in words where the axes of " + names + " point, so they are taken to be the same in both");
   }
   if (made > 0) {
     told.push_back("neither file gives reference values for " + unmade + (made > 6 ? " and " + std::to_string(made - 6) + " more" : "") +
@@ -784,7 +807,7 @@ void tell_undescribed(const Study& base, const Study& batch, const std::set<std:
   }
   if (n == 0) return;
   told.push_back("neither file describes " + silent + (n > 6 ? " and " + std::to_string(n - 6) + " more" : "") +
-                 ", so signs, axes and reference values are taken to be the same in both");
+                 ", so signs, axes and other unstated conventions are taken to be the same in both");
 }
 
 bool same_beginning(const std::vector<std::string>& a, const std::vector<std::string>& b) {
