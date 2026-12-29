@@ -236,6 +236,40 @@ void append_mesh_codes(MeshLabel& out, const Array<std::int64_t>& in, const Supp
   out.codes = joined(out.codes, regrouped(in, added, nullptr, 1));
 }
 
+// What is one thing in the revision by its name or ID alone: a run whose rows are in both files, and a
+// shape of which neither has points.
+void tell_taken_as_one(const Study& base, const Study& batch, const std::map<std::string, SupportPlan>& plans,
+                       std::vector<std::string>& told) {
+  std::set<std::string> done;
+  for (const Quantity& q : base.quantities) {
+    if (!q.run_group || !done.insert(*q.run_group).second) continue;
+    const RowLabel &mine = *base.find_label(*q.run_group), &theirs = *batch.find_label(*q.run_group);
+    const std::set<std::int64_t> here(mine.codes.begin(), mine.codes.end()), there(theirs.codes.begin(), theirs.codes.end());
+    std::string both;
+    std::size_t n = 0;
+    for (const std::int64_t code : here) {
+      if (there.count(code) != 0 && ++n <= 3) both += (both.empty() ? "\"" : ", \"") + mine.categories[static_cast<std::size_t>(code)] + "\"";
+    }
+    if (n == 0) continue;
+    told.push_back("both files have rows of " + both + (n > 3 ? " and " + std::to_string(n - 3) + " more" : "") + " in " + label_path(mine.name) +
+                   (n == 1 ? ", which are one run now" : ", and those of the same name are one run now"));
+  }
+  for (const Support& s : batch.supports) {
+    if (s.reasons.empty() || s.group) continue;
+    const SupportPlan& plan = plans.at(s.name);
+    const std::size_t known = base.find_support(s.name)->instance_ids.size();
+    std::string both;
+    std::size_t n = 0;
+    for (std::size_t k = 0; k < s.instance_ids.size(); ++k) {
+      if (s.reasons[k] == kPresent || plan.target[k] >= known) continue;
+      if (++n <= 3) both += (both.empty() ? "" : ", ") + format_i64(s.instance_ids[k]);
+    }
+    if (n == 0) continue;
+    told.push_back("neither file has points for the shape " + both + (n > 3 ? " and " + std::to_string(n - 3) + " more" : "") + " of " +
+                   support_path(s.name) + ", so only its ID says that it is the same in both");
+  }
+}
+
 }  // namespace
 
 Study compose_revision(const Study& of, const Study& added, std::int64_t revision,
@@ -316,19 +350,8 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
   }
   if (told != nullptr) {
     // What a number of theirs means, its sign, its axes and what it is made with, nobody wrote down.
-    std::string silent;
-    std::size_t n = 0;
-    for (const Quantity& q : base.quantities) {
-      if (!q.role.empty() || q.association == Association::Constant || !q.relation.empty() || !q.shown.description.empty() ||
-          !batch.find_quantity(q.name)->shown.description.empty()) {
-        continue;
-      }
-      if (++n <= 6) silent += (silent.empty() ? "\"" : ", \"") + q.name + "\"";
-    }
-    if (n > 0) {
-      told->push_back("neither file describes " + silent + (n > 6 ? " and " + std::to_string(n - 6) + " more" : "") +
-                      ", so signs, axes and reference values are taken to be the same in both");
-    }
+    tell_undescribed(base, batch, nullptr, *told);
+    tell_taken_as_one(base, batch, plans, *told);
   }
   // The two share every support, quantity and correspondence now, so the
   // revision is the base's schema with both row counts, each at most

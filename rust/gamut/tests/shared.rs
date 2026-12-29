@@ -539,7 +539,7 @@ fn declarations_end_with_start_and_constants_keep_their_type() {
 
         let path = folder.path(&format.replace('/', ""));
         let mut s = study::create(&path, format).unwrap();
-        assert!(refused(s.input("a", "1")).contains("a: say its role, \"design\", \"condition\" or \"time\""));
+        assert!(refused(s.input("a", "1")).contains("a: say its role: \"design\" for what is built"));
         s.input("a", &design("1")).unwrap();
         let words = vec![("units", "m".into()), ("long_name", "Chord".into()), ("description", "at the root".into())];
         if format == "gamut/2" {

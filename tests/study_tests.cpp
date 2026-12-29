@@ -604,7 +604,7 @@ void test_declarations(const std::string& format) {
 
   const std::string path = fresh("constants.gamut");
   gamut::NewStudy s = gamut::create_study(path, format);
-  CHECK(refused("a: say its role, \"design\", \"condition\" or \"time\"", [&] { s.input("a", "1"); }));
+  CHECK(refused("a: say its role: \"design\" for what is built", [&] { s.input("a", "1"); }));
   s.input("a", {{"units", "1"}, {"role", "design"}});
   const gamut::Entries words{{"units", "m"}, {"long_name", "Chord"}, {"description", "at the root"}};
   const bool named = format == "gamut/2";

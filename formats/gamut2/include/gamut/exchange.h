@@ -129,7 +129,7 @@ enum {
  * says the value is certainly missing and gives no cause, as for a result
  * migrated from a gamut/1 NaN; it is never inferred from a row status.
  * GAMUT_EXCHANGE_NOT_APPLICABLE says that the run has nothing there that could
- * have a value, such as the flap angle of a wing without a flap.  A file for
+ * have a value, such as the force in a bolt of a design without bolts.  A file for
  * Gamut 3.0 cannot hold it. */
 enum {
   GAMUT_EXCHANGE_PRESENT = 0,

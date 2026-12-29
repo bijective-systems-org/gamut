@@ -184,7 +184,8 @@ polar.constant("reference_area", 12.5, "m2")?;
 ///
 
 Every input says its role. Both inputs here are a `condition` because they describe how
-the wing was tested. The other roles are `design`, for the shape of the thing, and `time`. A *result* has
+the wing was tested. `condition` is for everything that is set for a run, also a mesh size or a
+seed. The other roles are `design`, for what is built, and `time`. A *result* has
 one value per run, as in First file. A *constant*, such as the reference
 area, is one value for the whole study.
 

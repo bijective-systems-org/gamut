@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -106,6 +107,9 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds);
 // has after them; codes are stored as the base stores them; and floating-point values of
 // which one side has none are of the type of the other's.  Nothing that either says is changed.
 void reconcile(Study& base, Study& batch, std::vector<std::string>* told);
+// Says which quantities that both hold, or those of `only`, neither describes: what their sign, axes
+// and reference values are is taken to be the same.
+void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told);
 // The same for one label, `other`, in the terms of `base`.
 RowLabel in_terms_of(const RowLabel& base, RowLabel other);
 

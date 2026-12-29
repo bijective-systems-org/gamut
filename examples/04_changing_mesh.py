@@ -12,7 +12,7 @@ import gamut
 from _cylinder import pressure, ring
 
 with gamut.create("refinement.gamut", source="example refinement",
-                  inputs={"cells_round": {"units": "1", "role": "design"}},
+                  inputs={"cells_round": {"units": "1", "role": "condition"}},
                   results={"cp_min": "1", "cp": {"units": "1", "at": "cell"}},
                   meshes={"mesh": {"units": "m", "varies": "mesh"}}) as study:
     for n in (24, 48, 96):

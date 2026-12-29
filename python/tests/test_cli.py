@@ -1265,7 +1265,7 @@ def test_an_interrupted_append_of_a_document_says_the_runs_were_added(tmp_path, 
         assert ("2 rows were already added" in err) is (runs == 3) and err.count("already") <= 1, err
 
     # A build leaves no file, so it does not say that the file has the runs.
-    (tmp_path / "d.json").write_text(json.dumps({"writer": "t", "parameters": {"a": "1"}, "runs": "r.csv"}))
+    (tmp_path / "d.json").write_text(json.dumps({"writer": "t", "parameters": {"a": {"units": "1", "role": "design"}}, "runs": "r.csv"}))
     monkeypatch.setattr(_study, "call", interrupted("gamut_batch_commit"))
     code, _, err = run(capsys, "build", str(tmp_path / "d.json"), "-o", str(tmp_path / "new.gamut"))
     assert code == 130 and err.strip() == "interrupted" and not (tmp_path / "new.gamut").exists()
@@ -1390,3 +1390,11 @@ def test_append_takes_a_study_file_whatever_its_suffix(tmp_path, capsys):
     (tmp_path / "doc.json").write_text("{")
     code, _, err = run(capsys, "append", dst, str(tmp_path / "doc.json"))
     assert code == 1 and "is not JSON at line 1" in err
+
+
+def test_a_document_that_does_not_say_what_is_built(tmp_path, capsys):
+    (tmp_path / "r.csv").write_text("a,b,c\n1,2,3\n")
+    (tmp_path / "d.json").write_text(json.dumps({
+        "writer": "t", "parameters": {"a": "1", "b": {"units": "1"}, "c": {"units": "1", "role": "condition"}}, "runs": "r.csv"}))
+    code, _, err = run(capsys, "build", str(tmp_path / "d.json"), "-o", str(tmp_path / "s.gamut"))
+    assert code == 0 and 'note: a, b: no role is given, so it is "design"' in err

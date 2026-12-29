@@ -13,7 +13,7 @@ use cylinder::{pressure, ring};
 fn main() -> Result<(), gamut::Error> {
     let mut refinement = study::create("refinement.gamut", "gamut/1")?;
     refinement.set("source", "example refinement")?;
-    refinement.input("cells_round", &[("units", "1".into()), ("role", "design".into())])?;
+    refinement.input("cells_round", &[("units", "1".into()), ("role", "condition".into())])?;
     refinement.result("cp_min", "1")?;
     refinement.result("cp", &[("units", "1".into()), ("at", "cell".into())])?;
     refinement.mesh("mesh", &[("units", "m".into()), ("varies", "mesh".into())])?;

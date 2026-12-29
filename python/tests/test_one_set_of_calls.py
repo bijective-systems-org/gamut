@@ -240,7 +240,7 @@ def test_labels_constants_types_and_notes(tmp_path, fmt):
     ({"results": {"p": {"units": "Pa", "at": "edge"}}}, "edge"),
     ({"results": {"cl": "1"}, "inputs": {"cl": {"units": "1", "role": "design"}}}, "\"cl\" is declared twice"),
     ({"inputs": {"a": {"units": "1", "role": "result"}}}, "role"),
-    ({"inputs": {"a": "1"}}, "a: say its role, \"design\", \"condition\" or \"time\""),
+    ({"inputs": {"a": "1"}}, "a: say its role: \"design\" for what is built"),
     ({"inputs": {"a": {"units": "1", "role": "design", "lower": 1.0}}}, "upper"),
     ({"labels": {"case": "grup"}}, "grup"),
     ({"labels": {"case": {"role": "group", "category": ["a"]}}}, "category"),
@@ -1997,7 +1997,7 @@ def test_new_runs_without_a_source_do_not_stand_under_that_of_the_study(tmp_path
     assert not (tmp_path / "c").exists()
     capfd.readouterr()
     a.create_revision(b, 2, tmp_path / "c", source="Measured in our lab")
-    assert 'the title stays "1 test"' in capfd.readouterr().err
+    assert 'does not have the title, so the study\'s now covers what it adds too' in capfd.readouterr().err
     study("d", 0).create_revision(study("e", 1), 2, tmp_path / "f")         # neither says one
     late = study("late", 0, computed_from_version_id=a.describe().version_id)
     refused("numbers come from", a.add_results, late, 2, tmp_path / "g")

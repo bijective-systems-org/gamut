@@ -397,6 +397,21 @@ def test_what_a_damaged_file_could_say(tmp_path):
             assert refused("", call).rule == rule
 
 
+def test_no_cell_is_read_of_a_mesh_that_is_not_there(tmp_path):
+    path = tmp_path / "s.gamut"
+    with designs(path) as s:
+        s.add_run({"width": 1.0, "mass": 1.0, "status": "x"}, mesh="failed")
+        s.add_run({"width": 2.0, "mass": 1.0, "status": "x", "stress": np.ones(4), "strain": np.ones(2)},
+                  mesh=square(2, point_data={"patch": ["wall"] * 4}))
+    with h5py.File(path, "r+") as f:
+        shapes, rows = f["gamut_cell_geometry_part"], f["gamut_cell_starts_part"]
+        assert shapes[:].tolist() == rows[:].tolist() == [0, 0, 2]
+        shapes[1] = rows[1] = 1                       # one cell of the second is the first's
+    for call in (lambda: exchange.open_study(path, check="all"), lambda: gamut.open(path).values("strain", rows=0),
+                 lambda: gamut.open(path).values("strain", rows=1)):
+        assert refused("instance ID 0 has cells and no sites", call).rule == "X14"
+
+
 def test_a_file_for_gamut_30_has_a_mesh_in_every_run(tmp_path):
     path = tmp_path / "s.gamut"
     with designs(path) as s:
@@ -404,3 +419,104 @@ def test_a_file_for_gamut_30_has_a_mesh_in_every_run(tmp_path):
     refused("instances without sites", exchange.repack, path, tmp_path / "old", for_reader="3.0")
     exchange.repack(path, tmp_path / "copy")
     assert gamut.open(tmp_path / "copy").reasons("part").tolist() == ["failed"]
+
+
+REASONS = ("unspecified", "not observed", "failed", "withheld", "not applicable")      # by what they say
+CL = {"units": "1", "description": "lift, positive up"}
+
+
+def runs(path, rows, results=None, **words):
+    """A study with one design per row: `rows` is a run and the words of add_run by row ID."""
+    path.unlink(missing_ok=True)
+    with gamut.create(path, format="gamut/2", inputs={"a": {"units": "1", "role": "design"}}, results=results or {"cl": CL}, **words) as s:
+        for row, (values, more) in rows.items():
+            s.add_run({"a": float(row), **values}, row_id=row, **more)
+    return gamut.open(path)
+
+
+@pytest.mark.parametrize("here", (1.0, *REASONS))
+@pytest.mark.parametrize("there", (1.0, *REASONS))
+def test_the_order_of_two_files_does_not_decide_what_is_missing(tmp_path, capfd, here, there):
+    base, late = runs(tmp_path / "a", {0: ({"cl": here}, {})}), runs(tmp_path / "b", {0: ({"cl": there}, {})})
+    out = tmp_path / "c"
+    if {here, there} in ({1.0, "not applicable"}, {"withheld", "not applicable"}):
+        with pytest.raises(gamut.GamutError, match="not applicable there") as e:
+            base.add_results(late, 2, out, assume_same_study=True)
+        assert e.value.rule == "R6" and not out.exists()
+        return
+    if here == there != 1.0 or (there != 1.0 and (here == 1.0 or REASONS.index(there) < REASONS.index(here))):
+        with pytest.raises(gamut.GamutError, match="hold no result"):         # nothing that the study does not say
+            base.add_results(late, 2, out, assume_same_study=True)
+        return
+    capfd.readouterr()
+    base.add_results(late, 2, out, assume_same_study=True)
+    said = capfd.readouterr().err
+    with gamut.open(out) as s:
+        if there == 1.0:
+            assert s.values("cl")[0] == 1.0 and s.reasons("cl")[0] == "" and "stay" not in said
+        else:
+            assert np.isnan(s.values("cl")[0]) and s.reasons("cl")[0] == there
+            assert f'"cl" in row ID 0, which was "{here}" and is now "{there}"' in said
+
+
+def test_a_value_that_the_results_could_not_repeat_stays(tmp_path, capfd):
+    base = runs(tmp_path / "a", {0: ({"cl": 1.0}, {}), 1: ({"cl": "not observed"}, {})})
+    late = runs(tmp_path / "b", {0: ({"cl": "failed"}, {}), 1: ({"cl": 2.0}, {})})
+    base.add_results(late, 2, tmp_path / "c", assume_same_study=True)
+    assert 'the base has a value that the results have not, and keeps it: "cl" in row ID 0 ("failed")' in capfd.readouterr().err
+    with gamut.open(tmp_path / "c") as s:
+        assert s.values("cl").tolist() == [1.0, 2.0]
+
+
+def test_a_spread_comes_with_the_value_that_it_describes(tmp_path):
+    spread = {"cl": CL, "cl_std": {"units": "1", "of": "cl", "statistic": "std"}}
+    base = runs(tmp_path / "a", {0: ({"cl": 1.0}, {}), 1: ({"cl": "failed"}, {})})
+    alone = runs(tmp_path / "b", {0: ({"cl": "failed", "cl_std": 0.1}, {})}, spread)
+    with pytest.raises(gamut.GamutError, match="quantity/cl_std: the results give it in row ID 0 and leave out values of quantity/cl") as e:
+        base.add_results(alone, 2, tmp_path / "c", assume_same_study=True, missing="not observed")
+    assert e.value.rule == "R5"
+    both = runs(tmp_path / "d", {0: ({"cl": 1.0, "cl_std": 0.1}, {}), 1: ({"cl": 2.0, "cl_std": 0.2}, {})}, spread)
+    base.add_results(both, 2, tmp_path / "e", assume_same_study=True)
+    with gamut.open(tmp_path / "e") as s:
+        assert s.values("cl").tolist() == [1.0, 2.0] and s.values("cl_std").tolist() == [0.1, 0.2]
+    # And the other way: the study has the spread of a value that it lacks.
+    odd = runs(tmp_path / "f", {0: ({"cl": "withheld", "cl_std": 0.1}, {})}, spread)
+    with pytest.raises(gamut.GamutError, match="leave out values of quantity/cl_std"):
+        odd.add_results(runs(tmp_path / "g", {0: ({"cl": 1.0}, {})}), 2, tmp_path / "h", assume_same_study=True)
+
+
+def test_what_two_files_share_by_name_or_number_alone_is_said(tmp_path, capfd):
+    def history(name, first):
+        with gamut.create(tmp_path / name, format="gamut/2", inputs={"t": {"units": "s", "role": "time", "run_group": "run"}},
+                          labels={"run": "group"}, results={"cl": CL}) as s:
+            for k in range(3):
+                s.add_run({"t": float(k), "run": "run 1", "cl": 1.0}, row_id=first + k)
+        return gamut.open(tmp_path / name)
+
+    history("a", 0).create_revision(history("b", 3), 2, tmp_path / "c")
+    assert 'both files have rows of "run 1" in label/run, which are one run now' in capfd.readouterr().err
+    wing = {"meshes": {"wing": {"units": "m", "varies": "mesh"}}}
+    one = runs(tmp_path / "d", {0: ({"cl": 1.0}, {"mesh": "failed", "shape_id": 7})}, notes={"grid": "coarse"}, title="T", **wing)
+    two = runs(tmp_path / "e", {1: ({"cl": 1.0}, {"mesh": "failed", "shape_id": 7})}, **wing)
+    capfd.readouterr()
+    one.create_revision(two, 2, tmp_path / "f")
+    said = capfd.readouterr().err
+    assert "neither file has points for the shape 7 of support/wing, so only its ID says that it is the same in both" in said
+    assert 'does not have the title and the note "grid", so the study\'s now cover what it adds too' in said
+    plain = {"cl": {"units": "1"}}
+    base, late = runs(tmp_path / "g", {0: ({"cl": "failed"}, {})}, plain), runs(tmp_path / "h", {0: ({"cl": 1.0}, {})}, plain)
+    base.add_results(late, 2, tmp_path / "i", assume_same_study=True)
+    assert 'neither file describes "cl", so signs, axes' in capfd.readouterr().err
+
+
+def test_a_reason_that_no_value_took_is_said(tmp_path, capfd):
+    def study(name, *values):
+        runs(tmp_path / name, {k: ({"cl": v}, {"reasons": {"cl": "failed"}}) for k, v in enumerate(values)}).close()
+        return capfd.readouterr().err
+
+    said = 'the reason "failed" is given for cl, and none of its values is NaN'
+    assert study("a", 0.0, 0.0).count(said) == 1 and said not in study("b", 0.0, NAN)
+    for name, values in (("c", np.zeros(2)), ("d", np.array([0.0, NAN]))):
+        with gamut.create(tmp_path / name, format="gamut/2", n_rows=2) as s:
+            s.add_quantity("cl", "1", values, role="result", reasons="failed")
+        assert (said in capfd.readouterr().err) == (name == "c")

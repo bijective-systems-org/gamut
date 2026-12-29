@@ -36,7 +36,7 @@ place holds names that no field can have, such as `p-mean`.
 
 | Setting | What it declares |
 |---|---|
-| `inputs` | A struct with `units`; `role`, `"design"` for what is built, `"condition"` for what it is run at, or `"time"`; `lower` and `upper`, both or neither; `dtype`; `runGroup`, the group label of a time; in `gamut/1` also `length`, for an array of that many values per run |
+| `inputs` | A struct with `units`; `role`, `"design"` for what is built, `"time"`, or `"condition"` for everything else that is set for the run, such as a speed or a mesh size; `lower` and `upper`, both or neither; `dtype`; `runGroup`, the group label of a time; in `gamut/1` also `length`, for an array of that many values per run |
 | `results` | The units alone, or a struct with `units`; for a field `at`, `"node"` or `"cell"`, and `mesh` where there are several; `vector`, its directions, such as `["x" "y" "z"]`; `dtype`; `of`, the result it describes, with `statistic` `"std"` or `"quantile"`, `q` and `method`, or with `withRespectTo` an input |
 | `meshes` | The units alone, or a struct with `units` and `varies`: `"points"` where the points move from run to run, `"mesh"` where each run has a mesh of its own, left out where every run has the same. Where runs share shapes, `group` names the label, of the role `"group"`, that says which shape each has: every run brings its mesh, and each shape is stored once. In `gamut/1`, which has one mesh, called `mesh`, also `dtype` |
 | `labels` | The role alone, `"categorical"`, `"group"`, `"split"` or `"status"`, or a struct with `role` and `categories` |

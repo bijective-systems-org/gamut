@@ -81,8 +81,9 @@ A parameter is a per-row number that locates a run in the sampled space.
 It has:
 
 - `role`: `design` (the shape of the thing: a geometry or design
-  variable), `condition` (how it is operated: Mach, incidence,
-  altitude, load) or `time` (§3.3). Roles exist because each changes a
+  variable), `time` (§3.3) or `condition` (everything else that was set for the
+  run: how the thing was operated, as Mach, incidence, altitude or load, and how it was
+  computed or measured, as a mesh size, a tolerance or a seed). Roles exist because each changes a
   tool's default: a geometry model takes the design parameters; time
   animates and groups rows; a trainer holds out by group.
 - `units`, required (§3.7).

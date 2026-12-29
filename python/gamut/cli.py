@@ -710,6 +710,11 @@ def _check_document(doc: dict, base: str, appending: bool) -> list[tuple[str, st
                     # Gamut 3.0 left it out without a word, so a document that has one goes on.
                     print(f"warning: {group}.{name}.{word} is no word of a {kind}, so it has no effect; " + (
                         f"its type is its \"{meant}\"" if meant else f"it has {', '.join(_WORDS[kind])}"), file=sys.stderr)
+    silent = [name for group in ("parameters", "arrays") if group not in wrong and not appending
+              for name, spec in (doc.get(group) or {}).items() if not (isinstance(spec, dict) and "role" in spec)]
+    if silent:
+        print(_text(f"note: {', '.join(silent)}: no role is given, so it is \"design\", for what is built. Give \"role\": \"condition\" "
+                    "to what is set for the run otherwise, such as a speed or a mesh size"), file=sys.stderr)
     for name, spec in (doc.get("labels") or {}).items() if "labels" not in wrong else ():
         role = spec.get("role") if isinstance(spec, dict) else spec
         if isinstance(role, bool) or role in ("bool", "boolean"):

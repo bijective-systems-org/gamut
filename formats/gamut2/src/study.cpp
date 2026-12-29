@@ -907,6 +907,14 @@ void check_cells_of(const Support& s, const Cells& c, CellWindows& w,
                    &instance, path);
 }
 
+// An instance without sites has no cells either.
+void need_sites_for_cells(const Support& s, const Cells& c, const std::string& path) {
+  for (std::size_t k = 0; !s.reasons.empty() && k < s.instance_ids.size(); ++k) {
+    need(s.geometry[k] != s.geometry[k + 1] || c.instance_offsets[k] == c.instance_offsets[k + 1], "X14",
+         path + ": instance ID " + format_i64(s.instance_ids[k]) + " has cells and no sites", path);
+  }
+}
+
 // The cells `c` of the changing support `s`, its catalog valid, as
 // check_cells describes them.
 void check_changing_cells(const Support& s, const Cells& c, const std::string& path) {
@@ -916,6 +924,7 @@ void check_changing_cells(const Support& s, const Cells& c, const std::string& p
   const std::size_t instances = s.instance_ids.size();
   check_catalog_offsets(c.instance_offsets, instances, c.ids.size(), false, "cell geometry",
                         "cell", path);
+  need_sites_for_cells(s, c, path);
   CellWindows w(c);
   Window<std::int64_t> sites(s.site_ids);
   std::vector<std::int64_t> scratch;
@@ -959,6 +968,7 @@ void check_cells(const Support& s, const Cells& c, const std::string& path) {
 void check_cell_geometry(const Support& s) {
   check_catalog_offsets(s.cells->instance_offsets, s.instance_ids.size(), s.cells->ids.size(),
                         false, "cell geometry", "cell", support_path(s.name));
+  need_sites_for_cells(s, *s.cells, support_path(s.name));
 }
 
 void check_instance(const Support& s, std::size_t k) {

@@ -29,7 +29,7 @@ can hardly want, they now say so; the list is under "What changed for existing p
   some values, as `reasons={"cp": "failed"}`. A NaN without a reason is stored as
   `"unspecified"`, and a line says how many there are.
 - `gamut/2` has one more reason, `"not applicable"`: the run has nothing that
-  could have a value, such as the flap angle of a wing without a flap.
+  could have a value, such as the force in a bolt of a design without bolts.
   [Missing values](https://bijective-systems-org.github.io/gamut/guide/12-missing-values.html)
   explains the five reasons.
 - A `gamut/2` study keeps a run whose mesh failed: `add_run(..., mesh="failed")`,
@@ -52,7 +52,10 @@ can hardly want, they now say so; the list is under "What changed for existing p
 - Both also take `notes`, which adds a note to those of the study or brings one up to date.
   While runs are added to a `gamut/1` file, `study.notes["setup"] = "..."` does so.
 - Joining files says what nobody checked or wrote down: late results whose rows no input confirms,
-  and results that neither file describes.
+  results that neither file describes, runs that share a name, and notes that now cover both.
+- Where the study and late results both lack a value, `add_results` keeps the reason that says more,
+  whichever file has it. It refuses `"not applicable"` against a value, and a standard deviation that
+  comes without the value of the study that it describes.
 - `study.names("inputs")` has the labels that are inputs too, such as a turbulence model.
 - Runs that bring shapes of their own give them the row IDs as shape IDs, unless
   `shape_id` says otherwise, so that two such files can be joined.

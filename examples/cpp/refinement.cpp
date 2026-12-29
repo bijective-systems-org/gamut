@@ -17,7 +17,7 @@
 int main() {
   auto refinement = gamut::create_study("refinement.gamut");
   refinement.set("source", "example refinement");
-  refinement.input("cells_round", {{"units", "1"}, {"role", "design"}});
+  refinement.input("cells_round", {{"units", "1"}, {"role", "condition"}});
   refinement.result("cp_min", "1");
   refinement.result("cp", {{"units", "1"}, {"at", "cell"}});
   refinement.mesh("mesh", {{"units", "m"}, {"varies", "mesh"}});

@@ -339,9 +339,14 @@ SupportPlan plan_support(const Support& base, const Support& batch, std::size_t 
         const auto has = [](std::uint8_t code) {
           return code == kPresent ? std::string("sites") : "none (" + std::string(reason_name(code)) + ")";
         };
+        const std::string own = group == nullptr ? "a shape ID" : "a category of " + quoted(group->name);
         throw Error("R3",
                     support_path(base.name) + where + " has " + has(mine) + " in the base and " + has(other) +
-                        " in the batch. A shape of its own needs an ID that the base does not have",
+                        " in the batch. " +
+                        (mine != kPresent && other != kPresent
+                             ? "Give one reason in both"
+                             : "This version of Gamut adds no sites to a shape that has none; give the run that has them a row of its own and " +
+                                   own + " that the base does not have"),
                     support_path(base.name));
       }
       match_sites(base, a, instance_sites(base, *found), b, theirs, true, where, index, out);
@@ -580,6 +585,22 @@ void reconcile(Study& base, Study& batch, std::vector<std::string>* told) {
       retype(*mine, q.values.dtype());
     }
   }
+}
+
+void tell_undescribed(const Study& base, const Study& batch, const std::set<std::string>* only, std::vector<std::string>& told) {
+  std::string silent;
+  std::size_t n = 0;
+  for (const Quantity& q : base.quantities) {
+    const Quantity* theirs = batch.find_quantity(q.name);
+    if (!q.role.empty() || q.association == Association::Constant || !q.relation.empty() || !q.shown.description.empty() ||
+        theirs == nullptr || !theirs->shown.description.empty() || (only != nullptr && only->count(q.name) == 0)) {
+      continue;
+    }
+    if (++n <= 6) silent += (silent.empty() ? "" : ", ") + quoted(q.name);
+  }
+  if (n == 0) return;
+  told.push_back("neither file describes " + silent + (n > 6 ? " and " + std::to_string(n - 6) + " more" : "") +
+                 ", so signs, axes and reference values are taken to be the same in both");
 }
 
 bool same_beginning(const std::vector<std::string>& a, const std::vector<std::string>& b) {

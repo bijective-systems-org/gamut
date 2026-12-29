@@ -10,15 +10,18 @@ result is missing. There, give NaN and
 
 | Reason | Use it when | Example |
 |---|---|---|
-| `"failed"` | the value was tried and did not come out | the solver diverged |
+| `"failed"` | the value was tried and did not come out, or came out wrong | the solver diverged; a stress that you discard because the mesh has a sharp corner there |
 | `"not observed"` | nobody computed or measured it | the probe was switched off in this run |
-| `"withheld"` | there is a value, and you leave it out on purpose | the supplier does not release it |
-| `"not applicable"` | the run has nothing that could have a value | the flap angle of a wing without a flap |
+| `"withheld"` | there is a good value, and you do not give it | the supplier does not release it |
+| `"not applicable"` | the run has nothing that could have a value | the force in a bolt of a design without bolts; the stress in an element that has been deleted |
 | `"unspecified"` | it is missing and you do not know why | an empty cell in an old table |
 
 These are the only words. Another one, such as `"diverged"`, is refused.
 Results that [arrive later](exchange.md#add-results-that-arrive-later) can fill
-the gaps of every reason but `"not applicable"`, where they are refused.
+the gaps of every reason but `"not applicable"`, where they are refused. Where they have no value
+either, the reason that says more is kept, so `"failed"` takes the place of `"not observed"`.
+
+A value that you do not trust can also stay, with a [label](01-run-tables.md#one-failed-run) that says so.
 
 ## Writing
 
@@ -120,8 +123,10 @@ brackets.close()?;
   one is missing and `""` elsewhere.
 - **A run without a mesh** has the reason in place of the mesh, and the results on
   that mesh are left out. This is for a mesh declared with `"varies": "mesh"`. A
-  run that says nothing about its mesh is refused. The mesh cannot be added
-  later, so give a repeated run as a new one.
+  run that says nothing about its mesh is refused. This version of Gamut cannot add the mesh
+  later, so give the repeated run as a new one, and say in a label or a note which one it repeats.
+- **A number that stands for a missing value**, such as the 0 of a solver that stopped, is stored as
+  that number. Make it NaN first.
 - **A NaN without a reason** is stored as `"unspecified"`. Closing the study
   says for each such result how many there are, on standard error, in MATLAB
   as a warning and in Julia as a log message.

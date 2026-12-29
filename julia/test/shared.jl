@@ -666,7 +666,7 @@ mktempdir() do folder
 
     @testset "an input says its role in $format" for format in ("gamut/1", "gamut/2")
         path = joinpath(folder, "roles.gamut")
-        for (words, given) in (("a: say its role, \"design\", \"condition\" or \"time\"", "1"), ("a: say its role", (units="1", lower=0, upper=1)),
+        for (words, given) in (("a: say its role: \"design\" for what is built", "1"), ("a: say its role", (units="1", lower=0, upper=1)),
                                ("the role of an input is", (units="1", role="result")))
             @test refused(() -> G.create(path; format, inputs=(a=given,), results=(y="1",)), words) && !isfile(path)
         end

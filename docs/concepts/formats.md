@@ -110,4 +110,7 @@ place for is refused, for example one with a run without a mesh, the reason
 `"not applicable"`, a category with a space in its name, or more than 2 GiB of values
 ([limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits)).
 
+Gamut 3.0 can add runs to such a copy and cannot add the copy to another study. Join
+studies in 3.1 and make the copy afterwards.
+
 Every 3.x release reads all `gamut/2` files of the versions before it.

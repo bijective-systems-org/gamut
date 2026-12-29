@@ -487,8 +487,9 @@ axis no quantity uses is allowed.
 ### 2.5.1 Inputs
 
 A producer can give a complete row quantity one role. Use `design` for
-what varies in the design, `condition` for the operating conditions and
-`time` for the time of an observation. Time has one value per row. The
+what is built, `time` for the time of an observation, and `condition` for everything else
+that was set for the run: how the thing was operated, and how it was computed or
+measured, such as a mesh size, a tolerance or a seed. Time has one value per row. The
 other two roles allow a scalar or an array. **3.1** They also allow a node or cell
 field, such as a heat flux that a solver was given. Constants take no role.
 Declaring a role never selects a row for training.
@@ -691,7 +692,8 @@ quantity's dimensions in the same order, so code k qualifies value k:
 | 4 | missing, cause unspecified |
 | 5 **3.1** | not applicable |
 
-- No plane means every value is present. A plane holds at least one
+- No plane means that every value the quantity has is present. In a row whose instance has no sites
+  it has none (section 2.9). A plane holds at least one
   nonzero code: an all-present quantity has one form, without a plane, so
   the reader refuses both an empty plane and one containing only zeros
   (X12). A builder given only zeros omits the plane. In a marked file a plane
@@ -705,12 +707,12 @@ quantity's dimensions in the same order, so code k qualifies value k:
 - Any other code, including 255 (netCDF's default fill value for ubyte),
   is refused (X12). An unmarked file has the codes 0 to 4 alone.
 - Code 1 says that no value was observed. It does not say that there was
-  something to observe: the places that pad a short history to a common length
-  can have it too. One row per step avoids them.
+  something to observe. A writer gives it to the places that pad a short history to a common
+  length, since the run could have gone on. One row per step avoids them.
 - **3.1** Code 5 says that the run has nothing there that could have a value,
-  such as the flap angle of a wing without a flap, the stress in a bolt of a design
-  without bolts, or a place that pads a short history. It is a statement about the run,
-  so results that are added later give no value there (R6).
+  such as the hinge moment of a flap on a wing that has none, or the force in a bolt of a design
+  without bolts. It is a statement about the run, so it contradicts a value and code 3, which
+  says that there is one (R6).
 - Use 4 when the value is known to be missing and its cause is unknown.
   A row status describes the run as a whole. It cannot supply the cause
   of an individual missing value. The format defines no conversion,
@@ -827,7 +829,7 @@ Four int64 vectors describe the layout of sites.
 
 Both offset vectors start at zero and count sites. Instance `i` contains
 the sites from `geometry[i]` up to but excluding `geometry[i + 1]`.
-Every instance has at least one site, except as the end of this section says. The final geometry offset equals
+Every instance has at least one site, or **3.1** says why it has none (see *Instances without sites* below). The final geometry offset equals
 the stored site count. Catalogs can contain unused instances. Only a study
 without rows can have an empty catalog.
 
@@ -874,7 +876,9 @@ more offset than rows when copying values or reasons. An empty request
 has a single offset of zero. The last offset equals the first extent
 in samples. As for a dense block, the caller may ask for sizes alone.
 
-**3.1** An instance can have no sites. A row that selects it has no geometry on this support,
+#### Instances without sites (3.1)
+
+An instance can have no sites, and then no cells. A row that selects it has no geometry on this support,
 as where its mesher failed. An optional array holds one reason code of
 section 2.6 per instance: 0 for an instance with sites, and otherwise why it has none
 (X12). Without the array every instance has a site, and one with zeros alone is refused, as a
@@ -1500,7 +1504,7 @@ old for it. V2 says that reading takes more than the reader's budget
 | Rule | Refused |
 |---|---|
 | X1 | not HDF5 that the reader's HDF5 opens, an absent or unsupported `format`, or a root with `gamut_draft` (section 1.1) |
-| X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object, an object that cannot be read; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels` or **3.1** a table, or with both, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"` |
+| X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object, an object that cannot be read; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels` or **3.1** a table, or with both, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason array of no quantity and **3.1** of no changing support, or not marked `"reasons"` |
 | X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
 | X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable or chunked value dataset except an empty dictionary array (section 7.4), a compact, filtered or external value dataset, a nonempty value dataset whose storage is not allocated, a value dataset with another fill value (section 3) |
@@ -1512,7 +1516,7 @@ old for it. V2 says that reading takes more than the reader's budget
 | X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
 | X12 | a reason code outside 0 to 4, or **3.1** 0 to 5; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value; **3.1** a reason code of an instance that has sites, or none of one that has not |
 | X13 | invalid geometry offsets, instance selection or row offsets, a moving support without sites or a catalog inconsistent with its group codes (section 2.9) |
-| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field or cell label on a support without cells, or a builder adding cells twice or attaching shared cells to a changing support (section 2.10) |
+| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, **3.1** cells of an instance without sites; a cell field or cell label on a support without cells, or a builder adding cells twice or attaching shared cells to a changing support (section 2.10) |
 | V1 | a file that needs a later version (section 1.2) |
 | V2 | **3.1** a file or a request beyond a reader's budget (section 5.1) |
 | V3 | **3.1** a missing or damaged chunk, or a chunk not stored as section 3.2 says |
@@ -1559,7 +1563,7 @@ This library checks in steps unless the caller asks for the other way.
 | **Open** | The root, every object, link, attribute, type, extent, dimension, unit, role, name and reference, how each array is stored, `gamut_labels`, and for models and predictions the bindings. No array is read | X1 to X6, X9, X10, X11, the M rules, P1, P5, P7, V1. Of X7, X8, X12, X13 and X14 what the attributes, extents and present objects decide |
 | **First use of rows** | All row IDs | X7, X8, V3 |
 | **First use of a row label** | Its categories, and its codes for all rows | X3, X7, V3 |
-| **First use of a support** | Rows as above, and the label of its group. Instance IDs, why instances have no sites, geometry offsets, selectors, row offsets and the group link, whole. Site IDs, whole for a fixed or moving support. On a changing support the site IDs of an instance with the first of its sites, points, cells or values. Points, cells and mesh labels when returned or needed, for the instances used, with all categories of a mesh label | X3, X5, X7, X8, X13, X14, V3 |
+| **First use of a support** | Rows as above, and the label of its group. Instance IDs, why instances have no sites, geometry offsets, selectors, row offsets and the group link, whole. Site IDs, whole for a fixed or moving support. On a changing support the site IDs of an instance with the first of its sites, points, cells or values. Points, cells and mesh labels when returned or needed, for the instances used, with all categories of a mesh label | X3, X5, X7, X8, X12, X13, X14, V3 |
 | **First use of an axis or correspondence** | All of its positions, coordinates, categories or pairs, and for a correspondence the site IDs of both supports | X3, X7, X8, V3 |
 | **Read** | Every value returned and its reason code. In a model, every value of operator data returned | X7, X8, X12, V3, E18 |
 | **Validate** | Every rule for every value and every chunk, the ones no other step reaches included, such as a reason plane of zeros | All |
@@ -1770,8 +1774,9 @@ version ids of section 2.4.1.
   For each shared instance match cells by local ID and require identical
   types and ordered local site IDs. Keep the base's cell order there and
   the batch's order in new instances. Recompute the cell boundaries. **3.1** A shared
-  instance has sites in both, or the same reason why it has none. Where no
-  instance of one of the two studies has a site, that study says nothing of the coordinate count and the
+  instance has sites in both, or the same reason why it has none. In the second case nothing but the
+  ID says that the shape is the same, and where no group names it this library reports that. Where a
+  support of one of the two studies has instances and none has a site, that study says nothing of the coordinate count and the
   presence of cells, and the revision has those of the other.
 - For either catalog keep each base selector and resolve each batch
   selector by instance ID in the combined catalog. On a changing support
@@ -1782,7 +1787,8 @@ version ids of section 2.4.1.
   row's category as its code there, in the order of the row IDs, stored as wide as the
   base's codes. The instance IDs of a support that names a group are the codes of its categories, so they change with
   those before the catalogs are compared. The revision is marked when the unmarked rules do not allow its
-  dictionary. This holds for group labels too.
+  dictionary. This holds for group labels too. Where a time names the label as its runs
+  (section 2.5.1), this library reports the categories that both have rows of, since these are one run then.
 - **3.1** Long names and descriptions are the base's. A batch gives none for
   an object, or the same one. So is the producer's order. Both studies must declare the same group references,
   including absence.
@@ -1833,7 +1839,7 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | `r` not greater than the base's revision; a base with `computed_from_version_id` (section 6.4) |
 | R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note, a keyed note, a long name or a description other than the base's, which the revision would drop, unless the caller states the keyed note of the revision; a batch with a `title`, `license`, `references` or `source` other than the base's, or without a `source` where the base has one, unless the caller states that of the revision; a batch with `computed_from_version_id` (section 6.4) |
-| R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, disagreement on cell presence; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
+| R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count (except as section 6.1 allows) or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, sites of a shared instance in one of the two alone, or another reason why it has none, disagreement on cell presence (except as section 6.1 allows); an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
@@ -1932,7 +1938,9 @@ Values of row inputs, constants and row labels, except a label of role
 instances. On a changing or moving support each row selects the same
 instance ID in both files. An input field that both hold is equal too, where
 the results file has a row. A statement of the caller excuses no
-disagreement.
+disagreement. An instance that has no sites in the base gets none here. That is a limit of this
+operation in this version, and not what the file says: of the codes only 5 says that there can be
+none.
 
 **Alignment.** Every row of the results file is a row of the base, and rows
 are joined by row ID alone. Instances are matched by instance ID, sites and
@@ -1948,20 +1956,26 @@ new quantities as for present ones. Values move together with their reasons.
 - A row label of the role `result` that the base lacks, with a code for every
   row of the base. A label misses no row, and later results cannot change a
   code. So add a label when every row has its category.
-- Values for places where the base has a reason code other than 5. The code becomes 0. A
-  place that the results file lacks as well keeps the base's code, and every
-  other quantity keeps its codes.
+- Values for places where the base has a reason code other than 5. The code becomes 0.
+- What the results file says of a value that both lack, where it says more. The place then has the later of the two
+  codes in this order: 4, 1, 2, 3, 5. Nothing is known of a value that is missing for an unspecified
+  cause; one that was not observed can have been tried since; one that is withheld is there; and one that
+  is not applicable cannot be. So the order in which results arrive does not decide the code. Code 5
+  against a value or against code 3 is a contradiction, whichever file has it, and is refused (R6). This library
+  reports the codes that change, and the values of the base for which the results file has code 2 or 3.
 - Axes, correspondences and fixed and position-field supports with their mesh
   labels that the base lacks. The position fields of a new support are results,
   so they can lack rows as any new quantity can. A changing or moving support that the base lacks needs every
   row.
 - Long names and descriptions (sections 2.1.1 and 2.1.2) for objects that have none.
 
-**Rows that are complete in part.** Half of a field from one run and the
-rest from another are not a result, and nothing in the revision would show it.
+**Values that belong to one result.** Half of a field from one run and the
+rest from another are not a result, and neither is a value from one run with the standard
+deviation from another. Nothing in the revision would show it.
 So where a results file gives a value that the base lacks in a row of a quantity,
-it also gives every value that the base has in that row of the quantity, and of the
-other components where the quantity is a component of a vector (R5). Those are then
+it also gives every value that the base has in that row of the quantity, of the
+other components of its vector, and of whatever describes one of these or is described by it
+(section 2.5.4) (R5). Those are then
 compared as any value is. On a position-field support that the base has, a file that gives a
 position that the base lacks gives every position of that row, and one that gives such a value of
 another field there gives every position that the base has in that row.
@@ -1984,8 +1998,8 @@ failed.
 | R1 | as in section 6.2: `r` not greater than the base's revision, a base that is itself a results file |
 | R2 | another marking than the base's; a note or keyed note in the results file other than the base's, unless the caller states the keyed note of the revision; a `title`, `license`, `references` or `source` there other than the base's, or no `source` where the base has one, unless the caller states that of the revision |
 | R3 | a disagreement on anything that both files hold |
-| R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present and no status that changes; a new quantity that is an input or a constant; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
-| R6 | another value where the base already has one, or a value where the base says that none is applicable |
+| R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present, no code that changes and no status that changes; a new quantity that is an input or a constant; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
+| R6 | another value where the base already has one; code 5 in one of the two against a value or code 3 in the other |
 
 ## 7. Models
 

@@ -1092,9 +1092,10 @@ def create(path: str, *, writer: str | None = None, format: str | None = None,
     Each declaration is a mapping, or a unit alone where nothing else is said. A word that it
     does not know is refused.
 
-    - `inputs`: "units"; "role", which each input says: "design" for the shape of the thing,
-      "condition" for how it is operated, or "time"; "lower" and "upper", both or neither. A
-      time can name in "run_group" the label that says which run each row belongs to.
+    - `inputs`: "units"; "role", which each input says: "design" for what is built, "time", or
+      "condition" for everything else that is set for the run, such as a speed, a mesh size or
+      a seed; "lower" and "upper", both or neither. A time can name in "run_group" the label
+      that says which run each row belongs to.
     - `results`: "units"; "at", "node" or "cell", for values on a mesh, and "mesh" where there are
       several. One that describes another names it in "of", with "statistic", "std" or
       "quantile" with "q", and a "method"; or "with_respect_to" an input.

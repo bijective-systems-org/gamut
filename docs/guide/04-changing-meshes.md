@@ -16,7 +16,7 @@ the [geometry families](03-geometry-families.md) example.
 
 ```python
 with gamut.create("refinement.gamut", source="example refinement",
-                  inputs={"cells_round": {"units": "1", "role": "design"}},
+                  inputs={"cells_round": {"units": "1", "role": "condition"}},
                   results={"cp_min": "1", "cp": {"units": "1", "at": "cell"}},
                   meshes={"mesh": {"units": "m", "varies": "mesh"}}) as study:
     for n in (24, 48, 96):
@@ -32,7 +32,7 @@ with gamut.create("refinement.gamut", source="example refinement",
 
 ```matlab
 study = gamut.create('refinement.gamut', source="example refinement", ...
-    inputs=struct('cells_round', struct('units', '1', 'role', 'design')), ...
+    inputs=struct('cells_round', struct('units', '1', 'role', 'condition')), ...
     results=struct('cp_min', '1', 'cp', struct('units', '1', 'at', 'cell')), ...
     meshes=struct('mesh', struct('units', 'm', 'varies', 'mesh')));
 for n = [24 48 96]
@@ -52,7 +52,7 @@ study.close();
 
 ```julia
 GamutFile.create("refinement.gamut"; source="example refinement",
-                 inputs=(cells_round=(units="1", role="design"),),
+                 inputs=(cells_round=(units="1", role="condition"),),
                  results=(cp_min="1", cp=(units="1", at="cell")),
                  meshes=(mesh=(units="m", varies="mesh"),)) do study
     for n in (24, 48, 96)
@@ -73,7 +73,7 @@ end
 ```cpp
 auto refinement = gamut::create_study("refinement.gamut");
 refinement.set("source", "example refinement");
-refinement.input("cells_round", {{"units", "1"}, {"role", "design"}});
+refinement.input("cells_round", {{"units", "1"}, {"role", "condition"}});
 refinement.result("cp_min", "1");
 refinement.result("cp", {{"units", "1"}, {"at", "cell"}});
 refinement.mesh("mesh", {{"units", "m"}, {"varies", "mesh"}});
@@ -102,7 +102,7 @@ refinement.close();
 ```rust
 let mut refinement = study::create("refinement.gamut", "gamut/1")?;
 refinement.set("source", "example refinement")?;
-refinement.input("cells_round", &[("units", "1".into()), ("role", "design".into())])?;
+refinement.input("cells_round", &[("units", "1".into()), ("role", "condition".into())])?;
 refinement.result("cp_min", "1")?;
 refinement.result("cp", &[("units", "1".into()), ("at", "cell".into())])?;
 refinement.mesh("mesh", &[("units", "m".into()), ("varies", "mesh".into())])?;

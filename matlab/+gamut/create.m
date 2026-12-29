@@ -15,8 +15,9 @@ function s = create(path, varargin)
 %
 %   Each declaration is a struct with a field for each name:
 %
-%   inputs      a struct with units; role, "design" for what is built, "condition"
-%               for what it is run at, or "time"; lower and upper, both or neither;
+%   inputs      a struct with units; role, "design" for what is built, "time", or
+%               "condition" for everything else that is set for the run, such as a
+%               speed, a mesh size or a seed; lower and upper, both or neither;
 %               dtype, "double", "single" or "int64", without which numbers are
 %               stored as double, whole ones too, or as single where all of them
 %               are given so; runGroup, the group label of a time; in gamut/1
