@@ -1097,8 +1097,8 @@ impl From<Vec<f64>> for Entry {
 }
 
 /// The words of a declaration and their values, as
-/// `&[("units", "Pa".into()), ("at", "cell".into())]`, or its units alone, as
-/// `"Pa"`. study.h has the words of each kind, which are those of the Python
+/// `&[("units", "Pa".into()), ("at", "cell".into())]`, or its units alone where nothing
+/// else is said, as `"Pa"`. study.h has the words of each kind, which are those of the Python
 /// package.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entries<'a>(Cow<'a, [(&'a str, Entry)]>);
@@ -1342,6 +1342,7 @@ impl<'a> NewStudy<'a> {
         let (w, t) = (self.open()?, Tree::new(&[(key, value.into())])?);
         call(|e| unsafe { y::gamut_writer_note(w, t.0, e) })
     }
+    /// An input says its role: "design", "condition" or "time".
     pub fn input<'e>(&mut self, name: &str, entries: impl Into<Entries<'e>>) -> Result<()> {
         self.declare("input", name, &entries.into().0)
     }

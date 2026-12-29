@@ -653,12 +653,12 @@ Creates a study to write, a `GamutFile.NewStudy`. Give its runs one at a time wi
 those it has when an error ends the block. `gamut/2` holds the runs in memory and writes
 its file when the study is closed, so an error in the block leaves no file.
 
-Declarations are named tuples or Dicts from a name to its units alone, or to its words, as
-`(units="Pa", at="node")`. A named tuple keeps the order of its names; those of a Dict are
+Declarations are named tuples or Dicts from a name to its words, as `(units="Pa", at="node")`,
+or for a result, a mesh or a label to its units or role alone. A named tuple keeps the order of its names; those of a Dict are
 stored by the alphabet. A word that a declaration does not know is refused.
 
-- `inputs`: `units`; `role`, "design" (the default), "condition" or "time"; `lower` and
-  `upper`. A time can name in `run_group` the label that says which run each row belongs to.
+- `inputs`: `units`; `role`, "design" for what is built, "condition" for what it is run at,
+  or "time"; `lower` and `upper`. A time can name in `run_group` the label that says which run each row belongs to.
 - `results`: `units`; `at`, "node" or "cell", for values on a mesh, and `mesh` where there are
   several. One that describes another names it in `of`, with `statistic`, "std" or
   "quantile" with `q`, and a `method`; or `with_respect_to` an input.

@@ -660,18 +660,18 @@ def test_a_note_of_a_form_gamut_does_not_replace_says_what_to_do(tmp_path):
 
 SWEEP = """
 import sys, time, gamut, numpy as np
-path, varies, n, pause, compression = sys.argv[1], sys.argv[2] or None, int(sys.argv[3]), float(sys.argv[4]), sys.argv[5] == "True"
-s = gamut.create(path, inputs={"a": "1"}, results={"q": {"units": "1", "at": "node"}},
-                 labels={"case": "group"}, meshes={"mesh": {"units": "m", "varies": varies}}, compression=compression)
+(varies, _, group), path, n, pause, compression = sys.argv[2].partition(" "), sys.argv[1], int(sys.argv[3]), float(sys.argv[4]), sys.argv[5] == "True"
+s = gamut.create(path, inputs={"a": {"units": "1", "role": "design"}}, results={"q": {"units": "1", "at": "node"}},
+                 labels={"case": "group"}, meshes={"mesh": {"units": "m", "varies": varies or None, "group": group or None}}, compression=compression)
 points = np.arange(3.0 * n).reshape(-1, 3)
 for k in range(100000):
-    s.add_run({"a": float(k), "case": f"c{k // 3}", "q": points[:, 0] + k}, mesh=gamut.Mesh(points + (k if varies else 0)))
+    s.add_run({"a": float(k), "case": f"c{k // 3}", "q": points[:, 0] + k}, mesh=gamut.Mesh(points + (k // 3 if group else k if varies else 0)))
     print(k, flush=True)
     time.sleep(pause)
 """
 
 
-@pytest.mark.parametrize("varies", ["", "points", "mesh"])
+@pytest.mark.parametrize("varies", ["", "points", "mesh", "points case", "mesh case"])
 @pytest.mark.parametrize("compression", [True, False])
 def test_a_program_killed_at_any_time_leaves_every_run_it_added(tmp_path, varies, compression, capfd):
     chance, unread = random.Random(varies + str(compression)), 0
@@ -697,7 +697,7 @@ def test_a_program_killed_at_any_time_leaves_every_run_it_added(tmp_path, varies
             assert r.values("case").tolist() == [f"c{k // 3}" for k in range(r.n_rows)]
             for k in {0, r.n_rows // 2, r.n_rows - 1}:
                 m = r.mesh(row=k)
-                assert m.points[1, 0] == 3 + (k if varies else 0) and (m.point_data["q"] == 3.0 * np.arange(n) + k).all()
+                assert m.points[1, 0] == 3 + (k // 3 if " " in varies else k if varies else 0) and (m.point_data["q"] == 3.0 * np.arange(n) + k).all()
         assert {f.rule for f in gamut.validate(p).findings} == {"W12"}
         with gamut.open(p, "a") as s:
             s.add_run({"a": -1.0, "case": "last", "q": np.ones(n)}, mesh=gamut.Mesh(np.arange(3.0 * n).reshape(-1, 3)))

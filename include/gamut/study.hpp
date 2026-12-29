@@ -693,7 +693,7 @@ class Entry {
 };
 
 // A declaration: its words and their values, as {{"units", "Pa"}, {"at", "cell"}},
-// or the units alone.  study.h has the words of each kind, which are those of the
+// or the units alone where nothing else is said.  study.h has the words of each kind, which are those of the
 // Python package.
 class Entries : public Named<Entry> {
  public:
@@ -822,6 +822,7 @@ class NewStudy {
     const detail::Tree t = tree({{key, value}});
     call([&](gamut_error* e) { return gamut_writer_note(need(), t.t, e); });
   }
+  // An input says its role: "design", "condition" or "time".
   void input(const std::string& name, const Entries& entries) { declare("input", name, entries); }
   void result(const std::string& name, const Entries& entries) { declare("result", name, entries); }
   // Every row has the same mesh, unless varies says what differs: "points", which move

@@ -178,7 +178,7 @@ def test_vectors_and_relations(tmp_path, fmt):
     mesh = grid()
     mesh.point_data = {"velocity": velocity}
     field = {"units": "m s-1", "at": "node", "vector": ["x", "y", "z"]}
-    with gamut.create(path, format=fmt, inputs={"mach": "1"},
+    with gamut.create(path, format=fmt, inputs={"mach": {"units": "1", "role": "design"}},
                       results={"velocity": field, "spread": {**field, "of": "velocity", "statistic": "std"}, "cl": "1",
                                "cl_high": {"units": "1", "of": "cl", "statistic": "quantile", "q": 0.95, "method": "m"},
                                "cl_mach": {"units": "1", "of": "cl", "with_respect_to": "mach"}},
@@ -207,7 +207,7 @@ def test_labels_constants_types_and_notes(tmp_path, fmt):
     mesh = grid()
     mesh.cell_data = {"zone": np.array(["skin"] * 7 + ["spar"]), "part": np.arange(8)}
     shown = {"long_name": "Blades", "description": "How many"} if fmt == "gamut/2" else {}
-    with gamut.create(path, format=fmt, inputs={"count": {"units": "1", "dtype": "int64", **shown}},
+    with gamut.create(path, format=fmt, inputs={"count": {"units": "1", "dtype": "int64", "role": "design", **shown}},
                       results={"cl": {"units": "1", "dtype": "float32"}},
                       labels={"case": "group", "ok": bool, "status": {"role": "status", "categories": ["converged"]}},
                       mesh_labels={"zone": {"at": "cell", "categories": ["spar", "skin"]}, "part": {"at": "cell"}},
@@ -238,9 +238,10 @@ def test_labels_constants_types_and_notes(tmp_path, fmt):
     ({"results": {"cl": {"units": "1", "dtype": "float16"}}}, "float16"),
     ({"results": {"cl": {"units": "1", "role": "design"}}}, "role"),
     ({"results": {"p": {"units": "Pa", "at": "edge"}}}, "edge"),
-    ({"results": {"cl": "1"}, "inputs": {"cl": "1"}}, "cl"),
+    ({"results": {"cl": "1"}, "inputs": {"cl": {"units": "1", "role": "design"}}}, "\"cl\" is declared twice"),
     ({"inputs": {"a": {"units": "1", "role": "result"}}}, "role"),
-    ({"inputs": {"a": {"units": "1", "lower": 1.0}}}, "upper"),
+    ({"inputs": {"a": "1"}}, "a: say its role, \"design\", \"condition\" or \"time\""),
+    ({"inputs": {"a": {"units": "1", "role": "design", "lower": 1.0}}}, "upper"),
     ({"labels": {"case": "grup"}}, "grup"),
     ({"labels": {"case": {"role": "group", "category": ["a"]}}}, "category"),
     ({"constants": {"k": 3.0}}, "its value and its units"),
@@ -607,7 +608,7 @@ def test_validate_takes_either_format(tmp_path):
 ])
 def test_a_run_is_refused_when_it_is_given_or_is_in_the_file(tmp_path, fmt, odd):
     path = tmp_path / "s.gamut"
-    with gamut.create(path, format=fmt, inputs={"angle": "degree", "count": {"units": "1", "dtype": "int64"}}, labels={"case": "group"},
+    with gamut.create(path, format=fmt, inputs={"angle": {"units": "degree", "role": "design"}, "count": {"units": "1", "dtype": "int64", "role": "design"}}, labels={"case": "group"},
                       results={"cl": "1", "cl_std": {"units": "1", "of": "cl", "statistic": "std"}, "p": {"units": "Pa", "at": "node"}},
                       mesh_labels={"zone": {"at": "cell", "categories": ["skin"]}},
                       meshes={the_mesh(fmt): {"units": "m", "varies": "points"}}, **writer(fmt)) as study:
@@ -1148,7 +1149,7 @@ def test_runs_are_added_to_a_file_with_the_same_call(tmp_path, varies):
             cell_data={"z": ["wall", "inlet"]})
 
     path = tmp_path / "s.gamut"
-    declared = {"inputs": {"a": "1", "n": {"units": "1", "dtype": "int64"}},
+    declared = {"inputs": {"a": {"units": "1", "role": "design"}, "n": {"units": "1", "dtype": "int64", "role": "design"}},
                 "results": {"cl": "1", "p": {"units": "Pa", "at": "node"}, "u": {"units": "m s-1", "at": "node", "vector": ["x", "y"]}},
                 "labels": {"s": "status"}, "meshes": {"mesh": {"units": "m", "varies": varies}},
                 "mesh_labels": {"z": {"at": "cell", "categories": ["wall", "inlet"]}}}
@@ -1264,7 +1265,7 @@ def test_what_a_mistake_is_told(tmp_path):
         return gamut.create(tmp_path / f"{next(counter)}.gamut", format="gamut/2", **kw)
 
     counter = iter(range(100))
-    one = {"inputs": {"a": "1"}}
+    one = {"inputs": {"a": {"units": "1", "role": "design"}}}
     refused("values gives each by its name", study(**one).add_run, [1.0, 2.0])
     refused("mesh=", study(**one, meshes={"w": "m"}).add_run, {"a": 1.0}, meshes=quad())
     refused("differ in length", study(results={"r": {"units": "m", "axes": ["f"]}}, axes={"f": 2}).add_run, {"r": [1.0, [2.0]]})
@@ -1291,7 +1292,7 @@ def test_what_a_mistake_is_told(tmp_path):
 
 def test_printing_a_study_says_which_revision_it_is(tmp_path):
     def rows(first, **kw):
-        with gamut.create(tmp_path / f"{first}.gamut", format="gamut/2", inputs={"a": "1"}, **kw) as s:
+        with gamut.create(tmp_path / f"{first}.gamut", format="gamut/2", inputs={"a": {"units": "1", "role": "design"}}, **kw) as s:
             s.add_run({"a": 1.0}, row_id=first)
         return gamut.open(tmp_path / f"{first}.gamut")
 
@@ -1306,7 +1307,7 @@ def test_printing_a_study_says_which_revision_it_is(tmp_path):
 
 
 def one_run(path, row, status="converged", drag=np.float32(1), area=2, **more):
-    with gamut.create(path, format="gamut/2", inputs={"a": "1"}, results={"drag": "N", **more.pop("results", {})},
+    with gamut.create(path, format="gamut/2", inputs={"a": {"units": "1", "role": "design"}}, results={"drag": "N", **more.pop("results", {})},
                       labels={"status": "status"}, constants={"area": (area, "m2")}, **more) as s:
         s.add_run({"a": 1.0, "drag": drag, "status": status}, row_id=row)
     return gamut.open(path)
@@ -1551,7 +1552,7 @@ def test_what_would_be_changed_is_refused(tmp_path):
     big = 2**53 + 1
     refused("float64", gamut.create, tmp_path / "a", format="gamut/2", axes={"k": ([1, big], "1")}, results={"cl": "1"})
     refused("upper", gamut.create, tmp_path / "a", format="gamut/2",
-            inputs={"n": {"units": "1", "dtype": "int64", "lower": 0, "upper": big}})
+            inputs={"n": {"units": "1", "dtype": "int64", "lower": 0, "upper": big, "role": "design"}})
     for fmt in ("gamut/1", "gamut/2"):
         def notes():
             with gamut.create(tmp_path / "n", format=fmt, notes={"converged": True}, results={"cl": "1"}) as s:
@@ -1560,7 +1561,7 @@ def test_what_would_be_changed_is_refused(tmp_path):
     s = gamut.create(tmp_path / "s", format="gamut/2", n_rows=6)
     refused("one list", s.add_label, "case", np.array([["a", "b", "c"], ["d", "e", "f"]]))
     refused("one list", s.add_label, "case", [True, 2, 3, 4, 5, 6])
-    s = gamut.create(tmp_path / "c", inputs={"a": "1"}, constants={"area": (2.0, "m2")})
+    s = gamut.create(tmp_path / "c", inputs={"a": {"units": "1", "role": "design"}}, constants={"area": (2.0, "m2")})
     refused("area is a constant of the study", s.add_run, {"a": 1.0, "area": 2.0})
 
 
@@ -1585,7 +1586,7 @@ def test_a_study_that_is_released_while_a_quantity_is_added():
 
 def test_a_gamut_1_file_that_is_removed_or_has_many_categories(tmp_path):
     p = tmp_path / "a.gamut"
-    s = gamut.create(p, inputs={"a": "1"})
+    s = gamut.create(p, inputs={"a": {"units": "1", "role": "design"}})
     s.add_run({"a": 1.0})
     if sys.platform != "win32":
         os.remove(p)
@@ -1594,7 +1595,7 @@ def test_a_gamut_1_file_that_is_removed_or_has_many_categories(tmp_path):
             s.close()
     # The points of a mesh that the file rounds are those of the same mesh again.
     m = gamut.Mesh(np.array([[0.0, 0.1], [0.2, 0.3]]))
-    with gamut.create(tmp_path / "m", inputs={"a": "1"}, meshes={"mesh": {"units": "m", "dtype": "float32"}}) as s:
+    with gamut.create(tmp_path / "m", inputs={"a": {"units": "1", "role": "design"}}, meshes={"mesh": {"units": "m", "dtype": "float32"}}) as s:
         s.add_run({"a": 1}, mesh=m)
     with gamut.open(tmp_path / "m", "a") as s:
         s.add_run({"a": 2}, mesh=m)
@@ -2088,7 +2089,7 @@ def test_late_results_that_nothing_checks_are_said(tmp_path, capfd):
 
 def test_what_nobody_described_is_named_when_files_are_joined(tmp_path, capfd):
     def study(name, row, **force):
-        with gamut.create(tmp_path / name, format="gamut/2", inputs={"a": "1"}, results={"fz": {"units": "N", **force}}) as s:
+        with gamut.create(tmp_path / name, format="gamut/2", inputs={"a": {"units": "1", "role": "design"}}, results={"fz": {"units": "N", **force}}) as s:
             s.add_run({"a": 1.0, "fz": 1.0}, row_id=row)
         return gamut.open(tmp_path / name)
 
@@ -2100,7 +2101,7 @@ def test_what_nobody_described_is_named_when_files_are_joined(tmp_path, capfd):
 
 
 def test_an_input_that_a_run_does_not_have_names_the_way(tmp_path):
-    with gamut.create(tmp_path / "s", format="gamut/2", inputs={"hole": "mm"}, results={"cl": "1"}) as s:
+    with gamut.create(tmp_path / "s", format="gamut/2", inputs={"hole": {"units": "mm", "role": "design"}}, results={"cl": "1"}) as s:
         s.add_run({"hole": 1.0, "cl": 1.0})
         for run in ({"cl": 1.0}, {"cl": 1.0, "hole": "not observed"}):
             refused("add_quantity without a role, with the reason where it is missing", s.add_run, run)

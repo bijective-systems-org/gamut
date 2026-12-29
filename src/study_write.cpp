@@ -691,13 +691,14 @@ Quantity quantity_in(const gamut_writer& w, const std::string& name, const Dict&
             name + ": give the directions of a vector, and its columns, in the order x, y, z", name);
   }
   q.shown = words(e, w.gamut1, name);
-  std::string role = input ? e.text("role", "design") : by_column ? e.text("role") : "result";
+  const std::string role = input || by_column ? e.text("role") : "result";
   if (by_column) {
     require(role.empty() || role == "result" || role == "design" || role == "condition" || role == "time",
             name + ": role is \"result\", or for an input \"design\", \"condition\" or \"time\"", name);
   } else if (input) {
     require(role == "design" || role == "condition" || role == "time",
-            name + ": the role of an input is \"design\", \"condition\" or \"time\", not \"" + role + "\"" +
+            name + (role.empty() ? ": say its role, \"design\", \"condition\" or \"time\""
+                                 : ": the role of an input is \"design\", \"condition\" or \"time\", not \"" + role + "\"") +
                 (w.gamut1 ? "" : ". A quantity that is neither input nor result is added by column, with add_quantity in a "
                                  "study that is created with its rows"), name);
   }

@@ -204,7 +204,7 @@ GAMUT_API int gamut_writer_note(gamut_writer* w, const gamut_tree* notes, gamut_
  *   "node" or "cell" of a field ("node" unless given, where mesh is); dtype
  *   "float32", "float64" or "int64"; long_name; description; axes, names of
  *   declared axes; vector, the directions "x", "y", "z" of a field with one
- *   column for each.  Of an input: role, "design" unless given, "condition" or
+ *   column for each.  Of an input: role, "design", "condition" or
  *   "time"; lower and upper; run_group, the group label of a time; length, the
  *   values per row of an array in gamut/1.  Of a result: of, with statistic
  *   "std" or "quantile", q and method, or with_respect_to an input; axis, of a

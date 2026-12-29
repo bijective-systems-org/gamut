@@ -42,8 +42,9 @@ The module `gamut::study` reads and writes studies of both formats.
 | `gamut.Mesh(points, cells)` | `Mesh { points, dimensions, celltypes, cell_offsets, cell_connectivity, ..Default::default() }` |
 
 `entries` are the words of a Python declaration, as
-`&[("units", "Pa".into()), ("at", "cell".into())]`, or the units alone, as
-`"Pa"`. `start` ends the declarations, so that a wrong one is refused before the
+`&[("units", "Pa".into()), ("at", "cell".into())]`, or the units alone where
+nothing else is said, as `"Pa"`. An input says its role, `"design"`, `"condition"` or
+`"time"`. `start` ends the declarations, so that a wrong one is refused before the
 first simulation. Without it the first `add_run` does so. `values::<f64>` reads any
 number that `f64` holds exactly. Another type is read as it is stored, `i64` or
 `f32`. `study.data(name, at)` gives the values in their stored type. A run's

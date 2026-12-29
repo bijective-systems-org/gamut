@@ -102,7 +102,7 @@ earlier calls and the new ones.
 
 | Earlier | Now |
 |---|---|
-| `create(parameters=..., arrays=...)` | `inputs=...`; an array is an input with a `length` |
+| `create(parameters=..., arrays=...)` | `inputs=...`, each with its `role`, which the earlier form takes as `"design"` where none is given; an array is an input with a `length` |
 | `create(scalars=..., fields=...)` | `results=...`; a field says `"at": "node"` or `"cell"` |
 | `create(writer="my sweep")`, required | `source="my sweep"`, optional |
 | `create(mesh="shared", per="fixed", coordinates={"units": "m"})` | `meshes={"mesh": "m"}` |

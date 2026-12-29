@@ -33,6 +33,11 @@ fn refused<T>(result: gamut::Result<T>) -> String {
     result.err().expect("not refused").to_string()
 }
 
+// The declaration of a design variable.
+fn design(units: &str) -> [(&'static str, Entry); 2] {
+    [("units", units.into()), ("role", "design".into())]
+}
+
 // Two triangles, their third coordinate moved.
 fn wing(moved: f64, pressure: f64) -> Mesh {
     let mut m = Mesh {
@@ -60,7 +65,7 @@ fn runs_in_both_formats() {
             s.set("title", "Wing").unwrap();
             let bounds = [("units", "degree".into()), ("role", "condition".into()), ("lower", 0.0.into()), ("upper", 9.0.into())];
             s.input("angle", &bounds).unwrap();
-            s.input("count", &[("units", "1".into()), ("dtype", "int64".into())]).unwrap();
+            s.input("count", &[("units", "1".into()), ("role", "design".into()), ("dtype", "int64".into())]).unwrap();
             s.result("cl", "1").unwrap();
             s.result("cl_std", &[("units", "1".into()), ("of", "cl".into()), ("statistic", "std".into())]).unwrap();
             s.result("pressure", &[("units", "Pa".into()), ("at", "cell".into())]).unwrap();
@@ -69,7 +74,7 @@ fn runs_in_both_formats() {
             s.constant("area", 2.5, "m2").unwrap();
             s.mesh(mesh, &[("units", "m".into()), ("varies", "points".into())]).unwrap();
             s.note("solver", "a").unwrap();
-            assert!(refused(s.input("mach", &[("unit", "1".into())])).contains("\"unit\" is none of"));
+            assert!(refused(s.input("mach", &[("unit", "1".into()), ("role", "design".into())])).contains("\"unit\" is none of"));
             let run = |k: i64| {
                 [("angle", (1.0 + k as f64).into()), ("count", k.into()), ("status", "converged".into()),
                  ("cl", if k == 1 { if one { "unspecified" } else { "failed" }.into() } else { 0.5.into() }), ("cl_std", 0.1.into())]
@@ -179,7 +184,7 @@ fn ids_shapes_and_studies_given_up() {
         let path = folder.path("given-up");
         {
             let mut s = study::create(&path, format).unwrap();
-            s.input("a", "1").unwrap();
+            s.input("a", &design("1")).unwrap();
             s.add_run(&[("a", 1.0.into())], &[]).unwrap();
         }
         assert_eq!(Path::new(&path).exists(), format == "gamut/1");
@@ -242,7 +247,7 @@ fn values_that_are_missing_say_why() {
     let nan = f64::NAN;
     let declared = |path: &str| {
         let mut s = study::create(&folder.path(path), "gamut/2").unwrap();
-        s.input("a", "1").unwrap();
+        s.input("a", &design("1")).unwrap();
         s.result("cl", "1").unwrap();
         s.result("cp", &[("units", "1".into()), ("at", "node".into())]).unwrap();
         s.result("u", &[("units", "m s-1".into()), ("at", "node".into()), ("vector", ["x", "y"].into())]).unwrap();
@@ -510,7 +515,7 @@ fn what_is_given_twice_is_refused() {
         let mut s = study::create(&folder.path(&format.replace('/', "")), format).unwrap();
         let mesh = if format == "gamut/1" { "mesh" } else { "wing" };
         assert!(refused(s.input("a", &[("units", "1".into()), ("units", "m".into())])).contains("units is given twice"));
-        s.input("a", "1").unwrap();
+        s.input("a", &design("1")).unwrap();
         s.mesh(mesh, &[("units", "m".into()), ("varies", "points".into())]).unwrap();
         let (a, m) = ([("a", 1.0.into())], wing(0.0, 0.0));
         assert!(refused(s.add_run(&[("a", 1.0.into()), ("a", 2.0.into())], &[("", &m)])).contains("a is given twice"));
@@ -534,7 +539,8 @@ fn declarations_end_with_start_and_constants_keep_their_type() {
 
         let path = folder.path(&format.replace('/', ""));
         let mut s = study::create(&path, format).unwrap();
-        s.input("a", "1").unwrap();
+        assert!(refused(s.input("a", "1")).contains("a: say its role, \"design\", \"condition\" or \"time\""));
+        s.input("a", &design("1")).unwrap();
         let words = vec![("units", "m".into()), ("long_name", "Chord".into()), ("description", "at the root".into())];
         if format == "gamut/2" {
             s.constant("chord", 0.1f32, &words).unwrap();
@@ -551,7 +557,7 @@ fn declarations_end_with_start_and_constants_keep_their_type() {
         s.note("cfl", 0.5).unwrap();
         s.start().unwrap();
         s.start().unwrap();
-        assert!(refused(s.input("b", "1")).contains('b'));
+        assert!(refused(s.input("b", &design("1"))).contains('b'));
         s.add_run(&[("a", 1.0.into())], &[]).unwrap();
         s.close().unwrap();
 
@@ -582,7 +588,7 @@ fn options_revisions_and_files_that_do_not_open() {
                 s.set(key, value).unwrap();
             }
         }
-        s.input("a", "1").unwrap();
+        s.input("a", &design("1")).unwrap();
         s.add_run(&[("a", 1.0.into())], &[]).unwrap();
         s.close().unwrap();
     }
@@ -830,7 +836,7 @@ fn runs_are_added_to_a_study_that_is_there() {
         let declared = |path: &str| {
             let _ = std::fs::remove_file(path);
             let mut s = study::create(path, "gamut/1").unwrap();
-            s.input("a", "1").unwrap();
+            s.input("a", &design("1")).unwrap();
             s.result("cl", "1").unwrap();
             s.result("pressure", &[("units", "Pa".into()), ("at", "cell".into())]).unwrap();
             s.result("velocity", &[("units", "m s-1".into()), ("vector", ["x", "y"].into()), ("at", "node".into())]).unwrap();
@@ -844,7 +850,7 @@ fn runs_are_added_to_a_study_that_is_there() {
         grow(&mut s, varies, 0..2);
         s.close().unwrap();
         let mut more = study::add_to(&grown).unwrap();
-        assert_ne!(refused(more.input("late", "1")), "");
+        assert_ne!(refused(more.input("late", &design("1"))), "");
         grow(&mut more, varies, 2..3);
         assert!(refused(more.add_run(&[("a", 1.0.into())], &[])).contains("run 3"));
         if varies.is_none() {
@@ -939,7 +945,7 @@ fn points_have_the_type_declared() {
 fn a_study_that_is_never_closed_says_so() {
     let add = |path: String, format: &str| {
         let mut s = study::create(&path, format).unwrap();
-        s.input("a", "1").unwrap();
+        s.input("a", &design("1")).unwrap();
         s.add_run(&[("a", 1.0.into())], &[]).unwrap();
         s
     };

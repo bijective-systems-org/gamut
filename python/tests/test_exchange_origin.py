@@ -1102,7 +1102,7 @@ def test_a_prediction_names_versions_that_can_be(tmp_path):
 
 def test_a_second_week_of_runs(tmp_path):
     def week(name, first, *angles):
-        with gamut.create(tmp_path / name, format="gamut/2", inputs={"angle": "degree"}, results={"cl": "1"}) as r:
+        with gamut.create(tmp_path / name, format="gamut/2", inputs={"angle": {"units": "degree", "role": "design"}}, results={"cl": "1"}) as r:
             return [r.add_run({"angle": a, "cl": a / 10}, row_id=first + k) for k, a in enumerate(angles)]
 
     assert week("a.gamut", 0, 1, 2) == [0, 1] and week("more.gamut", 2, 3) == [2]

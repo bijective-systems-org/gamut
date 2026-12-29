@@ -88,7 +88,7 @@ void declare(gamut::NewStudy& s, const std::string& mesh, const char* varies) {
   s.set("source", "study tests");
   s.set("title", "Wing");
   s.input("angle", {{"units", "degree"}, {"role", "condition"}, {"lower", 0.0}, {"upper", 9.0}});
-  s.input("count", {{"units", "1"}, {"dtype", "int64"}});
+  s.input("count", {{"units", "1"}, {"role", "design"}, {"dtype", "int64"}});
   s.result("cl", "1");
   s.result("cl_high", {{"units", "1"}, {"of", "cl"}, {"statistic", "quantile"}, {"q", 0.95}, {"method", "m"}});
   s.result("pressure", {{"units", "Pa"}, {"at", "cell"}});
@@ -209,13 +209,13 @@ void test_given_up(const std::string& format) {
   const std::string path = fresh("given_up.gamut");
   {
     gamut::NewStudy s(path, format);
-    s.input("a", "1");
+    s.input("a", {{"units", "1"}, {"role", "design"}});
     s.add_run({{"a", 1.0}});
   }
   CHECK(std::filesystem::exists(path) == (format == "gamut/1"));
   if (format == "gamut/1") CHECK(gamut::open_study(path).values("a").values == Reals{1});
   CHECK(refused("format", [&] { gamut::create_study("x.gamut", "gamut/3"); }));
-  CHECK(refused("\"unit\" is none of", [&] { gamut::create_study("x.gamut", format).input("a", {{"unit", "1"}}); }));
+  CHECK(refused("\"unit\" is none of", [&] { gamut::create_study("x.gamut", format).input("a", {{"unit", "1"}, {"role", "design"}}); }));
 }
 
 void test_ids_and_shapes() {
@@ -291,7 +291,7 @@ void test_missing_values() {
   const double nan = std::numeric_limits<double>::quiet_NaN();
   const auto declared = [](const std::string& where) {
     gamut::NewStudy s = gamut::create_study(fresh(where), "gamut/2");
-    s.input("a", "1");
+    s.input("a", {{"units", "1"}, {"role", "design"}});
     s.result("cl", "1");
     s.result("cp", {{"units", "1"}, {"at", "node"}});
     s.result("u", {{"units", "m s-1"}, {"at", "node"}, {"vector", {"x", "y"}}});
@@ -580,7 +580,7 @@ void test_given_twice(const std::string& format) {
   gamut::NewStudy s = gamut::create_study(fresh("twice.gamut"), format);
   const std::string mesh = format == "gamut/1" ? "mesh" : "wing";
   CHECK(refused("units is given twice", [&] { s.input("a", {{"units", "1"}, {"units", "m"}}); }));
-  s.input("a", "1");
+  s.input("a", {{"units", "1"}, {"role", "design"}});
   s.mesh(mesh, {{"units", "m"}, {"varies", "points"}});
   CHECK(refused("a is given twice", [&] { s.add_run({{"a", 1.0}, {"a", 2.0}}, wing(0, 0)); }));
   CHECK(refused("is given twice", [&] { s.add_run({{"a", 1.0}}, {{mesh, wing(0, 0)}, {mesh, wing(1, 0)}}); }));
@@ -604,7 +604,8 @@ void test_declarations(const std::string& format) {
 
   const std::string path = fresh("constants.gamut");
   gamut::NewStudy s = gamut::create_study(path, format);
-  s.input("a", "1");
+  CHECK(refused("a: say its role, \"design\", \"condition\" or \"time\"", [&] { s.input("a", "1"); }));
+  s.input("a", {{"units", "1"}, {"role", "design"}});
   const gamut::Entries words{{"units", "m"}, {"long_name", "Chord"}, {"description", "at the root"}};
   const bool named = format == "gamut/2";
   if (!named) CHECK(refused("no place for a long_name", [&] { s.constant("chord", 0.1f, words); }));
@@ -620,7 +621,7 @@ void test_declarations(const std::string& format) {
   s.note("cfl", 0.5);
   s.start();
   s.start();
-  CHECK(refused("b", [&] { s.input("b", "1"); }));
+  CHECK(refused("b", [&] { s.input("b", {{"units", "1"}, {"role", "design"}}); }));
   s.add_run({{"a", static_cast<short>(1)}});
   CHECK(refused("NULL", [&] { s.add_run({{"a", static_cast<const char*>(nullptr)}}); }));
   CHECK(refused("NULL", [&] { gamut::Entry(static_cast<const char*>(nullptr)); }));
@@ -647,7 +648,7 @@ void test_opening() {
       s.set("revision", "2");
       s.set("parent_revision", "1");
     }
-    s.input("a", "1");
+    s.input("a", {{"units", "1"}, {"role", "design"}});
     s.add_run({{"a", 1.0}});
     s.close();
     if (format == "gamut/1") {
@@ -861,7 +862,7 @@ void test_adding_runs() {
       s.close();
     }
     gamut::NewStudy more = gamut::add_to_study(path);
-    CHECK(refused("", [&] { more.input("late", "1"); }));
+    CHECK(refused("", [&] { more.input("late", {{"units", "1"}, {"role", "design"}}); }));
     add_runs(more, varies, {2});
     CHECK(refused("run 3", [&] { more.add_run({{"angle", 1.0}}); }));
     if (varies == nullptr) {
@@ -976,8 +977,8 @@ void test_threads() {
   for (const std::string format : {"gamut/1", "gamut/2"}) {
     const std::string path = fresh("threads.gamut");
     gamut::NewStudy s = gamut::create_study(path, format);
-    s.input("a", "1");
-    s.input("b", "1");
+    s.input("a", {{"units", "1"}, {"role", "design"}});
+    s.input("b", {{"units", "1"}, {"role", "design"}});
     std::vector<std::thread> threads;
     for (int t = 0; t < 4; ++t) {
       threads.emplace_back([&, t] {
@@ -1017,12 +1018,12 @@ void test_moved() {
   static_assert(std::is_nothrow_move_constructible_v<gamut::OpenStudy> && std::is_nothrow_move_assignable_v<gamut::NewStudy>);
   const std::string path = fresh("moved.gamut"), other = fresh("other.gamut");
   gamut::NewStudy a = gamut::create_study(path, "gamut/2"), c = gamut::create_study(other);
-  a.input("a", "1");
+  a.input("a", {{"units", "1"}, {"role", "design"}});
   gamut::NewStudy b = std::move(a);
   CHECK(refused("closed", [&] { a.add_run({{"a", 1.0}}); }));        // NOLINT: what was moved from is refused
   a.close();
   b.add_run({{"a", 1.0}});
-  c.input("a", "1");
+  c.input("a", {{"units", "1"}, {"role", "design"}});
   c.add_run({{"a", 2.0}});
   b.close();
   b = std::move(c);
@@ -1042,7 +1043,7 @@ void test_said() {
   if (std::freopen("said.txt", "w", stderr) == nullptr) return;
   const auto add = [](const std::string& path, const std::string& format) {
     gamut::NewStudy s = gamut::create_study(fresh(path), format);
-    s.input("a", "1");
+    s.input("a", {{"units", "1"}, {"role", "design"}});
     s.add_run({{"a", 1.0}});
     return s;
   };

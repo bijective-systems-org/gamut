@@ -11,7 +11,7 @@ pages describe `gamut/1`, the default, and say where `gamut/2` differs.
 ## The run table
 
 A study is a table with a row per run. Its **inputs** place a run in the
-study. Each has units and a role: `design` for the shape of the thing,
+study. Each has units and says its role: `design` for the shape of the thing,
 `condition` for how it is operated, `time` for a saved step. An input can
 have a fixed number of values per run, such as a wall temperature at 200
 stations. **Labels** name rather than measure: a status, a solver, the

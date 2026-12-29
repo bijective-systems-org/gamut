@@ -42,7 +42,7 @@ mktempdir() do folder
         own = one ? (; writer="tests") : (;)
         @testset "runs in $format" begin
             study = G.create(path; format, title="Wing", own...,
-                             inputs=Dict("angle" => (units="degree", role="condition", lower=0, upper=9), "count" => (units="1", dtype=Int64)),
+                             inputs=Dict("angle" => (units="degree", role="condition", lower=0, upper=9), "count" => (units="1", role="design", dtype=Int64)),
                              results=(cl="1", cl_std=(units="1", of="cl", statistic="std"), pressure=(units="Pa", at="cell"),
                                       velocity=(units="m s-1", at="node", vector=("x", "y"))),
                              labels=(ok=Bool, status=(role="status", categories=["converged"])), constants=(area=(2.5, "m2"), blades=(3, 1)),
@@ -111,7 +111,7 @@ mktempdir() do folder
                                    ("0 to 9", (results=(cl="1",), compression=12)))
                 @test refused(() -> G.create(p; format, own..., given...), words) && !isfile(p)
             end
-            @test_throws ErrorException G.create(p; format, own..., inputs=(a="1",)) do study
+            @test_throws ErrorException G.create(p; format, own..., inputs=(a=(units="1", role="design"),)) do study
                 G.add_run!(study, (a=1.0,))
                 error("stop")
             end
@@ -320,7 +320,7 @@ mktempdir() do folder
     @testset "runs are added to a file with the same call where $varies varies" for varies in (nothing, "points", "mesh")
         moved(k) = varies === nothing ? 0.0 : Float64(k)
         run(k) = ((a=float(k), n=k, cl=k == 3 ? NaN : k, s="s$k"), quad(moved(k); point_data=(p=fill(Float32(k), 4), u=fill(float(k), 4, 2)), cell_data=(z=["wall", "inlet"],)))
-        declared = (inputs=(a="1", n=(units="1", dtype=Int64)), results=(cl="1", p=(units="Pa", at="node"), u=(units="m s-1", at="node", vector=("x", "y"))),
+        declared = (inputs=(a=(units="1", role="design"), n=(units="1", role="condition", dtype=Int64)), results=(cl="1", p=(units="Pa", at="node"), u=(units="m s-1", at="node", vector=("x", "y"))),
                     labels=(s="status",), meshes=(mesh=(units="m", varies=varies),), mesh_labels=(z=(at="cell", categories=["wall", "inlet"]),))
         path, whole = joinpath(folder, "added.gamut"), joinpath(folder, "whole.gamut")
         G.create(path; declared...) do study
@@ -415,7 +415,7 @@ mktempdir() do folder
     @testset "a number is stored as given or refused, in $format" for format in ("gamut/1", "gamut/2")
         path = joinpath(folder, "numbers.gamut")
         kinds = (half=1//2, big=big"0.25", int8=Int8(-3), wide=UInt64(2)^53, half16=Float16(0.1), narrow=0.1f0, mixed=Any[1, 2.5], from=1:2)
-        G.create(path; format, results=NamedTuple(k => "1" for k in (:half, :big, :int8, :wide, :half16, :narrow)), inputs=(n=(units="1", dtype=Int),),
+        G.create(path; format, results=NamedTuple(k => "1" for k in (:half, :big, :int8, :wide, :half16, :narrow)), inputs=(n=(units="1", role="design", dtype=Int),),
                  constants=(area=(1//4, "m2"), step=(Float16(0.1), :m), blades=(0x03, 1))) do study
             row = (; n=big(7), (k => kinds[k] for k in (:half, :big, :int8, :wide, :half16, :narrow))...)
             G.add_run!(study, row)
@@ -432,8 +432,8 @@ mktempdir() do folder
             @test values(study, "area") === 0.25 && values(study, "step") === Float32(Float16(0.1)) && values(study, "blades") === 3.0
         end
         rm(path)
-        for (words, given) in ("not exact" => (; constants=(k=(1//3, "1"),)), "not exact" => (; inputs=(a=(units="1", lower=0, upper=big"0.1"),)),
-                               "not missing" => (; inputs=(a=(units="1", lower=missing),)), "whole numbers" => (; compression=2.5), "not exact" => (; notes=(k=1//3,)),
+        for (words, given) in ("not exact" => (; constants=(k=(1//3, "1"),)), "not exact" => (; inputs=(a=(units="1", role="design", lower=0, upper=big"0.1"),)),
+                               "not missing" => (; inputs=(a=(units="1", role="design", lower=missing),)), "whole numbers" => (; compression=2.5), "not exact" => (; notes=(k=1//3,)),
                                "categories are texts, not 2" => (; labels=(s=(categories=[2, 1],),)), "the role of the label" => (; labels=(s=["ok", "bad"],)),
                                "named tuple or Dict" => (; mesh_labels=(z="cell",)), "ends in a comma" => (; results="1"),
                                "cl is given twice" => (; results=Dict(:cl => "1", "cl" => "1")), "units is given twice" => (; results=(cl=Dict(:units => "1", "units" => "m"),)),
@@ -528,7 +528,7 @@ mktempdir() do folder
     @testset "names in the order given, from symbols and strings" begin
         for format in ("gamut/1", "gamut/2")
             path = joinpath(folder, "names.gamut")
-            G.create(path; format, title=:Polar, source=SubString("my solver 2", 1:9), results=(z="1", a=:Pa, m="1"), inputs=Dict("b" => "1", :a1 => "1", "c" => "1"),
+            G.create(path; format, title=:Polar, source=SubString("my solver 2", 1:9), results=(z="1", a=:Pa, m="1"), inputs=Dict(name => (units="1", role="design") for name in ("b", :a1, "c")),
                      labels=(run=:group, s=(role=:status, categories=(:ok, "bad")))) do study
                 G.add_run!(study, Dict("z" => 1, :a => 2, "m" => 3, :b => 4, "a1" => 5, "c" => 6, :run => :first, "s" => SubString("bad ", 1:3)))
                 format == "gamut/2" && G.add_run!(study, (z=:failed, a=2, m=3, b=4, a1=5, c=6, run="first", s=:ok))
@@ -544,7 +544,7 @@ mktempdir() do folder
 
     @testset "a mistake is told in plain words" begin
         two(; more...) = G.create(joinpath(folder, "told.gamut"); format="gamut/2", more...)
-        one = (inputs=(a="1",),)
+        one = (inputs=(a=(units="1", role="design"),),)
         @test refused(() -> G.add_run!(two(; one...), [1.0, 2.0]), "values gives each by its name")
         @test refused(() -> G.add_run!(two(; one..., meshes=(w="m",)), (a=1.0,); meshes=quad()), "give one as mesh")
         @test refused(() -> G.add_run!(two(; one..., meshes=(w="m",)), (a=1.0,); meshes=Dict(:w => quad(), "w" => quad())), "w is given twice")
@@ -554,7 +554,7 @@ mktempdir() do folder
         @test refused(() -> G.add_run!(two(; meshes=(w="m",), mesh_labels=(z=(at="cell",),)), (z=["in"],); mesh=quad()), "with the arrays on that mesh")
         @test refused(() -> G.add_run!(two(; results=(p=(units="Pa", at="node"),), meshes=(w="m",)); mesh=quad(; point_data=(p=1.0,))), "a value per point or cell")
         @test refused(() -> two(; one..., revision=1.5), "whole numbers") && refused(() -> two(; row_ids=[1, 2], n_rows=3), "n_rows is 3 and row_ids has 2")
-        @test refused(() -> two(; row_ids=[true, false]), "whole numbers") && refused(() -> two(; n_rows=2, inputs=(a="1",)), "added one at a time")
+        @test refused(() -> two(; row_ids=[true, false]), "whole numbers") && refused(() -> two(; n_rows=2, inputs=(a=(units="1", role="design"),)), "added one at a time")
         @test refused(() -> G.create(joinpath(folder, "wing", "support", "s.gamut"); format="gamut/2", one...), joinpath("wing", "support"))
         @test refused(() -> G.open(joinpath(folder, "added.gamut"); mode="w"), "mode is")
         study = two(; n_rows=2)
@@ -570,7 +570,7 @@ mktempdir() do folder
     # --- opening ---
 
     @testset "a file that cannot be opened says why" begin
-        G.create(s -> G.add_run!(s, (a=1.0,)), joinpath(folder, "good.gamut"); format="gamut/2", inputs=(a="1",), file_id="cone")
+        G.create(s -> G.add_run!(s, (a=1.0,)), joinpath(folder, "good.gamut"); format="gamut/2", inputs=(a=(units="1", role="design"),), file_id="cone")
         good = joinpath(folder, "good.gamut")
         bytes = read(good)
         write(joinpath(folder, "cut.gamut"), bytes[1:end÷2])
@@ -588,7 +588,7 @@ mktempdir() do folder
         @test refused(() -> G.open(good; mode="a"), "create_revision") && refused(() -> G.open(good; threads=2), "one thread") && refused(() -> G.open(good; check="some"), "check")
         @test G.open(s -> values(s, "a"), good; check="all", memory=10^8) == [1.0]
         one = joinpath(folder, "one.gamut")
-        G.create(s -> G.add_run!(s, (a=1.0,)), one; inputs=(a="1",))
+        G.create(s -> G.add_run!(s, (a=1.0,)), one; inputs=(a=(units="1", role="design"),))
         @test refused(() -> G.open(one; check="all"), "check and memory are for gamut/2") && refused(() -> G.open(one; mode="a", memory=5), "check and memory are for gamut/2")
         @test refused(() -> G.extract(good, joinpath(folder, "no.gamut"), [1]), "is gamut/2, and this call is for gamut/1")
         X = G.Exchange
@@ -600,7 +600,7 @@ mktempdir() do folder
         end
         @test refused(() -> G.open(joinpath(folder, "model.gamut")), "open_contract")
         # Printed, a later revision says which it is.
-        G.create(s -> G.add_run!(s, (a=2.0,); row_id=1), joinpath(folder, "more.gamut"); format="gamut/2", inputs=(a="1",))
+        G.create(s -> G.add_run!(s, (a=2.0,); row_id=1), joinpath(folder, "more.gamut"); format="gamut/2", inputs=(a=(units="1", role="design"),))
         G.open(good) do base
             @test occursin("identity  cone revision 1", sprint(print, base))
             G.open(more -> X.create_revision(base, more, 2, joinpath(folder, "two.gamut")), joinpath(folder, "more.gamut"))
@@ -610,7 +610,7 @@ mktempdir() do folder
 
     @testset "the kinds of names in $format" for format in ("gamut/1", "gamut/2")
         path = joinpath(folder, "kinds.gamut")
-        G.create(path; format, inputs=(a="1",), results=(y="1", u=(units="1", at="node", vector=("x", "y"))), labels=(s="status",), constants=(k=(1, "1"),),
+        G.create(path; format, inputs=(a=(units="1", role="design"),), results=(y="1", u=(units="1", at="node", vector=("x", "y"))), labels=(s="status",), constants=(k=(1, "1"),),
                  meshes=(mesh="m",), mesh_labels=(z=(at="cell",),)) do study
             G.add_run!(study, (a=1, y=2, u=ones(4, 2), s="ok"); mesh=quad(; cell_data=(z=[7, 8],)))
         end
@@ -663,6 +663,14 @@ mktempdir() do folder
     # n triangles in a row, which have n + 2 points.
     strip(n; more...) = G.Mesh([Float64(c == 1 ? k ÷ 2 : c == 2 ? k % 2 : 0) for k in 0:n+1, c in 1:2],
                                (fill(5, n), 1:3:3n+1, [k + c for k in 1:n for c in 0:2]); more...)
+
+    @testset "an input says its role in $format" for format in ("gamut/1", "gamut/2")
+        path = joinpath(folder, "roles.gamut")
+        for (words, given) in (("a: say its role, \"design\", \"condition\" or \"time\"", "1"), ("a: say its role", (units="1", lower=0, upper=1)),
+                               ("the role of an input is", (units="1", role="result")))
+            @test refused(() -> G.create(path; format, inputs=(a=given,), results=(y="1",)), words) && !isfile(path)
+        end
+    end
 
     @testset "shapes that runs share in $format where $varies varies" for format in ("gamut/1", "gamut/2"), varies in ("points", "mesh")
         path = joinpath(folder, "members.gamut")
@@ -849,7 +857,7 @@ mktempdir() do folder
     @testset "notes of a study that grows" begin
         X, at = G.Exchange, name -> joinpath(folder, "note_$name.gamut")
         function night(name, first, notes=nothing)
-            G.create(at(name); format="gamut/2", inputs=(a="1",), results=(y="1",), notes) do study
+            G.create(at(name); format="gamut/2", inputs=(a=(units="1", role="design"),), results=(y="1",), notes) do study
                 foreach(k -> G.add_run!(study, (a=k, y=2k); row_id=k), first:first+1)
             end
             return G.open(at(name))
