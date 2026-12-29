@@ -76,6 +76,12 @@ inline std::string listed(const std::vector<std::string>& items, const char* las
   return out;
 }
 
+// A field of one row that was read from a study, kept by its name and what it holds.  A run whose mesh
+// brings the same values under that name has them from there, which add_run says.
+void field_was_read(const std::string& name, const void* values, std::size_t bytes, const std::string& from);
+// Where such a field came from, "row 0 of a.gamut", or "".
+std::string field_read_from(const std::string& name, const std::vector<unsigned char>& values);
+
 // The place that a caller names: "node", "cell", or "point", which is "node".
 inline std::string place_in(const std::string& where) {
   if (where == "node" || where == "point") return "node";

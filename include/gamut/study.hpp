@@ -359,7 +359,8 @@ class OpenStudy {
   }
   // kind: "inputs", "results", "other" (quantities whose producer said neither),
   // "labels" (with those that are inputs, of the role "design" or "condition"), "constants", "meshes", "mesh_labels", "axes", "vectors" (fields that
-  // are the components of one) or "correspondences".
+  // are the components of one) or "correspondences".  The inputs of a gamut/1 model come in the order in
+  // which it reads them, and of a file with several models in that of the first.
   std::vector<std::string> names(const std::string& kind) const {
     return strings([&](gamut_strings** out, gamut_error* e) {
       return gamut_study_names(need().get(), detail::text(kind), out, e);

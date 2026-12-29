@@ -959,7 +959,9 @@ impl Study {
     }
 
     /// group: "parameters", "labels", "scalars", "constants", "node_fields",
-    /// "cell_fields", "node_labels", "cell_labels" (or "models").
+    /// "cell_fields", "node_labels", "cell_labels" (or "models"),
+    /// by alphabet. The order in which a model reads its inputs is that of
+    /// [`study::OpenStudy::names`] for "inputs".
     pub fn names(&self, group: &str) -> Result<Vec<String>> {
         let f = self.reader()?;
         let group = c(group)?;

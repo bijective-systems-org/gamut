@@ -232,6 +232,7 @@ class Adding {
   void add_supports();
   void add_axes();
   void check_labels();
+  void tell_unchecked_rows();
   void change_status();
   void add_mesh_labels();
   void add_correspondences();
@@ -419,7 +420,7 @@ void Adding::add_supports() {
     }
     of_results([&] {
       SupportPlan& plan = plans_[theirs.name] =
-          plan_support(*mine, theirs, results_.rows.size(), index);
+          plan_support(*mine, theirs, results_.rows.size(), index, mine->group ? base_.find_label(*mine->group) : nullptr);
       need(plan.added.empty(), "R3",
            plan.added.empty() ? std::string()
                               : path + ": instance ID " +
@@ -819,8 +820,37 @@ void Adding::add_quantities() {
                    "quantity or row label, and no status is changed", "the results");
 }
 
+// Whether the inputs that both files hold would show it if two rows of the results were exchanged.
+void Adding::tell_unchecked_rows() {
+  const std::size_t n = results_.rows.size();
+  std::vector<std::string> of_row(n);
+  const auto take = [&](std::size_t r, const auto& value) {
+    of_row[r].append(reinterpret_cast<const char*>(&value), sizeof value);
+  };
+  for (const RowLabel& l : results_.labels) {
+    if (l.role == kStatusRole || l.role == kResultRole || base_.find_label(l.name) == nullptr) continue;
+    for (std::size_t r = 0; r < n; ++r) take(r, l.codes[r]);
+  }
+  for (const Quantity& q : results_.quantities) {
+    if (q.role.empty() || q.association != Association::Row || !q.axes.empty() || base_.find_quantity(q.name) == nullptr) continue;
+    q.values.visit([&](const auto& held) {
+      for (std::size_t r = 0; r < n; ++r) take(r, held[r]);
+    });
+  }
+  std::vector<std::string> each = of_row;
+  std::sort(each.begin(), each.end());
+  if (out_.compared > 0 && std::adjacent_find(each.begin(), each.end()) == each.end()) return;
+  std::string ids;
+  for (std::size_t r = 0; r < n && r < 5; ++r) ids += (r == 0 ? "" : ", ") + format_i64(results_.rows[r]);
+  out_.told.push_back((out_.compared == 0 ? "no input that the study has is in the results, so nothing was compared"
+                                          : "some rows of the results have the same inputs, so these cannot show a mix-up") +
+                      std::string(": only the row IDs of the results, ") + ids + (n > 5 ? " and so on" : "") +
+                      ", say which run each value belongs to. row_ids of the results gives them, and an input that is "
+                      "repeated there is compared");
+}
+
 AddedResults Adding::add(std::int64_t revision) {
-  const Metadata metadata = continued(base_, results_, revision, options_.texts);
+  const Metadata metadata = continued(base_, results_, revision, options_.texts, &out_.told);
   check_inputs();
   join_rows();
   check_belong();
@@ -837,6 +867,7 @@ AddedResults Adding::add(std::int64_t revision) {
   add_mesh_labels();
   add_correspondences();
   add_quantities();
+  tell_unchecked_rows();
   check_shapes();
   place(next.supports, base_.supports.size());
   place(next.axes, base_.axes.size());
@@ -861,7 +892,7 @@ namespace {
 
 // The file that joins two studies has one title, license, references and source.  Where the added
 // study says another than the base, neither is true of all rows, so the caller says what is.
-void settle_texts(Metadata& next, const Metadata& added, const Texts& stated) {
+void settle_texts(Metadata& next, const Metadata& added, const Texts& stated, std::vector<std::string>* told) {
   const std::pair<const char*, std::optional<std::string> Metadata::*> all[] = {
       {"title", &Metadata::title}, {"license", &Metadata::license},
       {"references", &Metadata::references}, {"source", &Metadata::source}};
@@ -878,18 +909,27 @@ void settle_texts(Metadata& next, const Metadata& added, const Texts& stated) {
       next.*slot = said->second.empty() ? std::nullopt : std::optional<std::string>(said->second);
       continue;
     }
+    // A file that says nothing of where its numbers come from would stand under the study's own words.
+    need(key != std::string("source") || !(next.*slot) || added.*slot, "R2",
+         "the study says that its numbers come from " + shown(next.*slot) + ", and the file added to it does not say where its "
+             "own come from. The joined file has one source for all its rows, so say what it is, as source=\"...\": the study's "
+             "own text where that is right for them too",
+         key);
     need(!(added.*slot) || added.*slot == next.*slot, "R2",
          std::string("the ") + key + " of the study is " + shown(next.*slot) + " and that of the file added to it " +
              shown(added.*slot) + ". The joined file has one for all its rows, so say what it is, as " + key + "=\"" +
              (key == std::string("source") ? "solver A for runs 1 to 40, solver B for 41 to 60" : "...") + "\"",
          key);
+    if (told != nullptr && next.*slot && !(added.*slot)) {
+      told->push_back(std::string("the ") + key + " stays " + shown(next.*slot) + "; give " + key + "=\"...\" with the call to change it");
+    }
   }
 }
 
 }  // namespace
 
 Metadata continued(const Study& from, const Study& added, std::int64_t revision,
-                   const Texts& stated) {
+                   const Texts& stated, std::vector<std::string>* told) {
   const Metadata& base = from.metadata;
   need(!base.computed_from, "R1",
        "the base holds results for rows of another study (computed_from_version_id); add them to "
@@ -904,7 +944,7 @@ Metadata continued(const Study& from, const Study& added, std::int64_t revision,
        "revision");
   next.revision = revision;
   next.parent_revision = parent;
-  settle_texts(next, added.metadata, stated);
+  settle_texts(next, added.metadata, stated, told);
   next.ancestors.clear();
   next.ancestor_rows.clear();
   if (base.version_id) {

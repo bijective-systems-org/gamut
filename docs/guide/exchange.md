@@ -105,9 +105,9 @@ New runs often come from a colleague or another program. Two things then need a 
   study may do too. Ask for a file whose rows have numbers of their own.
 - **Where the numbers come from.** The new file has one `source`, `title`,
   `license` and `references` for all its rows. Where the batch says another than the
-  study, `create_revision` refuses until you say what holds for both, for example
-  `source="solver A for runs 101 and 102, solver B for 103"`. The same goes for
-  `add_results`.
+  study, or has no `source` where the study has one, `create_revision` refuses until you say what
+  holds for both, for example `source="solver A for runs 101 and 102, solver B for 103"`. The same
+  goes for `add_results`.
 
 A study that corrects a wrong value is a new study. Create it with the same
 `file_id`, a later `revision` with its `parent_revision`, and the version that it
@@ -195,6 +195,7 @@ Prediction 'shapes.gamut' (gamut/2)
   model     wing-shape revision 1
   query     wing-cases revision 1
   identity  wing-shapes revision 1
+  source    Beam solver 2.4
 [[0.0, 0.0], [1.0, 0.2], [2.0, 0.4]] m
 [0.0, 0.05, 0.1] m, one standard deviation
 highest point of the unloaded wing: 0.0 m

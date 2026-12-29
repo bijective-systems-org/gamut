@@ -238,7 +238,9 @@ class OpenStudy:
         whose producer said neither), "labels" (with those that are inputs, of the role
         "design" or "condition"), "constants", "meshes",
         "mesh_labels", "axes", "vectors" (fields that are the components of one)
-        or "correspondences"."""
+        or "correspondences".
+        The inputs of a gamut/1 model come in the order in which it reads them, and
+        of a file with several models in that of the first."""
         return _lib.strings_out("gamut_study_names", self._view(), b(kind))
 
     @_alone

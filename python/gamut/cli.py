@@ -314,7 +314,7 @@ def _exchange_human(doc: dict, opened: Any) -> str:
         identity += f", parent revision {doc['parent_revision']}"
     if not any(line.startswith("  identity ") for line in lines):
         more.append(("identity", identity))
-    more += [(key, safe(metadata[key])) for key in ("source", "license", "references", "note") if key in metadata]
+    more += [(key, safe(metadata[key])) for key in ("license", "references", "note") if key in metadata]
     if doc["created"] is not None:
         more.append(("made", safe(doc["created"]) + (f" with {safe(doc['written_with'])}" if doc["written_with"] else "")))
     if "marking" not in metadata:
@@ -386,6 +386,10 @@ def _summary(path: str) -> dict:
                 _add_range(entry, _blocks(f, f.get_array, name,
                                           size=max(1, (1 << 20) // max(1, entry["length"]))))
             doc["arrays"].append(entry)
+        # As the model reads them, which is not always the order of the groups.
+        order = {name: k for k, name in enumerate(f.names("inputs"))}
+        for group in ("parameters", "arrays"):
+            doc[group].sort(key=lambda entry: order[entry["name"]])
         for name in f.names("labels"):
             l = f._attributes(name)
             entry = {"name": name, "role": l.get("role")}
@@ -510,7 +514,7 @@ def _human(doc: dict, study: Any) -> str:
     metadata = doc["metadata"]
     if metadata.get("generalisation_group"):
         more.append(("held out", f"by {metadata['generalisation_group']}, its generalisation group"))
-    more += [(key, metadata[key]) for key in ("source", "license", "references") if metadata.get(key)]
+    more += [(key, metadata[key]) for key in ("license", "references") if metadata.get(key)]
     if metadata.get("trained_on"):
         more.append(("trained on", metadata["trained_on"]))
     for what, held in (("notes", doc["notes"]), ("private", doc["private_records"])):

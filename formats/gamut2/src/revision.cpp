@@ -245,7 +245,7 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
   need(!base.attribution && !batch.attribution, "P7",
        "a prediction is not revised; its rows and quantities are fixed by its attribution",
        "attribution");
-  const Metadata metadata = continued(base, batch, revision, stated);
+  const Metadata metadata = continued(base, batch, revision, stated, told);
   check_annotation(base, batch);
   check_new_rows(base, batch);
 
@@ -278,7 +278,7 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
   SiteIndex index;
   for (const Support& s : base.supports) {
     const Support& in = *batch.find_support(s.name);
-    const SupportPlan& plan = plans[s.name] = plan_support(s, in, batch.rows.size(), index);
+    const SupportPlan& plan = plans[s.name] = plan_support(s, in, batch.rows.size(), index, s.group ? base.find_label(*s.group) : nullptr);
     if (s.selecting()) counts[s.name] = planned_counts(s, in, plan, rows);
   }
   // Each mesh label is on a support planned above, its codes compared
@@ -310,6 +310,22 @@ Study compose_revision(const Study& of, const Study& added, std::int64_t revisio
   }
   if (told != nullptr && !only_batch.empty()) {
     told->push_back("only the batch says that these are results, and the revision says so of all rows: " + only_batch);
+  }
+  if (told != nullptr) {
+    // What a number of theirs means, its sign, its axes and what it is made with, nobody wrote down.
+    std::string silent;
+    std::size_t n = 0;
+    for (const Quantity& q : base.quantities) {
+      if (!q.role.empty() || q.association == Association::Constant || !q.relation.empty() || !q.shown.description.empty() ||
+          !batch.find_quantity(q.name)->shown.description.empty()) {
+        continue;
+      }
+      if (++n <= 6) silent += (silent.empty() ? "\"" : ", \"") + q.name + "\"";
+    }
+    if (n > 0) {
+      told->push_back("neither file describes " + silent + (n > 6 ? " and " + std::to_string(n - 6) + " more" : "") +
+                      ", so signs, axes and reference values are taken to be the same in both");
+    }
   }
   // The two share every support, quantity and correspondence now, so the
   // revision is the base's schema with both row counts, each at most

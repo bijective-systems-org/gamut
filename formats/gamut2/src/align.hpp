@@ -82,9 +82,10 @@ struct SupportPlan {
 };
 
 // Decides that the batch's support is the base's, and how the batch's
-// `batch_rows` rows follow it. `index` is scratch.
+// `batch_rows` rows follow it. `index` is scratch; `group` is the label of the base whose categories
+// have the shapes, for a refusal to name, or null.
 SupportPlan plan_support(const Support& base, const Support& batch, std::size_t batch_rows,
-                         SiteIndex& index);
+                         SiteIndex& index, const RowLabel* group);
 
 // The same axis exactly: its kind, units, and every coordinate or label at
 // the same position. Axes are never realigned.

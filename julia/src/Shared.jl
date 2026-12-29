@@ -291,8 +291,9 @@ Base.propertynames(::OpenStudy) = (:path, :format, :n_rows, :row_ids, :notes)
 
 The names of one kind: "inputs", "results", "other" (quantities whose producer said
 neither), "labels" (with those that are inputs, of the role "design" or "condition"), "constants", "meshes", "mesh_labels", "axes", "vectors"
-(fields that are the components of one) or "correspondences". A `gamut/1` study also
-takes "parameters", "arrays", "scalars", "node_fields" and its other groups.
+(fields that are the components of one) or "correspondences". The inputs of a `gamut/1` model come in
+the order in which it reads them, and of a file with several models in that of the first. A `gamut/1` study also
+takes "parameters", "arrays", "scalars", "node_fields" and its other groups, each by alphabet.
 """
 names(s::Union{OpenStudy,Exchange.Study}, kind) = core(h -> core_names(h, kind), s)
 

@@ -5,6 +5,7 @@ given is refused, and reading agrees with the calls of each format."""
 from __future__ import annotations
 
 import copy
+import json
 import os
 import pickle
 import subprocess
@@ -1916,3 +1917,200 @@ def test_small_runs_leave_a_file_as_small_as_a_table(tmp_path, compression):
             t.set_mesh(np.ones((n, 3)))
             t.add_runs({"cl": r.values("cl")}, fields={f"q{i}": r.values(f"q{i}") for i in range(3)})
     assert (tmp_path / "s").stat().st_size < 1.2 * (tmp_path / "t").stat().st_size + 100_000
+
+
+def test_a_second_word_for_false_is_said(tmp_path, capfd):
+    p = tmp_path / "s.gamut"
+    with gamut.create(p, results={"cl": "1"}, labels={"ok": {"categories": ["True", "False"]}}) as s:
+        s.add_run({"cl": 1.0, "ok": "False"})
+    capfd.readouterr()
+    with gamut.open(p, "a") as s:
+        for _ in range(2):
+            s.add_run({"cl": 1.0, "ok": "false"})       # as another language writes its false
+    assert capfd.readouterr().err.count('ok has the category "False" and got "false" beside it') == 1
+
+
+def test_the_inputs_of_a_model_come_in_its_order(tmp_path, capsys):
+    class Beam:
+        type = "t.beam"
+
+        def save(self):
+            return {"a": np.ones(2)}
+
+    p = str(tmp_path / "beam.gamut")
+    bounds = {"lower": 0, "upper": 9}
+    with gamut.create_model(p, writer="t", parameters={n: {"units": "m", **bounds} for n in ("chord", "load", "span", "area")},
+                            arrays={"heat": {"units": "K", "length": 2, "role": "condition", **bounds}},
+                            scalars={"y": {"units": "mm", "model": "m", "output": "y"}}) as m:
+        m.add_model("m", Beam(), ["span", "heat", "load", "chord"])
+    order = ["span", "heat", "load", "chord", "area"]            # and then one that it does not read
+    with gamut.open(p) as m:
+        assert m.names("inputs") == order
+        listed = [word for line in str(m).splitlines() for word in line.split() if word in order]
+        assert listed == order
+    assert cli.main(["info", p]) == 0
+    assert [w for line in capsys.readouterr().out.splitlines() if "one per row" in line or "2 per row" in line
+            for w in line.split() if w in order] == order
+    assert cli.main(["info", "--json", p]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert [e["name"] for e in doc["parameters"]] == ["span", "load", "chord", "area"]
+
+
+def test_models_that_read_their_inputs_in_different_orders(tmp_path, capsys):
+    class Beam:
+        type = "t.beam"
+
+        def save(self):
+            return {"a": np.ones(2)}
+
+    def info(name, *orders):
+        p = str(tmp_path / name)
+        with gamut.create_model(p, writer="t", parameters={n: {"units": "m", "lower": 0, "upper": 9} for n in "abc"},
+                                scalars={f"y{k}": {"units": "m", "model": f"m{k}", "output": "y"} for k in range(len(orders))}) as m:
+            for k, order in enumerate(orders):
+                m.add_model(f"m{k}", Beam(), list(order))
+        with gamut.open(p) as m:
+            assert m.names("inputs")[:len(orders[0])] == list(orders[0])
+            printed = str(m)
+        assert cli.main(["info", p]) == 0
+        assert ("different orders" in capsys.readouterr().out) == ("different orders" in printed)
+        return printed
+
+    assert "different orders: m0 reads c, a, b; m1 reads b, c" in info("s", "cab", "bc")
+    assert "different orders" not in info("t", "cab", "ab") + info("u", "ca", "cb")
+
+
+def test_new_runs_without_a_source_do_not_stand_under_that_of_the_study(tmp_path, capfd):
+    def study(name, row, **texts):
+        with gamut.create(tmp_path / name, format="gamut/2", results={"cl": {"units": "1", "description": "wind axes"}}, **texts) as s:
+            s.add_run({"cl": float(row)}, row_id=row)
+        return gamut.open(tmp_path / name)
+
+    a, b = study("a", 0, source="Measured in our lab", title="1 test"), study("b", 1)
+    refused('numbers come from "Measured in our lab"', a.create_revision, b, 2, tmp_path / "c")
+    assert not (tmp_path / "c").exists()
+    capfd.readouterr()
+    a.create_revision(b, 2, tmp_path / "c", source="Measured in our lab")
+    assert 'the title stays "1 test"' in capfd.readouterr().err
+    study("d", 0).create_revision(study("e", 1), 2, tmp_path / "f")         # neither says one
+    late = study("late", 0, computed_from_version_id=a.describe().version_id)
+    refused("numbers come from", a.add_results, late, 2, tmp_path / "g")
+
+
+def test_a_field_that_a_mesh_brought_from_another_run_is_said(tmp_path):
+    def study(name, fmt="gamut/2"):
+        return gamut.create(tmp_path / name, format=fmt, results={"T": {"units": "K", "at": "node"}, "v": {"units": "m", "at": "node", "vector": ["x", "y"]}},
+                            meshes={"mesh": {"units": "m", "varies": "points"}})
+
+    def run(k):
+        return {"T": np.arange(4.0) + k, "v": np.ones((4, 2)) * k}
+
+    for fmt in ("gamut/1", "gamut/2"):
+        with study("a" + fmt[-1], fmt) as s:
+            s.add_run(run(1), mesh=quad(1))
+        with gamut.open(tmp_path / ("a" + fmt[-1])) as old, study("b" + fmt[-1], fmt) as s, warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            m = old.mesh(row=0)
+            m.point_data["T"], m.point_data["v"] = run(2)["T"], run(2)["v"]       # its own
+            s.add_run({}, mesh=m)
+            s.add_run({}, mesh=quad(3, point_data=run(1)))                         # not from a study, whatever it holds
+            assert not said
+            m = old.mesh(row=0)
+            m.point_data["v"] = run(3)["v"]
+            for _ in range(2):
+                s.add_run({}, mesh=m)                                              # T was forgotten
+            assert len(said) == 1 and "T was not given by itself, and its values on the mesh are those of row 0 of" in str(said[0].message)
+
+
+@BOTH
+def test_a_reason_given_to_a_label_is_said_once(tmp_path, fmt):
+    with gamut.create(tmp_path / "s", format=fmt, results={"cl": "1"},
+                      labels={"flap": {}, "st": {"role": "status", "categories": ["ok"]}, "known": {"categories": ["withheld"]}}) as s:
+        with pytest.warns(UserWarning) as said:
+            for _ in range(2):
+                s.add_run({"cl": 1.0, "flap": "not observed", "st": "ok", "known": "withheld"})
+    assert len(said) == 1 and 'flap got "not observed" as a category of its own' in str(said[0].message)
+    with gamut.open(tmp_path / "s") as s:
+        assert s.values("flap").tolist() == ["not observed"] * 2
+
+
+def test_a_reason_given_to_a_column_of_labels_is_said(tmp_path, capfd):
+    with gamut.create(tmp_path / "s", format="gamut/2", n_rows=3) as s:
+        s.add_label("flap", ["plain", "unspecified", "unspecified"])
+    assert capfd.readouterr().err.count('flap got "unspecified"') == 1
+
+
+def test_a_new_member_joins_a_family(tmp_path):
+    def family(name, members, of_rows, ids):
+        with gamut.create(tmp_path / name, format="gamut/2", row_ids=ids) as s:
+            s.add_label("member", of_rows, role="group", categories=list(members))
+            for varies in ("points", "mesh"):
+                s.add_mesh("w" + varies, [quad(x) for x in members.values()], units="m", varies=varies, group="member")
+            s.add_quantity("p", "Pa", np.array([[float(i)] * 4 for i in ids]), mesh="wpoints", role="result")
+        return gamut.open(tmp_path / name)
+
+    a = family("a", {"slim": 0, "base": 1}, ["slim", "base", "slim"], [1, 2, 3])
+    for k, members in enumerate(({"fat": 5}, {"base": 1, "fat": 5, "slim": 0})):
+        a.create_revision(family(f"b{k}", members, ["fat"], [9]), 2, tmp_path / f"c{k}")
+        with gamut.open(tmp_path / f"c{k}") as s:
+            assert s.categories("member") == ["slim", "base", "fat"] if hasattr(s, "categories") else True
+            for w in ("wpoints", "wmesh"):
+                assert [s.mesh(w, row=r).points[0, 0] for r in range(4)] == [0, 1, 0, 5]
+                assert [s.mesh(w, row=r).shape_id for r in range(4)] == [0, 1, 0, 2]
+        assert not gamut.validate(tmp_path / f"c{k}").findings
+    refused('the shape of "slim" of "member"', a.create_revision, family("d", {"slim": 9}, ["slim"], [9]), 2, tmp_path / "e")
+
+
+def test_late_results_that_nothing_checks_are_said(tmp_path, capfd):
+    def study(name, rows, alpha, **more):
+        with gamut.create(tmp_path / name, format="gamut/2", row_ids=rows, **more) as s:
+            if alpha is not None:
+                s.add_quantity("alpha", "1", np.array(alpha), role="condition")
+            s.add_quantity("cl" if more else "cd", "1", np.arange(3.0), role="result")
+        return gamut.open(tmp_path / name)
+
+    a = study("a", [1, 2, 3], [1.0, 2.0, 2.0])
+    origin = {"computed_from_version_id": a.describe().version_id}
+
+    def said(k, *args):
+        capfd.readouterr()
+        a.add_results(study(f"b{k}", *args, **origin), 2, tmp_path / f"c{k}")
+        return capfd.readouterr().err
+
+    assert "nothing was compared: only the row IDs of the results, 3, 2, 1, say" in said(1, [3, 2, 1], None)
+    assert "some rows of the results have the same inputs" in said(2, [1, 2, 3], [1.0, 2.0, 2.0])
+    b = study("d", [1, 2, 3], [1.0, 2.0, 3.0])
+    origin = {"computed_from_version_id": b.describe().version_id}
+    capfd.readouterr()
+    b.add_results(study("e", [3, 2, 1], [3.0, 2.0, 1.0], **origin), 2, tmp_path / "f")
+    assert "only the row IDs" not in capfd.readouterr().err
+
+
+def test_what_nobody_described_is_named_when_files_are_joined(tmp_path, capfd):
+    def study(name, row, **force):
+        with gamut.create(tmp_path / name, format="gamut/2", inputs={"a": "1"}, results={"fz": {"units": "N", **force}}) as s:
+            s.add_run({"a": 1.0, "fz": 1.0}, row_id=row)
+        return gamut.open(tmp_path / name)
+
+    capfd.readouterr()
+    study("a", 0).create_revision(study("b", 1), 2, tmp_path / "c")
+    assert 'neither file describes "fz", so signs, axes' in capfd.readouterr().err
+    study("d", 0, description="z up").create_revision(study("e", 1), 2, tmp_path / "f")
+    assert "neither file" not in capfd.readouterr().err
+
+
+def test_an_input_that_a_run_does_not_have_names_the_way(tmp_path):
+    with gamut.create(tmp_path / "s", format="gamut/2", inputs={"hole": "mm"}, results={"cl": "1"}) as s:
+        s.add_run({"hole": 1.0, "cl": 1.0})
+        for run in ({"cl": 1.0}, {"cl": 1.0, "hole": "not observed"}):
+            refused("add_quantity without a role, with the reason where it is missing", s.add_run, run)
+
+
+def test_printing_shows_the_source(tmp_path, capsys):
+    for fmt in ("gamut/1", "gamut/2"):
+        p = tmp_path / fmt[-1]
+        with gamut.create(p, format=fmt, results={"cl": "1"}, source="made-up data") as s:
+            s.add_run({"cl": 1.0})
+        with gamut.open(p) as s:
+            assert "  source    made-up data" in str(s).splitlines()
+        assert cli.main(["info", str(p)]) == 0 and capsys.readouterr().out.count("made-up data") == 1

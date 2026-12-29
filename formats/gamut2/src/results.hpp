@@ -49,7 +49,7 @@ AddedResults add_results(const Study& base, const Study& results, std::int64_t r
 // file_id, as 3.0 and other programs can write one, gets a new one here and
 // counts as revision 1. Refuses a revision that is not later (R1).
 Metadata continued(const Study& base, const Study& added, std::int64_t revision,
-                   const Texts& stated);
+                   const Texts& stated, std::vector<std::string>* told);
 
 }  // namespace exchange
 }  // namespace gamut_core

@@ -95,7 +95,9 @@ the answer is a valid study file: yes
   output, `cl`. `trained_on` records the `file_id` of each study the model
   was fitted on.
 - `add_model` (`addModel`) stores the numbers the model's `save` returns,
-  and the inputs it reads.
+  and the inputs it reads. `gamut info`, `print` and `names("inputs")` list them in that order,
+  which matters where a tool takes them as one array. In a file with several models it is the order of the
+  first, and `gamut info` and `print` show each model's own where they differ.
 - `evaluate` takes the inputs, a value per row, and returns the answer, a
   data file open to read. Without `path` it is a temporary file, removed
   when closed; with one, it stays. It records the model file it came from

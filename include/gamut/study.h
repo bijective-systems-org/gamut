@@ -60,7 +60,8 @@ GAMUT_API int gamut_study_find_rows(const gamut_study* s, const int64_t* ids, in
  * producer said neither), "labels" (with those that are inputs, of the role
  * "design" or "condition"), "constants", "meshes", "mesh_labels",
  * "axes", "vectors" (fields that are the components of one) or
- * "correspondences".  A gamut/1 study has one mesh at most, called "mesh", and
+ * "correspondences".  The inputs of a gamut/1 model come in the order in which it reads
+ * them, and of a file with several models in that of the first.  A gamut/1 study has one mesh at most, called "mesh", and
  * also the groups of gamut_names. */
 GAMUT_API int gamut_study_names(const gamut_study* s, const char* kind, gamut_strings** out,
                                 gamut_error* err);

@@ -35,7 +35,10 @@ can hardly want, they now say so; the list is under "What changed for existing p
   killed, or a disk that is full, leaves the runs it had. [Two formats](https://bijective-systems-org.github.io/gamut/concepts/formats.html)
   names the one short moment in which a kill still costs the file.
 - `create_revision` and `add_results` take `title`, `license`, `references` and `source`
-  for the new file, which are needed where the two files say different things.
+  for the new file. They are needed where the two files say different things, and `source` also where
+  the file that is added has none.
+- Joining files says what nobody checked or wrote down: late results whose rows no input confirms,
+  and results that neither file describes.
 - `study.names("inputs")` has the labels that are inputs too, such as a turbulence model.
 - Runs that bring shapes of their own give them the row IDs as shape IDs, unless
   `shape_id` says otherwise, so that two such files can be joined.
@@ -65,12 +68,15 @@ What changed for existing programs:
 - `compression` takes a gzip level from 0 to 9, where 3.0 took any true value as level 1. A
   value that is neither a level nor true or false is taken as before, with a warning.
 - A run is refused when the disk has no room for it. The file keeps the runs before.
-- Each run of a new `gamut/1` file is written to the disk when it is added. A run of a few numbers takes some
-  tenths of a millisecond more than in 3.0, and one of 1,000 results about 20 ms.
+- Each run of a new `gamut/1` file is written to the disk when it is added. A small run takes about three to
+  five times as long as in 3.0, some tenths of a millisecond for a few numbers. A run of large fields takes
+  as long as before.
 - `gamut.open` opens a `gamut/2` study, where 3.0 refused it. A program that relied
   on the refusal should look at `study.format`.
 - `gamut.exchange.ExchangeError` is a kind of `GamutError`. An `except GamutError`
   before `except ExchangeError` now takes both, so put `ExchangeError` first.
+- `gamut info` lists the inputs of a `gamut/1` model in the order in which the model reads them, where
+  3.0 listed them by name. A tool that takes them as one array needs that order.
 - `gamut info` prints the lines that `print(study)` does. A program that reads
   its text should use `gamut info --json`.
 - `gamut.create` refuses a word that a declaration does not know, such as `unit` for

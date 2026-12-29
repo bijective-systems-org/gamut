@@ -483,7 +483,8 @@ class Study {
   // "table", "shared" or "changing".
   std::string type() const { return info("type"); }
   // group: "parameters", "arrays", "labels", "scalars", "constants",
-  // "node_fields", "cell_fields", "node_labels", "cell_labels".
+  // "node_fields", "cell_fields", "node_labels", "cell_labels".  By alphabet: the order
+  // in which a model reads its inputs is that of OpenStudy::names("inputs").
   std::vector<std::string> names(const std::string& group) const {
     gamut_error e{};
     detail::Strings s;

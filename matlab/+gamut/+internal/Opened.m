@@ -26,7 +26,9 @@ classdef (Abstract) Opened < gamut.internal.Reads
             %   that are the components of one) or 'correspondences'. A gamut/1
             %   study also takes 'parameters', 'arrays', 'scalars',
             %   'node_fields', 'cell_fields', 'node_labels', 'cell_labels',
-            %   'tables' and 'models'.
+            %   'tables' and 'models', each by alphabet. The 'inputs' of a gamut/1
+            %   model come in the order in which it reads them, and of a file
+            %   with several models in that of the first.
             v = s.ask('study_names', kind);
         end
 

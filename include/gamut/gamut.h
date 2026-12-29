@@ -268,7 +268,8 @@ GAMUT_API int gamut_set_threads(gamut_file* f, int threads, gamut_error* err);
 GAMUT_API int gamut_info(const gamut_file* f, const char* key, gamut_strings** out, gamut_error* err);
 /* group: "parameters", "arrays", "labels", "scalars", "constants",
  * "node_fields", "cell_fields", "node_labels", "cell_labels", "tables",
- * "models". */
+ * "models".  They come by alphabet, and not in the order in which a model reads its
+ * inputs: gamut_study_names has that one, for "inputs". */
 GAMUT_API int gamut_names(const gamut_file* f, const char* group, gamut_strings** out,
                       gamut_error* err);
 /* A concept's attributes as two parallel lists. */

@@ -143,7 +143,7 @@ classdef Study < gamut.internal.Opened
                 if ischar(v), v = {v}; end
                 % A number of MATLAB is a double, also a whole one for an input of int64.
                 if isa(v, 'double') && ~isempty(s.Declared) && any(strcmp(names{k}, s.Declared.names(s.Declared.whole > 0))) ...
-                        && all(v == fix(v) & abs(v) < 2^53, 'all')
+                        && all(v(:) == fix(v(:)) & abs(v(:)) < 2^53)
                     v = int64(v);
                 end
                 columns.(names{k}) = v;

@@ -362,6 +362,7 @@ struct Shaped {
   std::vector<std::int64_t> offsets, connectivity;    // from 0
   std::vector<OnMesh> data;
   std::optional<std::int64_t> shape_id;
+  bool with_units = false;         // it says them, as one from a study does
   std::optional<DType> stored;     // of its points, where it was read from a file that runs are added to
 
   std::int64_t sites(const std::string& place) const { return place == "cell" ? n_cells : n_points; }
@@ -421,6 +422,7 @@ ShapedPtr shaped(std::int64_t first, const DeclaredMesh& declared, const char* u
   out->n_points = n_points;
   out->n_cells = n_cells;
   out->dimensions = dimensions;
+  out->with_units = !given(units).empty();
   out->points = numbers(dtype, {n_points, dimensions}, points, mesh);
   need(out->points.dtype != DType::Int64, "points are float32 or float64");
   for (std::size_t i = 0; i < out->points.size(); ++i) {
@@ -546,6 +548,7 @@ struct gamut_writer {
   std::set<std::string> labeled;
   // In a file that runs are added to: the vectors whose fields have names of their own, by direction.
   std::map<std::string, std::map<std::string, std::string>> vectors;
+  std::map<std::string, std::string> brought;   // fields that this run's mesh has from a study, and from where
   std::set<std::string> rounded;      // float64 values that this run gave for a float32 of the file
 
   gamut_writer() = default;
@@ -1912,6 +1915,21 @@ std::vector<std::pair<std::string, Numbers>> by_field(const gamut_writer& w, con
   return out;
 }
 
+// How to store a number that some runs do not have although it is no result, instead of one that is made up.
+std::string by_column(const gamut_writer& w) {
+  return w.gamut1 ? "" : ". One that some runs do not have is added by column to a study created with its rows: add_quantity without a "
+                         "role, with the reason where it is missing";
+}
+
+// What to say where a label got a word that says of a result why it is missing, or "".  It can be a category as
+// any other, so it is stored.  "failed" is one of most statuses, and one that was declared is meant.
+std::string no_reason(const LabelGiven& l, const std::string& given_text) {
+  const bool word = std::find(std::begin(kReasonWords) + 1, std::end(kReasonWords), given_text) != std::end(kReasonWords);
+  if (!word || l.role == "status" || std::find(l.categories.begin(), l.categories.end(), given_text) != l.categories.end()) return {};
+  return l.name + " got \"" + given_text + "\" as a category of its own; a label has no missing values, so readers "
+         "count it as any other";
+}
+
 void need_no_constant(const gamut_writer& w, const std::string& name, const std::string& which) {
   require(std::none_of(w.constants.begin(), w.constants.end(), [&](const ConstantGiven& c) { return c.name == name; }),
           which + name + " is a constant of the study, which has its value; leave it out of the runs", name);
@@ -2070,6 +2088,8 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
         continue;
       }
       require(r.values.count(o.name) == 0, o.name + " is given twice, on " + name + " and by itself", o.name);
+      const std::string from = m.with_units ? field_read_from(o.name, o.values.bytes) : std::string();
+      if (!from.empty()) w.brought.emplace(o.name, from);
       auto v = std::make_shared<Given>();
       v->values = std::move(o.values);
       r.values[o.name] = std::move(v);
@@ -2085,7 +2105,7 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
     if (at == r.values.end()) {
       const std::string found = elsewhere(w, r, q);
       throw Error("", q.name + (!found.empty() ? " is not where it was declared" + found
-                                : q.input()    ? " is missing; every run has its inputs"
+                                : q.input()    ? " is missing; every run has its inputs" + by_column(w)
                                 : w.gamut1     ? " is missing; for a result that the run does not have, give NaN"
                                                : " is missing; for a result that the run does not have, give the reason, "
                                                  "such as \"failed\""), q.name);
@@ -2096,7 +2116,7 @@ void check_run(gamut_writer& w, Run& r, std::set<std::string>& left) {
       v.reason = ex::kMaxReason;
     }
     if (v.reason != ex::kPresent) {
-      require(!q.input(), q.name + " is an input, which is never missing", q.name);
+      require(!q.input(), q.name + " is an input, which is never missing" + by_column(w), q.name);
       require(q.dtype != DType::Int64, q.name + " is int64, which has no missing values; declare it as float64", q.name);
       require(!w.gamut1 || v.reason == ex::kMaxReason,
               q.name + ": gamut/1 has no place for why a value is missing, \"" + kReasonWords[v.reason] +
@@ -2240,6 +2260,8 @@ std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::strin
   const auto types = w.types;
   std::int64_t out = 0;
   std::set<std::string> left;
+  w.rounded.clear();
+  w.brought.clear();
   try {
     r.id = id;
     if (id) {
@@ -2278,7 +2300,16 @@ std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::strin
     if (!w.told.insert(name + " rounded").second) continue;
     remark += (remark.empty() ? "" : ". ") + name + " is float32 in the file, so its float64 values are rounded";
   }
-  w.rounded.clear();
+  for (const auto& [name, from] : w.brought) {
+    if (!w.told.insert(name + " brought").second) continue;
+    remark += (remark.empty() ? "" : ". ") + name + " was not given by itself, and its values on the mesh are those of " + from +
+              ". If this run has its own, give them with it";
+  }
+  for (const LabelGiven& l : w.labels) {
+    if (l.on_mesh()) continue;
+    const std::string said = no_reason(l, r.labels.at(l.name));
+    if (!said.empty() && w.told.insert(said).second) remark += (remark.empty() ? "" : ". ") + said;
+  }
   // A status that nobody listed is kept, and said: "convergd" would make the run one that tools leave out.
   for (const LabelGiven& l : w.labels) {
     if (l.role != "status" || l.categories.empty() || w.added_to) continue;   // a file does not say whether it was listed
@@ -2771,7 +2802,7 @@ int gamut_writer_text(gamut_writer* w, const char* name, const char* text, gamut
     const Quantity* q = quantity_named(*w, n);
     if (q == nullptr) need_no_constant(*w, n, which);
     require(q != nullptr, which + n + " is not declared; " + known_names(*w), n);
-    require(!q->input(), which + n + " is an input, a number that is never missing, not \"" + t + "\"", n);
+    require(!q->input(), which + n + " is an input, a number that is never missing, not \"" + t + "\"" + by_column(*w), n);
     auto v = std::make_shared<Given>();
     for (std::uint8_t code = 1; code <= ex::kMaxReason; ++code) {
       if (t == kReasonWords[code]) v->reason = code;
@@ -3044,6 +3075,7 @@ int gamut_writer_part(gamut_writer* w, int dtype, int rank, const std::int64_t* 
 
 int gamut_writer_label(gamut_writer* w, const char* name, const gamut_tree* entries, const char* const* texts,
                        const std::int64_t* codes, std::int64_t n, gamut_error* err) {
+  const DeliverNotices notices;
   return guarded(err, [&] {
     columns_of(of(w));
     need_none(*w);
@@ -3065,6 +3097,12 @@ int gamut_writer_label(gamut_writer* w, const char* name, const gamut_tree* entr
     std::map<std::string, std::int64_t> at;
     std::vector<std::int64_t> own;
     if (l.on_mesh() && !categories.empty() && texts != nullptr) need_listed(l, Names(texts, texts + n));
+    std::set<std::string> words;
+    for (std::int64_t i = 0; texts != nullptr && !l.on_mesh() && i < n; ++i) words.insert(given(texts[i]));
+    for (const std::string& word : words) {
+      const std::string said = no_reason(l, word);
+      if (!said.empty()) tell(w->path, said);
+    }
     for (std::int64_t i = 0; i < n; ++i) own.push_back(texts != nullptr ? code_of(categories, at, given(texts[i])) : codes[i]);
     const ex::Before before(w->columns->study);
     try {

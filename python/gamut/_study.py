@@ -478,8 +478,8 @@ class Study(OpenStudy):
         In a study that `gamut.open(path, "a")` opened, give the run as to
         `gamut.NewStudy.add_run` instead: the fields among the values or as arrays on `mesh`, a
         `gamut.Mesh` or a PyVista mesh. A run without fields and mesh follows the rules of Gamut
-        3.0: a result that is left out is stored as NaN, and infinity is stored, each with
-        a message, where a run with them is refused."""
+        3.0: a result that is left out is stored as NaN, and infinity and a negative standard
+        deviation are stored, each with a message, where a run with them is refused."""
         earlier = not (fields is None and points is None and cells is None and mesh_labels is None)
         if mesh is not None or not earlier and self._as_new(values):
             if earlier:
@@ -702,7 +702,8 @@ class Study(OpenStudy):
         """The names of one kind, as for every study: "inputs", "results",
         "labels", "constants", "meshes", "mesh_labels" or "vectors"; or in a group
         of gamut/1: "parameters", "arrays", "scalars", "node_fields",
-        "cell_fields", "node_labels", "cell_labels", "tables" or "models"."""
+        "cell_fields", "node_labels", "cell_labels", "tables" or "models". A group comes by
+        alphabet. For the order in which a model reads its inputs, ask for "inputs"."""
         self._need_reader()
         return OpenStudy.names(self, kind or group)
 

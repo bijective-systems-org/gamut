@@ -1827,10 +1827,22 @@ void Writer::need_as_given(const Batch& batch) const {
 }
 
 void Writer::tell_of(const Batch& batch) {
-  if (session_ == nullptr || batch.runs == 0) return;
+  if (batch.runs == 0) return;
   const auto say = [&](const std::string& name, const std::string& what) {
     if (told_.insert(name + what).second) tell(path_, "\"" + path_ + "\": " + name + " " + what);
   };
+  for (const Label& l : schema_.labels) {
+    // What another language, or pandas, wrote for true and false beside what this one does.
+    const auto given = batch.names.find(l.name);
+    if (given == batch.names.end()) continue;
+    const auto& known = table_codes(l.category);
+    for (const auto& [here, there] : {std::pair("true", "True"), std::pair("false", "False")}) {
+      if (known.count(there) == 0 || std::find(given->second.begin(), given->second.end(), here) == given->second.end()) continue;
+      say(l.name, std::string("has the category \"") + there + "\" and got \"" + here + "\" beside it; give the text \"" + there +
+                      "\" to mean the same");
+    }
+  }
+  if (session_ == nullptr) return;
   for (const Parameter& p : schema_.parameters) {
     const auto given = batch.values.find(p.name);
     for (std::int64_t i = 0; given != batch.values.end() && is_float(given->second.dtype) && i < given->second.count; ++i) {

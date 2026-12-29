@@ -19,6 +19,10 @@
 #include "names.hpp"
 #include "notice.hpp"
 #include "study_common.hpp"
+
+#include <zlib.h>
+
+#include <deque>
 #include "../formats/gamut2/src/exchange_capi.hpp"
 
 namespace ex = gamut_core::exchange;
@@ -47,6 +51,44 @@ struct gamut_study {
     if (own_one != nullptr) gamut_abandon(own_one, 0);
   }
 };
+
+namespace {
+std::uint64_t print_of(const void* values, std::size_t bytes) {
+  const auto* p = static_cast<const Bytef*>(values);
+  return static_cast<std::uint64_t>(crc32_z(0, p, bytes)) << 32 | (adler32_z(1, p, bytes) & 0xffffffffu);
+}
+// The last few thousand, under the lock that every call here holds.
+struct ReadFields {
+  std::map<std::pair<std::string, std::uint64_t>, std::string> from;
+  std::deque<std::pair<std::string, std::uint64_t>> order;
+};
+ReadFields& read_fields() {
+  static auto* all = new ReadFields();
+  return *all;
+}
+}  // namespace
+
+namespace gamut_core {
+namespace internal {
+
+void field_was_read(const std::string& name, const void* values, std::size_t bytes, const std::string& from) {
+  ReadFields& all = read_fields();
+  const auto put = all.from.insert_or_assign({name, print_of(values, bytes)}, from);
+  if (!put.second) return;
+  all.order.push_back(put.first->first);
+  if (all.order.size() > 4096) {
+    all.from.erase(all.order.front());
+    all.order.pop_front();
+  }
+}
+
+std::string field_read_from(const std::string& name, const std::vector<unsigned char>& values) {
+  const auto at = read_fields().from.find({name, print_of(values.data(), values.size())});
+  return at == read_fields().from.end() ? std::string() : at->second;
+}
+
+}  // namespace internal
+}  // namespace gamut_core
 
 namespace {
 
@@ -125,7 +167,20 @@ Names names_one(const Reader& r, const std::string& kind) {
     out.insert(out.end(), more.begin(), more.end());
     return out;
   };
-  if (kind == "inputs") return both("parameters", "arrays");
+  if (kind == "inputs") {
+    // Those of a model in the order in which it reads them, which an array of its inputs has to follow.
+    Names left = both("parameters", "arrays"), out;
+    for (const Model& m : r.schema().models) {
+      for (const std::string& name : m.inputs) {
+        const auto at = std::find(left.begin(), left.end(), name);
+        if (at == left.end()) continue;
+        out.push_back(name);
+        left.erase(at);
+      }
+    }
+    out.insert(out.end(), left.begin(), left.end());
+    return out;
+  }
   if (kind == "results") {
     Names out = r.names("scalars");
     const Names fields = both("node_fields", "cell_fields");
@@ -1500,9 +1555,25 @@ Names summary(const gamut_study& s) {
   if (one && s.schema().unfinished) {
     origin.push_back({"unfinished", "", "", "the program that writes it has not closed it, so more runs may have been planned"});
   }
-  for (const char* key : {"title", "portion_marking"}) {
+  // The inputs are listed as the first model reads them.  Where another has them in another order, each is shown.
+  if (one && s.schema().kind == "model") {
+    const Names listed_so = names(s, "inputs");
+    std::string each;
+    bool differ = false;
+    for (const Model& m : s.schema().models) {
+      auto at = listed_so.begin();
+      for (const std::string& name : m.inputs) {
+        if (std::find(listed_so.begin(), listed_so.end(), name) == listed_so.end()) continue;
+        at = std::find(at, listed_so.end(), name);
+        differ = differ || at == listed_so.end();
+      }
+      each += (each.empty() ? "" : "; ") + m.id + " reads " + listed(m.inputs, ",");
+    }
+    if (differ) origin.push_back({"order", "", "", "the models read their inputs in different orders: " + each});
+  }
+  for (const char* key : {"title", "source", "portion_marking"}) {
     if (or_empty(file.at(key)).empty()) continue;
-    origin.push_back({key == std::string("title") ? key : "marking", "", "", or_empty(file.at(key))});
+    origin.push_back({key == std::string("portion_marking") ? "marking" : key, "", "", or_empty(file.at(key))});
   }
   std::size_t described = file.count("description") == 0 || or_empty(file.at("description")).empty() ? 0 : 1;
   for (const char* kind : {"inputs", "results", "other", "labels", "constants", "axes", "meshes", "mesh_labels",
@@ -1620,6 +1691,13 @@ Names summary(const gamut_study& s) {
   }
   for (std::string& line : out) line = shown_text(line);
   return out;
+}
+
+// A whole field of one row can come back on a mesh that is given with another run.
+void remember(const gamut_study& s, const std::string& name, const Asked& a, const void* values, std::size_t bytes) {
+  if (values == nullptr || a.rows == nullptr || a.n_rows != 1 || !a.where.empty() || a.sites != nullptr || bytes == 0) return;
+  if (describe(s, name).at("mesh").kind() != Value::Kind::Str) return;
+  field_was_read(name, values, bytes, "row " + std::to_string(a.rows[0]) + " of " + (s.path.empty() ? std::string("the study") : "\"" + s.path + "\""));
 }
 
 Asked asked(const std::int64_t* rows, std::int64_t n_rows, const char* where, const std::int64_t* sites,
@@ -1819,6 +1897,7 @@ int gamut_study_values(const gamut_study* s, const char* name, const std::int64_
       const DType t = vector_dtype(parts, v->name);
       room(values_in(parts.front().shape()) * parts.size(), t);
       read_vector(*s, parts, t, values, reasons);
+      remember(*s, given(name), a, values, values_in(parts.front().shape()) * parts.size() * dtype_size(t));
       return;
     }
     const Request r = request(*s, given(name), a);
@@ -1832,6 +1911,7 @@ int gamut_study_values(const gamut_study* s, const char* name, const std::int64_
     }
     room(values_in(r.shape()), r.l.dtype);
     read_values(*s, r, values, reasons);
+    remember(*s, given(name), a, values, values_in(r.shape()) * dtype_size(r.l.dtype));
   });
 }
 

@@ -699,7 +699,8 @@ impl<'a> OpenStudy<'a> {
     /// producer said neither), "labels" (with those that are inputs, of the role
     /// "design" or "condition"), "constants", "meshes", "mesh_labels",
     /// "axes", "vectors" (fields that are the components of one) or
-    /// "correspondences".
+    /// "correspondences". The inputs of a gamut/1 model come in the order in which it
+    /// reads them, and of a file with several models in that of the first.
     pub fn names(&self, kind: &str) -> Result<Vec<String>> {
         let kind = c(kind)?;
         self.strings(|s, out, e| unsafe { y::gamut_study_names(s, kind.as_ptr(), out, e) })

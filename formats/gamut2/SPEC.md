@@ -1706,8 +1706,8 @@ version ids of section 2.4.1.
 ### 6.1 The revision
 
 - Metadata: the base's `file_id`, note, keyed notes and
-  marking; its `title`, `license`, `references` and `source`, which the batch leaves out or has the same,
-  or those that the caller states for the revision (R2); `revision` = `r`; `parent_revision` = the base's revision. A base
+  marking; its `source`, which the batch has the same; its `title`, `license` and `references`, which the batch
+  leaves out or has the same; or those that the caller states for the revision (R2); `revision` = `r`; `parent_revision` = the base's revision. A base
   without `file_id` gets a new random one here, another one in each revision
   made from it, and one without `revision` counts as revision 1. The `file_id` and
   the revision of the batch are not carried. **3.1** Its `version_id` is, in
@@ -1761,7 +1761,8 @@ version ids of section 2.4.1.
   name, and never by their codes. The revision has the base's dictionary and then the categories that only the batch
   has, in the batch's order, so every code of the base keeps its meaning. Append each batch
   row's category as its code there, in the order of the row IDs, stored as wide as the
-  base's codes. The revision is marked when the unmarked rules do not allow its
+  base's codes. The instance IDs of a support that names a group are the codes of its categories, so they change with
+  those before the catalogs are compared. The revision is marked when the unmarked rules do not allow its
   dictionary. This holds for group labels too.
 - **3.1** Long names and descriptions are the base's. A batch gives none for
   an object, or the same one. So is the producer's order. Both studies must declare the same group references,
@@ -1812,7 +1813,7 @@ Each input is first a valid study (section 2), and so is the result.
 | Rule | Refused |
 |---|---|
 | R1 | `r` not greater than the base's revision; a base with `computed_from_version_id` (section 6.4) |
-| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note or keyed notes, or with a long name or description other than the base's, which the revision would drop; a batch with a `title`, `license`, `references` or `source` other than the base's, unless the caller states that of the revision; a batch with `computed_from_version_id` (section 6.4) |
+| R2 | a batch whose marking is not the base's (both absent, or byte for byte equal); a batch with a note or keyed notes, or with a long name or description other than the base's, which the revision would drop; a batch with a `title`, `license`, `references` or `source` other than the base's, or without a `source` where the base has one, unless the caller states that of the revision; a batch with `computed_from_version_id` (section 6.4) |
 | R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other; a support of another kind, coordinate count or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, disagreement on cell presence; an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
 
@@ -1962,7 +1963,7 @@ failed.
 | Rule | Refused |
 |---|---|
 | R1 | as in section 6.2: `r` not greater than the base's revision, a base that is itself a results file |
-| R2 | another marking than the base's; a note or keyed notes in the results file; a `title`, `license`, `references` or `source` there other than the base's, unless the caller states that of the revision |
+| R2 | another marking than the base's; a note or keyed notes in the results file; a `title`, `license`, `references` or `source` there other than the base's, or no `source` where the base has one, unless the caller states that of the revision |
 | R3 | a disagreement on anything that both files hold |
 | R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present and no status that changes; a new quantity that is an input or a constant; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
 | R6 | another value where the base already has one |

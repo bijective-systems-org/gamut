@@ -607,7 +607,8 @@ def test_a_producer_can_say_what_is_a_result(tmp_path, capfd):
         return b
 
     a.create_revision(batch(3, True), 2, tmp_path / "b.gamut")
-    assert capfd.readouterr().err == ""
+    said = capfd.readouterr().err
+    assert "says that these are results" not in said and 'neither file describes "cl", so signs, axes' in said
     a.create_revision(batch(3, False), 2, tmp_path / "c.gamut")
     assert 'only the base says that these are results, and the revision says so of all rows: "cl", "u"' in capfd.readouterr().err
     assert is_result(exchange.open_study(tmp_path / "c.gamut"), "cl")

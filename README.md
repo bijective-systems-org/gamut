@@ -83,6 +83,7 @@ Study 'first.gamut' (gamut/1)
   rows      3, IDs 0, 1, 2
   inputs    alpha  degree  one per row, condition
   results   cl     1       one per row
+  source    example sweep
 cl: 0.00 0.22 0.44
 ```
 

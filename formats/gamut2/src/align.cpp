@@ -226,7 +226,7 @@ std::optional<std::size_t> find_instance(const SiteIndex& at, std::int64_t id) {
 // position); the revision keeps the base's bits. Equal positions under two
 // IDs relate nothing. An empty base catalog is never indexed.
 void plan_moving(const Support& base, SupportWindows& a, const Support& batch, SupportWindows& b,
-                 SupportPlan& plan) {
+                 SupportPlan& plan, const RowLabel* group) {
   const std::string path = support_path(base.name);
   // Both inputs hold the same sites and width, so an instance is the same
   // block of values in each: [sites, width], C order.
@@ -250,10 +250,13 @@ void plan_moving(const Support& base, SupportWindows& a, const Support& batch, S
       const std::size_t j = plan.sites.at(i, i);
       for (std::size_t c = 0; c < d; ++c) {
         if (theirs[j * d + c] == mine[i * d + c]) continue;
+        const bool named = group != nullptr && static_cast<std::size_t>(id) < group->categories.size();
         throw Error("R3",
-                    path + ", instance ID " + format_i64(id) + ": site ID " +
-                        format_i64(base.site_ids[i]) + " is at another position in the batch. A shape of its own needs an ID "
-                        "that the base does not have",
+                    path + (named ? ", the shape of " + quoted(group->categories[static_cast<std::size_t>(id)]) + " of " + quoted(group->name)
+                                  : ", instance ID " + format_i64(id)) +
+                        ": site ID " + format_i64(base.site_ids[i]) + " is at another position in the batch. " +
+                        (named ? "A category has one shape; give another shape a category of its own"
+                               : "A shape of its own needs an ID that the base does not have"),
                     path);
       }
     }
@@ -278,7 +281,7 @@ Segment instance_part(const Support& s, std::size_t k, bool cells) {
 }
 
 SupportPlan plan_support(const Support& base, const Support& batch, std::size_t batch_rows,
-                         SiteIndex& index) {
+                         SiteIndex& index, const RowLabel* group) {
   same_support(base, batch);
   SupportPlan plan;
   SupportWindows a(base), b(batch);
@@ -306,7 +309,7 @@ SupportPlan plan_support(const Support& base, const Support& batch, std::size_t 
                 take.data());
     plan.sites.set(std::move(take), {{0, n}});
     plan.sites.rows = dense(n);
-    if (base.moving()) plan_moving(base, a, batch, b, plan);
+    if (base.moving()) plan_moving(base, a, batch, b, plan, group);
     return plan;
   }
   // Both maps are laid out by the batch's catalog, so each is filled one
@@ -440,10 +443,11 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds) {
 
 namespace {
 
-// Gives `l` the categories of `base` and then its own that those lack, and its codes with them.
+// Gives `l` the categories of `base` and then its own that those lack, and its codes with them.  The
+// new code of each old one, or nothing where they stay.
 template <class Label>
-void rename(const Label& base, Label& l) {
-  if (l.categories == base.categories || l.categories.empty() || base.categories.empty()) return;
+std::vector<std::int64_t> rename(const Label& base, Label& l) {
+  if (l.categories == base.categories || l.categories.empty() || base.categories.empty()) return {};
   std::map<std::string, std::int64_t> at;
   std::vector<std::string> all = base.categories;
   for (std::size_t i = 0; i < all.size(); ++i) at.emplace(all[i], static_cast<std::int64_t>(i));
@@ -462,6 +466,7 @@ void rename(const Label& base, Label& l) {
     l.codes = Array<std::int64_t>(std::move(codes));
   }
   l.categories = std::move(all);
+  return same ? std::vector<std::int64_t>() : to;
 }
 
 // Whether no value is there, only reasons why.
@@ -503,7 +508,21 @@ RowLabel in_terms_of(const RowLabel& base, RowLabel other) {
 
 void reconcile(Study& base, Study& batch, std::vector<std::string>* told) {
   for (RowLabel& l : batch.labels) {
-    if (const RowLabel* mine = named(base.labels, l.name)) l = in_terms_of(*mine, std::move(l));
+    const RowLabel* mine = named(base.labels, l.name);
+    if (mine == nullptr) continue;
+    const std::vector<std::int64_t> to = rename(*mine, l);
+    l.dtype = mine->dtype;
+    if (to.empty()) continue;
+    // The shapes of a group have its codes as their IDs, so they go with them.
+    for (Support& s : batch.supports) {
+      if (!s.group || *s.group != l.name) continue;
+      std::vector<std::int64_t> ids(s.instance_ids.size());
+      s.instance_ids.read(0, ids.size(), ids.data());
+      for (std::int64_t& id : ids) {
+        if (id >= 0 && static_cast<std::size_t>(id) < to.size()) id = to[static_cast<std::size_t>(id)];
+      }
+      s.instance_ids = Array<std::int64_t>(std::move(ids));
+    }
   }
   for (MeshLabel& l : batch.mesh_labels) {
     MeshLabel* mine = named_in(base.mesh_labels, l.name);
