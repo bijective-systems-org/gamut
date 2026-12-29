@@ -105,6 +105,16 @@ void test_runs(const std::string& format) {
   {
     gamut::NewStudy s = gamut::create_study(path, format);
     declare(s, mesh, "points");
+    const auto check_rank = [&](const char* name, int expected) {
+      int rank = -2, label = -1;
+      gamut_error e{};
+      CHECK(gamut_writer_value_layout(s.handle(), name, &rank, &label, &e) == 0);
+      CHECK(rank == expected && label == 0);
+    };
+    check_rank("angle", 0);
+    check_rank("pressure", 1);
+    check_rank("velocity", 2);
+    check_rank("Normals", -1);
     for (int k = 0; k < 3; ++k) {
       gamut::Run run{{"angle", 1.0 + k}, {"count", k}, {"cl", 0.1 * k}, {"cl_high", 0.2 * k}, {"status", "converged"}};
       if (k == 1) run.insert_or_assign("cl", format == "gamut/1" ? "unspecified" : "failed");
@@ -1285,6 +1295,19 @@ void test_shapes_of_a_group(const std::string& format) {
 }
 
 void test_joining_jobs() {
+  {
+    auto full = gamut::create_study(fresh("four.gamut"), "gamut/1");
+    full.result("cl", "1");
+    for (int k = 0; k < 4; ++k) full.add_run({{"cl", double(k)}});
+    full.close();
+    gamut::extract("four.gamut", fresh("odd.gamut"), {1, 3});
+    auto odd = gamut::add_to_study("odd.gamut");
+    CHECK(odd.row_ids() == (Ints{1, 3}));
+    CHECK(odd.add_run({{"cl", 4.0}}) == 4);
+    CHECK(odd.row_ids() == (Ints{1, 3, 4}));
+    odd.close();
+    CHECK(gamut::open_study("odd.gamut").row_ids() == (Ints{1, 3, 4}));
+  }
   const auto job = [](const std::string& path, int64_t id) {
     auto s = gamut::create_study(fresh(path), "gamut/2");
     s.row_ids({id});

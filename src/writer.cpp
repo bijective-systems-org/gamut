@@ -382,6 +382,24 @@ struct Writer::Pending {
   std::int64_t total() const { return on_disk + buffered; }
 };
 
+std::vector<std::int64_t> Writer::row_ids() const {
+  if (schema_.rows == 0) return {};
+  const auto it = pending_.find("/row");
+  need(file_ && it != pending_.end() && it->second->total() == schema_.rows, "",
+       "the study is no longer open to read its row IDs");
+  const Pending& p = *it->second;
+  // A partially filled chunk may be visible on disk too. The pending
+  // buffer owns every ID after the complete prefix.
+  std::vector<std::int64_t> ids;
+  if (p.on_disk != 0) ids = file_->read_i64("/row");
+  need(ids.size() >= static_cast<std::size_t>(p.on_disk), "E1", "the row IDs of the study are incomplete");
+  ids.resize(static_cast<std::size_t>(schema_.rows));
+  if (p.buffered) {
+    std::memcpy(ids.data() + p.on_disk, p.buffer.data(), static_cast<std::size_t>(p.buffered) * sizeof(ids[0]));
+  }
+  return ids;
+}
+
 std::unique_ptr<Writer::Pending> Writer::make_pending(
     const std::string& path, DType t, const std::vector<hsize_t>& trailing,
     hsize_t chunk_rows, std::int64_t on_disk) {

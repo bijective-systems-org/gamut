@@ -49,6 +49,7 @@ extern "C" {
     pub fn gamut_writer_of(s: *mut gamut_exchange, out: *mut *mut gamut_writer, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_add_to(f: *mut gamut_file, path: *const c_char, out: *mut *mut gamut_writer, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_names(w: *const gamut_writer, kind: *const c_char, out: *mut *mut gamut_strings, err: *mut gamut_error) -> c_int;
+    pub fn gamut_writer_value_layout(w: *const gamut_writer, name: *const c_char, rank: *mut c_int, mesh_label: *mut c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_row_ids(w: *const gamut_writer, ids: *mut i64, capacity: i64, n: *mut i64, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_count_from(w: *mut gamut_writer, first: c_int, err: *mut gamut_error) -> c_int;
     pub fn gamut_writer_set(w: *mut gamut_writer, key: *const c_char, value: *const c_char, err: *mut gamut_error) -> c_int;

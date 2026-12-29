@@ -116,6 +116,7 @@ class Writer {
   ~Writer();
 
   const Schema& schema() const { return schema_; }
+  std::vector<std::int64_t> row_ids() const;
 
   void set_attribute(const std::string& name, const std::string& value);
   void declare_parameter(const Parameter& p);

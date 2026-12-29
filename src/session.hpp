@@ -65,14 +65,13 @@ class AppendSession {
   std::string lock_path_;
   std::string copy_path_;
   FileState original_;
+  std::optional<std::uint64_t> sum_;
   bool ended_ = false;
 #ifdef _WIN32
   void* handle_ = nullptr;  // the lock file, deleted when this handle closes
 #else
   int fd_ = -1;
-  // What tells whether the file's bytes are still those copied: their checksum,
-  // or, of a copy the filesystem cloned without reading it, a second clone.
-  std::optional<std::uint64_t> sum_;
+  // A clone lets the checksum wait until the file's time actually moves.
   int clone_ = -1;
 #endif
 };

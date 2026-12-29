@@ -201,6 +201,11 @@ GAMUT_API int gamut_writer_add_to(gamut_file* f, const char* path, gamut_writer*
  * study that runs are added to are among the results. */
 GAMUT_API int gamut_writer_names(const gamut_writer* w, const char* kind, gamut_strings** out,
                                  gamut_error* err);
+/* Shape of a value in one run, also for the column being written. For callers whose
+ * arrays omit singleton dimensions. rank is 0 for a scalar, -1 for a name that
+ * takes no run value. mesh_label distinguishes category codes from numbers. */
+GAMUT_API int gamut_writer_value_layout(const gamut_writer* w, const char* name, int* rank,
+                                        int* mesh_label, gamut_error* err);
 /* As gamut_study_row_ids, of the rows that the study has so far. */
 GAMUT_API int gamut_writer_row_ids(const gamut_writer* w, int64_t* ids, int64_t capacity,
                                    int64_t* n, gamut_error* err);

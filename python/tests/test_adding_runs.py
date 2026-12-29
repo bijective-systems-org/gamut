@@ -190,6 +190,7 @@ def test_a_file_for_3_0_is_said_to_be_one_no_longer(tmp_path, capfd):
 
 def test_a_refused_first_run_does_not_reserve_a_name(tmp_path):
     path = tmp_path / "s"
+
     def writer():
         return gamut.create(path, format="gamut/2", results={"cl": "1"})
 
@@ -227,6 +228,7 @@ def test_two_programs_at_once(tmp_path):
     assert gamut.open(path).n_rows == 2 and files(tmp_path) == ["s"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps the open study from being replaced")
 def test_a_study_that_changes_while_runs_are_added(tmp_path):
     def study(name, cl):
         with gamut.create(tmp_path / name, format="gamut/2", results={"cl": "1"}) as s:
@@ -247,6 +249,32 @@ def test_a_study_that_changes_while_runs_are_added(tmp_path):
         s.close()
     kept = [f for f in tmp_path.iterdir() if ".appended-" in f.name]
     assert gamut.open(path).values("cl").tolist() == [8] and gamut.open(kept[0]).values("cl").tolist() == [1, 2, 3]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows keeps the open study from being replaced")
+def test_a_reader_on_windows_delays_replacement_without_losing_ids(tmp_path):
+    path = tmp_path / "s"
+    with gamut.create(path, format="gamut/2", results={"cl": "1"}) as s:
+        s.add_run({"cl": 1.0}, row_id=7)
+    s = gamut.open(path, "a")
+    try:
+        os.utime(path, (10**9, 10**9))
+    except PermissionError:
+        pass  # Some Windows filesystems refuse even a timestamp change on an open file.
+    s.add_run({"cl": 2.0}, row_id=3)
+    other = tmp_path / "other"
+    other.write_bytes(path.read_bytes())
+    with pytest.raises(PermissionError):
+        os.replace(other, path)
+    with gamut.open(path) as reader:
+        with pytest.raises(gamut.GamutError, match="replace"):
+            s.close()
+        assert reader.row_ids.tolist() == [7]
+        assert s.row_ids.tolist() == [7, 3]
+    s.close()
+    with gamut.open(path) as saved:
+        assert saved.row_ids.tolist() == [7, 3]
+        assert saved.values("cl").tolist() == [1., 2.]
 
 
 # --- A program that stops ------------------------------------------------------------------------

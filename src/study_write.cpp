@@ -551,6 +551,7 @@ struct Extended {
   std::unique_ptr<AppendSession> session;   // no other program adds to it meanwhile
   std::int64_t rows = 0;
   bool counted = true;                      // its rows have the IDs 0, 1, 2 and so on
+  std::vector<std::int64_t> prior_ids;       // custom IDs after the base is closed for replacement
   std::set<std::string> plain;              // meshes whose shapes have the IDs of their rows
   bool written = false;                     // the new version is there, and only has to take the place
   bool tried = false;                       // the first run was joined to it for a trial
@@ -4290,7 +4291,10 @@ void finish_added(gamut_writer& w, std::string& remark) {
       }
       remark = note.data();
     }
-    base.release();      // Windows replaces no file that is open
+    // The reader has to close before replacement on Windows. A caller
+    // may still ask for the IDs if replacement needs a retry.
+    if (!base.counted) base.prior_ids = std::move(base.x->study.rows.edit());
+    base.release();
     base.written = true;
     if (older) {
       tell(w.path, "it was a file for Gamut 3.0 and is one of version 3.1 now, which Gamut 3.0 does not open. `gamut repack " + w.path +
@@ -4477,19 +4481,60 @@ int gamut_writer_names(const gamut_writer* w, const char* kind, gamut_strings** 
   });
 }
 
+int gamut_writer_value_layout(const gamut_writer* w, const char* name, int* rank, int* mesh_label, gamut_error* err) {
+  return guarded(err, [&] {
+    require(w != nullptr, "the study is NULL");
+    need_open(*w);
+    require(rank != nullptr, "rank is NULL");
+    const std::string n = given(name);
+    if (mesh_label != nullptr) *mesh_label = 0;
+    if (w->column && w->column->what == gamut_writer::Column::What::Quantity && w->column->quantity.name == n) {
+      *rank = static_cast<int>(w->column->row.size());
+      return;
+    }
+    if (const LabelGiven* l = label_named(*w, n)) {
+      *rank = l->on_mesh() ? 1 : 0;
+      if (mesh_label != nullptr) *mesh_label = *rank;
+      return;
+    }
+    // An existing file can also take a vector by the names of its individual components.
+    const auto v = w->vectors.find(n);
+    const bool components = v != w->vectors.end() && !v->second.empty();
+    const Quantity* q = quantity_named(*w, components ? v->second.begin()->second : n);
+    *rank = q == nullptr ? -1 : static_cast<int>(q->axes.size()) + (q->place != "row") + (q->length > 0) +
+                                   (components || !q->directions.empty());
+  });
+}
+
 int gamut_writer_row_ids(const gamut_writer* w, std::int64_t* ids, std::int64_t capacity, std::int64_t* n, gamut_error* err) {
   return guarded(err, [&] {
     require(w != nullptr, "the study is NULL");
+    need_open(*w);
+    if (ids == nullptr) {
+      // Counting does not require reading a legacy file's row column.
+      if (n != nullptr) {
+        if (w->columns != nullptr || w->rows) *n = w->n_rows();
+        else if (w->gamut1) *n = w->file == nullptr ? 0 : w->file->writer->schema().rows;
+        else *n = w->before() + n64(w->runs.size());
+      }
+      return;
+    }
     std::vector<std::int64_t> all;
     if (w->columns != nullptr || w->rows) {
       all = w->row_ids();
+    } else if (w->gamut1) {
+      if (w->file != nullptr) all = w->file->writer->row_ids();
     } else {
-      if (w->base != nullptr && w->base->x != nullptr) all = w->base->study().rows;
-      for (std::int64_t k = n64(all.size()); k < w->added - n64(w->runs.size()); ++k) all.push_back(k);
+      if (w->base != nullptr) {
+        if (w->base->x != nullptr) all = w->base->study().rows;
+        else if (!w->base->counted) all = w->base->prior_ids;
+        else {
+          for (std::int64_t k = 0; k < w->before(); ++k) all.push_back(k);
+        }
+      }
       for (const Run& r : w->runs) all.push_back(r.id.value_or(n64(all.size())));
     }
     if (n != nullptr) *n = n64(all.size());
-    if (ids == nullptr) return;
     require(capacity >= n64(all.size()), "the study has " + std::to_string(all.size()) + " rows and room was given for " + std::to_string(capacity));
     std::copy(all.begin(), all.end(), ids);
   });

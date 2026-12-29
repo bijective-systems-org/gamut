@@ -15,6 +15,7 @@
 
 #if defined(_WIN32)
 #include <aclapi.h>
+#include <fstream>
 #else
 #include <fcntl.h>
 #include <sys/file.h>
@@ -144,6 +145,7 @@ std::string keep_owner_now(const std::string& original, const std::string& copy)
   if (fd >= 0) ::close(fd);
   return why;
 }
+#endif
 
 // A checksum of a file's bytes that takes far less time than reading them:
 // four sums of 64-bit words, each step one that gives two sums, or two words,
@@ -182,6 +184,19 @@ class Checksum {
   std::uint64_t bytes_ = 0;
 };
 
+#if defined(_WIN32)
+std::optional<std::uint64_t> checksum(const std::string& path) {
+  std::ifstream in(fs::u8path(path), std::ios::binary);
+  std::vector<char> block(std::size_t(1) << 20);
+  Checksum sum;
+  while (in) {
+    in.read(block.data(), static_cast<std::streamsize>(block.size()));
+    sum.add(block.data(), static_cast<std::size_t>(in.gcount()));
+  }
+  if (in.bad() || !in.eof()) return std::nullopt;
+  return sum.value();
+}
+#else
 // Reads the file open as `in` from its start and gives each block to `take`,
 // which returns false to stop. The checksum of what was read, or none.
 template <class Take>
@@ -408,9 +423,10 @@ std::atomic<long long> copies{0};
 long long AppendSession::copies_made() { return copies.load(); }
 
 void AppendSession::remember() {
-#if !defined(_WIN32)
+#if defined(_WIN32)
+  sum_ = checksum(target_);
+#else
   // A clone holds the old bytes without reading the whole file at open.
-  // Windows prevents writes while the file is open.
   clone_ = second_clone(target_, target_);
   if (clone_ < 0) sum_ = checksum(target_);
 #endif
@@ -441,17 +457,18 @@ AppendSession::Change AppendSession::change(std::string& unknown, bool opening) 
   // that sets the time after a file is closed, a filesystem that makes its
   // numbers up. The bytes settle it, unless the file changed as they were read.
   if (!sum_ && clone_ >= 0) sum_ = checksum(clone_);
+#endif
   if (sum_ && checksum(target_) == sum_) {
     FileState after;
     unknown = state_of(target_, after);
     if (!unknown.empty()) return Change::Unknown;
     if (!after.exists) return Change::Gone;
-    if (after.same_file(now) && after.size == now.size && after.modified == now.modified) {
+    if (after.same_file(now) && after.size == now.size && after.modified == now.modified &&
+        after.touched == now.touched) {
       original_ = now;
       return Change::None;
     }
   }
-#endif
   return Change::Replaced;
 }
 

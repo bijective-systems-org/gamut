@@ -262,8 +262,10 @@ declares a new study with `gamut_writer_new` and `gamut_writer_declare`, takes
 runs with `gamut_writer_run`, `_value`, `_text`, `_mesh` and `_add`, and finishes
 with `gamut_writer_finish`. For a run without a mesh, `gamut_writer_no_mesh` takes
 the reason in place of `gamut_writer_mesh`. `gamut_writer_reasons` and
-`gamut_writer_reason` say why values that are NaN are missing. `gamut_writer_add_to` adds runs to a `gamut/1` file
-with the same calls. A piece of a run that is refused ends that run. Where your
+`gamut_writer_reason` say why values that are NaN are missing. `gamut_writer_add_to`
+opens either format to add runs with the same calls. Check `gamut_writer_row_ids`
+for completed runs, including any recovered from a stopped program.
+A piece of a run that is refused ends that run. Where your
 own code fails between `gamut_writer_run` and `gamut_writer_add`, call
 `gamut_writer_drop`, since a study with a run begun cannot be finished. The header
 comments each call and lists the words
