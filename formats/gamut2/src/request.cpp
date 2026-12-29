@@ -417,11 +417,15 @@ void outside(const Study& inputs, std::vector<std::string>& out) {
 // the query gives an input as one of its own.
 void unknown(const Study& layout, const Study& inputs, const Study& query,
              std::vector<std::string>& out) {
-  std::string names, beside;
+  std::string names, beside, computed;
   for (const Quantity& q : query.quantities) {
     const Quantity* known = layout.find_quantity(q.name);
-    if (known == nullptr && (!q.role.empty() || q.association == Association::Constant)) {
-      names += (names.empty() ? "" : ", ") + quoted(q.name);
+    if (!q.role.empty() || q.association == Association::Constant) {
+      if (known == nullptr) {
+        names += (names.empty() ? "" : ", ") + quoted(q.name);
+      } else if (known->association != Association::Constant && inputs.find_quantity(q.name) == nullptr) {
+        computed += (computed.empty() ? "" : ", ") + quoted(q.name);
+      }
     }
     if (known == nullptr && !q.relation.empty() && inputs.find_quantity(q.relation.of) != nullptr) {
       beside += (beside.empty() ? "" : ", ") + quoted(q.name);
@@ -443,6 +447,9 @@ void unknown(const Study& layout, const Study& inputs, const Study& query,
   }
   if (!names.empty()) {
     out.push_back("the query has inputs or constants that the model does not know: " + names);
+  }
+  if (!computed.empty()) {
+    out.push_back("the query gives as inputs or constants what the model computes itself, so its values are not used: " + computed);
   }
 }
 
@@ -472,7 +479,7 @@ std::string other_results(const ContractView& model, const Study& query) {
     for (const auto& given : op.second.outputs) {
       const Quantity& want = *model.layout.find_quantity(given.first);
       const Quantity* got = query.find_quantity(want.name);
-      if (got == nullptr) continue;
+      if (got == nullptr || got->association == Association::Constant) continue;   // unknown() tells of that
       std::string how;
       const auto differs = [&](const std::string& what) { how += (how.empty() ? "" : ", ") + what; };
       if (got->units != want.units) differs("in " + quoted(got->units) + " and not " + quoted(want.units));

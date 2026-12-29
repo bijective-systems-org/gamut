@@ -1464,6 +1464,30 @@ def test_a_result_of_the_query_under_the_name_of_the_models(tmp_path):
         assert remarks(name, **cl) == [f'the query has results under the names of the model\'s that are something else there: "cl" ({how})', note]
 
 
+def test_an_input_of_the_query_that_the_model_computes(tmp_path):
+    """The answers are not for the query's value of it."""
+    s = exchange.new_study()
+    s.add_quantity("a", "1", np.empty(0)), s.declare_input("a", "condition", (0.0, 5.0))
+    s.add_quantity("q", "Pa", np.empty(0)), s.add_quantity("cl", "1", np.empty(0))
+    s.create_contract("m", 1, [exchange.Operation("o", "t", ["a"], {"q": "q", "cl": "cl"}, {})], tmp_path / "m")
+    m, one, rows = exchange.open_contract(tmp_path / "m"), {"units": "1", "role": "condition"}, np.array([0])
+
+    def query(name, run, **declared):
+        with gamut.create(tmp_path / name, format="gamut/2", **{"inputs": {"a": one}, **declared}) as q:
+            q.add_run({"a": 1.0, **run})
+        return exchange.open_study(tmp_path / name)
+
+    for q in (query("input", {"q": 9000.0}, inputs={"a": one, "q": {"units": "Pa", "role": "condition"}}),
+              query("constant", {}, constants={"q": (9000.0, "Pa")})):
+        assert m.prepare_request(q, rows, "r", 1).remarks() == [
+            'the query gives as inputs or constants what the model computes itself, so its values are not used: "q"']
+        with pytest.raises(gamut.GamutError, match="what the model computes itself") as e:
+            m.prepare_request(q, rows, "r", 1, strict=True)
+        assert e.value.rule == "P2"
+    # A result of the query is there to be compared.
+    assert m.prepare_request(query("result", {"q": 9000.0}, results={"q": "Pa"}), rows, "r", 1, strict=True).remarks() == []
+
+
 def test_a_call_that_is_elsewhere_says_where(tmp_path):
     with gamut.create(tmp_path / "s.gamut", format="gamut/2", results={"p": {"units": "Pa", "at": "node"}}, meshes={"w": "m"}) as s:
         for name, says in (("values", "close it, and gamut.open"), ("add_runs", "add_run"), ("nothing", "no attribute 'nothing'")):
