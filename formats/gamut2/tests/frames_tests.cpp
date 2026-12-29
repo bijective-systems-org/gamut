@@ -754,17 +754,26 @@ void test_reference_rules() {
   };
   for (const char* on : {"cl", "history", "p"}) {
     CHECK(set(on, {{"area", "sref"}, {"dynamic_pressure", "q"}, {"moment_center", "center"}}) == "ok");
-    CHECK(set(on, {{"moment_center", "moving_center"}}) == "ok" && set(on, {{"x", "center_x"}}) == "ok");
+    CHECK(set(on, {{"moment_center", "moving_center"}}) == "ok" && set(on, {{"own_x", "center_x"}}) == "ok");
   }
-  CHECK(set("sref", {{"length", "cref"}, {"about", "center"}}) == "ok");
+  CHECK(set("sref", {{"length", "cref"}, {"own_about", "center"}}) == "ok");
   CHECK(set("sref", {{"dynamic_pressure", "q"}}) == "X3" && said("constant is made with constants"));
-  CHECK(set("sref", {{"about", "moving_center"}}) == "X3");
+  CHECK(set("sref", {{"own_about", "moving_center"}}) == "X3" && said("constant is made with constants"));
   CHECK(set("cl", {{"area", "cl"}}) == "X3" && said("itself"));
-  CHECK(set("center", {{"about", "center"}}) == "X3" && set("center_x", {{"about", "center"}}) == "X3");
+  CHECK(set("center", {{"own_about", "center"}}) == "X3" && set("center_x", {{"own_about", "center"}}) == "X3");
   CHECK(set("cl", {{"area", "history"}}) == "X3" && set("cl", {{"area", "p"}}) == "X3");
   CHECK(set("cl", {{"area", "b"}}) != "ok" || outcome([&] { s.create(file("no.gamut")); }) == "X3");
   for (const char* word : {"", "row", "gamut_area", "a/b", " x"}) CHECK(set("cl", {{word, "sref"}}) == "X3");
-  CHECK(set("cl", {{std::string(128, 'w'), "sref"}}) == "ok" && set("cl", {{std::string(129, 'w'), "sref"}}) == "X3");
+  CHECK(set("cl", {{"own_" + std::string(124, 'w'), "sref"}}) == "ok" &&
+        set("cl", {{"own_" + std::string(125, 'w'), "sref"}}) == "X3");
+  for (const char* word : {"area", "length", "dynamic_pressure", "density", "speed", "pressure", "temperature",
+                           "moment_center", "own_span"}) {
+    CHECK(set("cl", {{word, "sref"}}) == "ok");
+  }
+  for (const char* word : {"Area", "dynamic_presure", "moment_centre", "own_", "span"}) {
+    CHECK(set("cl", {{word, "sref"}}) == "X3" && said(word) && said("dynamic_pressure") && said("own_span"));
+    CHECK(s.reference_values("cl") == (Values{{"own_span", "sref"}}));
+  }
   CHECK(set("cl", {{"area", ""}}) == "X3" && set("nothing", {{"area", "sref"}}) == "error");
   // One that is not there yet is needed in the end.
   CHECK(set("cl", {{"area", "Sref"}}) == "ok");
@@ -903,6 +912,7 @@ void test_damaged() {
       {&other, "/normal_force", "gamut_reference_value_", "sref", "X3"},
       {&other, "/normal_force", "gamut_reference_value", "sref", "X2"},
       {&other, "/normal_force", "gamut_reference_value_row", "sref", "X3"},
+      {&other, "/normal_force", "gamut_reference_value_Area", "sref", "X3"},
       {&other, "/sref", "gamut_reference_value_dynamic_pressure", "q", "X3"},
       {&other, "/sref", "gamut_frame", "model", "X2"},
       {&other, "/sref", "gamut_vector", "a", "X2"},
@@ -1329,7 +1339,7 @@ void test_results() {
   // One that a new constant was made with comes with it.
   CHECK(add(base, coefficient("wind", [](gx::Study& s) {
           s.add_constant<double>("scale", "1", 1);
-          s.set_reference_values("cref", {{"scale", "scale"}});
+          s.set_reference_values("cref", {{"own_scale", "scale"}});
         })).first == "ok");
   // What the results alone say of the frame, or say otherwise.
   const auto states = [&](const gx::Frame& f, const std::function<void(gx::Study&)>& vectors) {
@@ -1498,7 +1508,7 @@ gx::Study declared(const Model& m, std::size_t rows, bool query) {
   }
   add_scalar(s, "cl", "1", std::vector<double>(rows, 1.0));
   s.set_frame_component("cl", gx::FrameComponent{"z", "wind", {}});
-  s.set_reference_values("cl", {{"area", "sref"}, {"center", "hinge_at"}, {"load", "load"}});
+  s.set_reference_values("cl", {{"area", "sref"}, {"own_center", "hinge_at"}, {"own_load", "load"}});
   return s;
 }
 
@@ -1646,7 +1656,7 @@ void test_models() {
   // An axis that the model computes is known when it has answered.
   Model computes;
   computes.direction_is_result = true;
-  computes.made = {{"area", "sref"}, {"along", "lift_direction_z"}};   // an input made with a result
+  computes.made = {{"area", "sref"}, {"own_along", "lift_direction_z"}};   // an input made with a result
   const gx::Contract second = gx::open_contract(model_file(computes, "computes.gamut"));
   Model asks = computes;
   asks.wind_z = "";

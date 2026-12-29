@@ -253,8 +253,17 @@ void check_reference_values(const Quantity& q, const Study& study, const std::ma
            " reference values; an object has at most " + std::to_string(kMaxObjectAttributes) +
            " attributes",
        path);
+  static const std::vector<std::string> words = {"area", "length", "dynamic_pressure", "density",
+                                                 "speed", "pressure", "temperature", "moment_center"};
   for (const auto& [word, name] : q.reference_values) {
     check_name(word, path);
+    if (!(word.size() > 4 && word.compare(0, 4, "own_") == 0) &&
+        std::find(words.begin(), words.end(), word) == words.end()) {
+      throw Error("X3", path + ": unknown reference word " + quoted(word) + ". Use one of " + listed(words) +
+                            ". For a reference of your own, prefix its word with \"own_\", as in \"own_span\". "
+                            "Give the name of the value in the study.",
+                  path);
+    }
     const std::string what = path + ": its reference value " + quoted(word) + " is " + quoted(name);
     const auto found = quantities.find(name);
     const Quantity* one = found == quantities.end() ? nullptr : found->second;

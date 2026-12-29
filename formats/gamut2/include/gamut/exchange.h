@@ -683,10 +683,10 @@ GAMUT_API int gamut_exchange_quantity_frame_component(const gamut_exchange* s, i
                                                       size_t direction_size, gamut_error* err);
 
 /* --- Reference values (SPEC.md section 2.5.8) ----------------------------------
- * What a quantity was made with: words of the producer's, such as "area", "length" or
- * "moment_center", each beside the name of a constant, of a quantity with one value per
- * row, or of a vector of such.  Those of a constant are constants (X3).  A file for 3.0
- * leaves them out.
+ * Use a word from section 2.5.8, such as "area" or "moment_center", or prefix
+ * a word of your own with "own_", as in "own_span". Each word names
+ * a constant, a quantity with one value per row, or a vector of such values.
+ * A constant refers only to constants (X3). A file for 3.0 leaves them out.
  *
  * gamut_exchange_set_reference_values replaces the whole set of the quantity, or of every
  * component of the vector, that `quantity` names, or clears it with n zero.  Where a

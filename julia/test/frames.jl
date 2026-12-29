@@ -345,7 +345,7 @@ mktempdir() do folder
             X.add_frame!(s, "b")
             X.add_constant!(s, "k", "1", 2.0)
             X.set_frame_component!(s, "k", nothing, "b", "x")
-            X.set_reference_values!(s, "k", Dict("other" => "later"))
+            X.set_reference_values!(s, "k", Dict("own_other" => "later"))
             X.set_reference_values!(s, "k", (;))
             X.set_frame_component!(s, "k", nothing, nothing, nothing)
             @test X.frame_component(s, "k") === nothing && isempty(X.reference_values(s, "k"))

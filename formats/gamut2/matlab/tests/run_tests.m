@@ -1231,7 +1231,7 @@ s.addConstant('sref', 'm2', 2);
 s.addTypedQuantity('load', 'N', [1; 2]);
 ok(isempty(s.frameComponent('load')) && isempty(fieldnames(s.referenceValues('load'))), 'a quantity without a frame');
 s.setFrameComponent('load', [], 'duct', '-z');
-s.setReferenceValues('load', struct('ref_area', 'sref'));
+s.setReferenceValues('load', struct('own_ref_area', 'sref'));
 refused(@() s.setFrameComponent('load', [], 'dcut', 'z'), 'gamutexchange:', 'a frame that is not there');
 refused(@() s.setFrameComponent('load', 'v', 'duct', []), 'gamutexchange:usage', 'a frame without a direction');
 refused(@() s.setSupportFrame('wall', 'duct', []), 'gamutexchange:usage', 'a frame without its coordinates');
@@ -1242,7 +1242,7 @@ s.release();
 s = gamutexchange.openStudy(fullfile(tmp, 'frames.nc'));
 ok(isequal(s.supportFrame('wall'), struct('frame', 'duct', 'coordinates', {{'r'; 'x'}})) && ...
     isequal(s.frameComponent('load'), struct('vector', [], 'frame', 'duct', 'direction', '-z')) && ...
-    isequal(s.referenceValues('load'), struct('ref_area', 'sref')), 'what the study says of frames');
+    isequal(s.referenceValues('load'), struct('own_ref_area', 'sref')), 'what the study says of frames');
 tail = s.frame('tail');
 ok(isequal(tail, struct('parent', 'duct', 'origin', 'same', 'axes', struct('x', 'same', 'y', [], 'z', 'tail_z_axis'), 'cylindricalAxis', [])) && ...
     strcmp(s.frame('duct').cylindricalAxis, 'x') && isempty(s.frame('duct').parent), 'a frame reopened');
@@ -1253,7 +1253,7 @@ t.addFrame('tail', parent=tail.parent, origin=tail.origin, axes=tail.axes, cylin
 ok(isequal(t.frame('tail'), tail), 'a frame as it was read');
 t.addConstant('k', '1', 2);
 t.setFrameComponent('k', [], 'duct', 'x');
-t.setReferenceValues('k', containers.Map({'other'}, {'later'}));
+t.setReferenceValues('k', containers.Map({'own_other'}, {'later'}));
 t.setReferenceValues('k', struct());
 t.setFrameComponent('k', [], [], []);
 ok(isempty(t.frameComponent('k')) && isempty(fieldnames(t.referenceValues('k'))), 'both cleared');

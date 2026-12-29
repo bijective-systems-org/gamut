@@ -207,7 +207,7 @@ end
 
 function constants_and_words(tmp, ok)
 path = fullfile(tmp, 'typed');
-words = containers.Map({'area', 'mean-chord'}, {"sref", 'k_x'});
+words = containers.Map({'area', 'own_mean-chord'}, {"sref", 'k_x'});
 s = gamut.create(path, format="gamut/2", inputs=struct('a', angle()), frames=struct('b', ''), ...
     constants=struct('k', in_axes('b', 'm', 'value', single([0.1 2 3])), ...
         'n', in_axes('b', '1', 'value', int64(2)^53 + int64([1 2 3]), 'dtype', 'int64'), 'sref', {{12.5, 'm2'}}), ...
@@ -218,7 +218,7 @@ s = gamut.open(path);
 ok(isequal(s.values('k'), single([0.1; 2; 3])) && isa(s.values('k'), 'single') && ...
     isequal(s.values('n'), int64(2)^53 + int64([1; 2; 3])), 'a constant vector keeps its class');
 of = s.describe('cl').referenceValues;
-ok(strcmp(of.area, 'sref') && strcmp(of.('mean-chord'), 'k_x'), 'a word that is no field of a struct() call');
+ok(strcmp(of.area, 'sref') && strcmp(of.('own_mean-chord'), 'k_x'), 'a word that is no field of a struct() call');
 s.close();
 end
 

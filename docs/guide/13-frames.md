@@ -270,10 +270,13 @@ dynamic_pressure: q, 520
 
 ///
 
-Each entry has a word of yours and the name of a constant, or of an input or
-result with one value per run. Here `sref` is the same for the study and `q` is given with
-each run. Gamut stores no formula. Good words are `area`, `length`, `dynamic_pressure`,
-`density`, `speed`, `pressure`, `temperature` and `moment_center`.
+Each entry pairs a reference word with the name of a value in the study.
+Here `sref` is constant and `q` varies by run. Gamut stores no formula.
+
+Use `area`, `length`, `dynamic_pressure`, `density`, `speed`, `pressure`,
+`temperature` or `moment_center`. For a reference of your own, start the
+word with `own_`. For example, `{"own_span": "bref"}` names a span stored
+as `bref`. Describe what span you used so another engineer can interpret it.
 
 ## Axes that turn with the run
 

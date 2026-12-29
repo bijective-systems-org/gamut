@@ -633,7 +633,7 @@ void test_frames() {
   plain.text("description", "x aft, z up");
   wind(turned);
   body(force).text("units", "N").text("role", "result");
-  made.text("units", "1").text("component", "-z").text("frame", "wind").dict("reference_values").text("reference_values/center", "wind_origin");
+  made.text("units", "1").text("component", "-z").text("frame", "wind").dict("reference_values").text("reference_values/own_center", "wind_origin");
   input.text("units", "1").text("role", "design");
   {
     gamut::NewStudy s = gamut::create_study("frames.gamut", "gamut/2");
@@ -646,7 +646,7 @@ void test_frames() {
     body(of_a_run).text("units", "N");
     CHECK(gamut_writer_declare(s.handle(), "result", "force", of_a_run.t, &e) == 0);
     Tree cl;
-    cl.text("units", "1").text("component", "-z").text("frame", "wind").dict("reference_values").text("reference_values/center", "wind_origin");
+    cl.text("units", "1").text("component", "-z").text("frame", "wind").dict("reference_values").text("reference_values/own_center", "wind_origin");
     CHECK(gamut_writer_declare(s.handle(), "result", "cl", cl.t, &e) == 0);
     s.add_run({{"a", 1}, {"force", Reals{1, 2, 3}}, {"cl", 0.5}, {"lift", Reals{0, 0, 1}}});
     CHECK(refused("run 2: wind: its x and z axes are not perpendicular",
@@ -696,7 +696,7 @@ void test_frames() {
     CHECK(entry("parent") == "body" && entry("origin") == "wind_origin" && entry("axes/x") == "same" && entry("axes/z") == "lift");
     gamut_tree_free(t);
     CHECK(gamut_study_describe(s, "cl", &t, &e) == 0 && entry("frame") == "wind" && entry("component") == "-z" &&
-          entry("reference_values/center") == "wind_origin");
+          entry("reference_values/own_center") == "wind_origin");
     gamut_tree_free(t);
     CHECK(gamut_study_describe(s, "force", &t, &e) == 0 && entry("frame") == "body" && entry("directions") == "x y z");
     gamut_tree_free(t);

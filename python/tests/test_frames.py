@@ -102,6 +102,22 @@ def test_reference_values_need_no_frame(tmp_path):
         assert "  results    cl     1       one per row; made with area sref, dynamic_pressure q" in str(study).split("\n")
 
 
+def test_reference_words_distinguish_typos_from_custom_references(tmp_path):
+    def coefficient(word):
+        return gamut.create(tmp_path / "c", constants={"bref": (8., "m")},
+                            results={"cl": {"units": "1", "reference_values": {word: "bref"}}})
+
+    with pytest.raises(gamut.GamutError, match="dynamic_presure.*dynamic_pressure.*own_span"):
+        with coefficient("dynamic_presure") as s:
+            s.add_run({"cl": .22})
+    assert not (tmp_path / "c").exists()
+    with coefficient("own_span") as s:
+        s.add_run({"cl": .22})
+    with gamut.open(tmp_path / "c") as s:
+        assert s.describe("cl").reference_values == {"own_span": "bref"}
+        assert s.values("bref") == 8.
+
+
 def test_a_wind_tunnel_model_with_z_down(tmp_path):
     force, at, centre = np.array([-5, 2, -80.0]), np.array([-0.55, 0.01, 0.0]), np.array([-0.5, 0, 0])
     moment = np.cross(at - centre, force)
@@ -1002,7 +1018,7 @@ def test_the_calls_of_gamut_exchange(tmp_path):
         s.add_frame("b")
         s.add_constant("k", "1", np.array(2.0))
         s.set_frame_component("k", None, "b", "x")
-        s.set_reference_values("k", {"other": "later"})
+        s.set_reference_values("k", {"own_other": "later"})
         s.set_reference_values("k", {})
         s.set_frame_component("k", None, None, None)
         assert s.frame_component("k") is None and s.reference_values("k") == {}
@@ -1211,7 +1227,7 @@ def test_by_column_what_can_never_be_right_is_refused_at_once(tmp_path):
         with pytest.raises(gamut.GamutError, match="only a quantity"):
             s.add_frame("other", parent="body", axes={"x": "sref"})
     assert gamut.validate(tmp_path / "s").ok
-    for words, match in (({"constants": {"c": {"value": 1.0, "units": "1", "reference_values": {"q": "later"}}}}, "a constant is made with constants"),
+    for words, match in (({"constants": {"c": {"value": 1.0, "units": "1", "reference_values": {"own_q": "later"}}}}, "a constant is made with constants"),
                          ({"constants": {"ax": (1.0, "1")}, "frames": {"b": "z up", "w": {"parent": "b", "axes": {"x": "ax"}}}}, "only a quantity")):
         with pytest.raises(gamut.GamutError, match=match):
             gamut.create(tmp_path / "no", format="gamut/2", n_rows=1, **words)

@@ -742,8 +742,11 @@ their entries in order, whichever form holds them.
 ### 2.5.8 Reference values (3.1)
 
 A quantity can name what it was made with, such as the area and the dynamic
-pressure that a force was divided by. Each entry has a word and a name. The word is spelled as section 2.1
-says. These eight have the meaning given here, and any other is the producer's.
+pressure that a force was divided by. Each entry has a word and a name.
+The word follows section 2.1. It is one of the eight words below or begins
+with `own_` followed by at least one character (X3). The prefix counts
+toward the 128-byte limit. A producer defines the meaning of its own words,
+such as `own_span`. Readers preserve the whole word, including the prefix.
 
 | Word | The value that was used |
 |---|---|
@@ -1764,8 +1767,8 @@ old for it. V2 says that reading takes more than the reader's budget
   axis or a reference value that names nothing of the kind it needs, `r` or `theta`
   where section 2.5.5 or 2.11.1 does not allow them or the frame has no
   cylindrical axis, different frames or reference values within one vector,
-  a vector in a frame that has the name of an object or is called `same` or `gamut_same`, and the word of a reference
-  value that is no legal name.
+  a vector in a frame that has the name of an object or is called `same` or `gamut_same`,
+  and a reference word that section 2.5.8 does not allow.
 - X7 also covers axes of a frame of another length than 1, not perpendicular or
   left-handed, and a coordinate `r` below 0. X9 also covers an axis with other units than `1`.
 - X3 also covers a long name with control characters or too many bytes, a
