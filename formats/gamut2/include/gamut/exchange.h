@@ -976,10 +976,10 @@ GAMUT_API int gamut_exchange_create_revision_with(const gamut_exchange* base,
  * given again with the same bits; another is refused (R6).
  *
  * That the two belong together is shown by computed_from_version_id
- * (gamut_exchange_set_text) in results, the version id of base or of a
- * version it grew from.  Without it, or where it names another version,
- * assume_same_study nonzero is the caller's word for it; with neither the call is
- * refused (R5).
+ * (gamut_exchange_set_text) in results, the version id of base or of an ancestor
+ * that held every supplied row. Otherwise, including an id in added_version_ids,
+ * assume_same_study must be nonzero. It cannot override an ancestor's row count
+ * or a disagreement in the values (R5, R6).
  *
  * missing_reason, a GAMUT_EXCHANGE_* reason code, says why a new quantity
  * misses the rows of base that results lack; 0 where results have them all.

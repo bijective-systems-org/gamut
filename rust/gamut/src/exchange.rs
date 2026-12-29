@@ -595,8 +595,8 @@ pub struct ChangingCells {
 /// What [`StudyView::add_results`] may be told beside the results.
 #[derive(Debug, Clone, Default)]
 pub struct Adding<'a> {
-    /// States that the results belong to the study, where they do not name it
-    /// by the text computed_from_version_id.
+    /// Confirms that the rows belong to the study when computed_from_version_id
+    /// names a contributor, is unknown or is absent. Contradictions are still refused.
     pub assume_same_study: bool,
     /// Why a new quantity misses the rows that the results lack.
     pub missing: Option<Reason>,

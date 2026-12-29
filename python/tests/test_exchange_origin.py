@@ -145,7 +145,7 @@ def test_descriptions(tmp_path, capfd):
     assert old.text("format_version") == "3.0" and shown(old, "mach").description is None
 
 
-def test_a_revision_names_the_files_it_was_made_of(tmp_path):
+def test_a_revision_names_the_files_it_was_made_of(tmp_path, capfd):
     a = saved(runs(1, 2), tmp_path / "a.gamut")
     b1 = saved(runs(3), tmp_path / "b1.gamut")
     b1.create_revision(runs(4), 2, tmp_path / "b2.gamut")
@@ -154,11 +154,17 @@ def test_a_revision_names_the_files_it_was_made_of(tmp_path):
     m = exchange.open_study(tmp_path / "m.gamut")
     assert m.text("ancestor_version_ids") == a.text("version_id") and m.text("ancestor_row_counts") == "2"
     assert m.text("added_version_ids").split("/") == [b2.text("version_id"), b1.text("version_id")]
-    # Results that somebody computed for the joined file fit the whole.
+    # A nested contribution proves no particular row was in that file.
     r = runs(3, cd=[0.5])
     r.set_text("computed_from_version_id", b1.text("version_id"))
     r = saved(r, tmp_path / "r.gamut")
-    told = m.add_results(r, 3, tmp_path / "m3.gamut", missing="not observed")
+    out = tmp_path / "m3.gamut"
+    with pytest.raises(ExchangeError, match="assume_same_study") as refused_join:
+        m.add_results(r, 3, out, missing="not observed")
+    assert refused_join.value.rule == "R5" and not out.exists()
+    capfd.readouterr()
+    told = m.add_results(r, 3, out, missing="not observed", assume_same_study=True)
+    assert "which rows" in capfd.readouterr().err
     assert (told.values, told.repeated, told.compared) == (1, 1, 1)
     m3 = exchange.open_study(tmp_path / "m3.gamut")
     assert m3.text("added_version_ids").split("/") == [r.text("version_id"), b2.text("version_id"), b1.text("version_id")]
@@ -174,6 +180,23 @@ def test_a_revision_names_the_files_it_was_made_of(tmp_path):
     assert exchange.open_study(tmp_path / "m5.gamut").text("added_version_ids") == m4.text("added_version_ids")
 
 
+def test_added_file_is_not_evidence_of_row_membership(tmp_path):
+    a = saved(runs(1), tmp_path / "a")
+    b = saved(runs(2), tmp_path / "b")
+    a.create_revision(b, 2, tmp_path / "ab")
+    base = exchange.open_study(tmp_path / "ab")
+    out = tmp_path / "joined"
+    for row in (1, 2):
+        r = runs(row, cd=[0.7])
+        r.set_text("computed_from_version_id", b.text("version_id"))
+        with pytest.raises(ExchangeError, match="which rows") as e:
+            base.add_results(r, 3, out, missing="not observed")
+        assert e.value.rule == "R5" and not out.exists()
+    base.add_results(r, 3, out, missing="not observed", assume_same_study=True)
+    with gamut.open(out) as study:
+        assert np.isnan(study.values("cd", row_ids=1)) and study.values("cd", row_ids=2) == 0.7
+
+
 def test_results_of_an_ancestor_are_for_the_rows_it_had(tmp_path):
     a = saved(runs(1), tmp_path / "a.gamut")
     a.create_revision(runs(2), 2, tmp_path / "b.gamut")
@@ -184,8 +207,10 @@ def test_results_of_an_ancestor_are_for_the_rows_it_had(tmp_path):
         r.set_text("computed_from_version_id", a.text("version_id"))
         return r
 
-    with pytest.raises(ExchangeError, match="has no row ID 2"):
-        b.add_results(results(2), 3, tmp_path / "no.gamut", missing="failed")
+    for confirm in (False, True):
+        with pytest.raises(ExchangeError, match="has no row ID 2"):
+            b.add_results(results(2), 3, tmp_path / "no.gamut", missing="failed", assume_same_study=confirm)
+        assert not (tmp_path / "no.gamut").exists()
     b.add_results(results(1), 3, tmp_path / "c.gamut", missing="failed")
 
 

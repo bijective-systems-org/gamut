@@ -1028,8 +1028,10 @@ end
 Publishes revision `revision` of `base` at a new path with the results that
 another study, `results`, holds for some of its rows: quantities
 `base` lacks, and values it is missing. Nothing it holds changes. `results`
-names the study it was computed from in the text "computed_from_version_id";
-without it, `assume_same_study=true` is your word for it. `missing`, a reason code such
+names the study it was computed from in "computed_from_version_id".
+If that version is a contributor, unknown or absent, verify the rows and
+give `assume_same_study=true`. A known contradiction is still refused.
+`missing`, a reason code such
 as `NOT_OBSERVED`, says why a new quantity misses the rows `results` lacks.
 `status` gives rows of `results` another category of the status label. The texts and `notes` are those of
 the new file, as in [`create_revision`](@ref).

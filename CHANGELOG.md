@@ -18,6 +18,9 @@ can hardly want, they now say so; the list is under "What changed for existing p
 - `gamut.open(path, "a")` also adds runs to a `gamut/2` study. It picks up
   completed runs after an interruption. Check `study.row_ids` before
   continuing. Closing the study writes one revision for the new runs.
+- For late results, an entry in `added_version_ids` identifies a contributing
+  version. Verify its rows before confirming they belong to the study.
+  Gamut refuses rows outside an ancestor's recorded row count.
 - `gamut.open` opens a study of either format, and `print(study)` says what it
   holds, with the labels of its axes, its source and its notes.
 - `study.values(name)` reads any quantity, label or axis, for all rows or some, and

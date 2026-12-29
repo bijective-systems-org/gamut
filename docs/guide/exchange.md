@@ -63,9 +63,13 @@ The second argument is the number of the new revision.
   never replaced.
 - If the study has part of a run's field, give the whole field. The part that
   both have must agree, so that two runs are never mixed.
-- An unchanged copy of a study has the same `version_id`, so results computed
-  from a copy fit too. `assume_same_study=True` is your word for it where the
-  results name no version or another one.
+- An unchanged copy has the same `version_id`. For an earlier revision, Gamut
+  checks that each row already existed then.
+- When jobs were joined, `added_version_ids` lists their files. It cannot
+  tell you which job held row 102. Check the IDs in the original job file
+  before giving `assume_same_study=True`. You also need this confirmation
+  for results that name no version or an unknown one. It cannot override
+  a conflicting value or a row known to be absent.
 - Inputs and labels that both files hold must agree, and `added.compared`
   counts them. Repeat an input in the results, as here, and a mix-up of runs is
   refused. Without one, only the row ID says that the values are in the right

@@ -358,9 +358,15 @@ void Adding::check_belong() {
   }
   if (m.version_id == *from) return;
   const auto known = std::find(m.ancestors.begin(), m.ancestors.end(), *from);
-  // Of a file that was joined to the base, which has its rows.
+  // A contributor may have supplied a batch, results for a subset, or an
+  // earlier version of either. The file records no row membership for it.
   if (known == m.ancestors.end() &&
       std::find(m.added.begin(), m.added.end(), *from) != m.added.end()) {
+    const std::string why = "the results name version " + *from +
+        ", which contributed to the base. The base does not record which rows that version had";
+    need(options_.belong, "R5", why + ". Check the row IDs against that version, then give assume_same_study if they belong",
+         "computed_from_version_id");
+    out_.told.push_back(why + ". The results are added on your word");
     return;
   }
   // One that the base was made from, for instance to correct it: what was kept

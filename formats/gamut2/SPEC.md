@@ -2161,10 +2161,13 @@ revision is marked.
 cannot show it: two studies of the same design have them too.
 
 - The results file names the study it was computed from in
-  `computed_from_version_id`, and that is the base's `version_id`, one of
-  its `ancestor_version_ids` or one of its `added_version_ids`. For an ancestor its rows are rows that this version had: the first
-  of the base up to its count in `ancestor_row_counts`. For an added version
-  no count is kept, and nothing checks which of the rows it had.
+  `computed_from_version_id`. The base's `version_id` covers all its rows.
+  An identifier in `ancestor_version_ids` covers only the first rows up to
+  its count in `ancestor_row_counts`. A row outside that prefix is refused
+  even if the caller states that the files belong together.
+- An identifier in `added_version_ids` establishes a contribution. The file
+  does not say which rows that version held. The caller must confirm that
+  the results belong to the base. This library reports that confirmation.
 - Without `computed_from_version_id`, or with another id, the operation is refused unless the
   caller states that the files belong together. Examples are results for a study that was corrected
   since, whose old version stands in `derived_from_version_ids`, and for one that went through a file for

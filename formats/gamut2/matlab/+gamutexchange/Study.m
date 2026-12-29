@@ -334,8 +334,9 @@ classdef Study < gamut.internal.Reads & gamut.internal.Columns
             %   gamutexchange.Study or gamut.OpenStudy, holds for some of its
             %   rows: quantities this study lacks, and values it is missing.
             %   Nothing it holds changes. results names the study it was
-            %   computed from in the text computed_from_version_id; without
-            %   it, 'assumeSameStudy', true is your word for it. 'missing' is the
+            %   computed from in computed_from_version_id. If that version is a
+            %   contributor, unknown or absent, verify the rows and give
+            %   assumeSameStudy=true. Gamut still refuses contradictions. 'missing' is the
             %   reason code, 1 to 5, why a new quantity misses the rows that
             %   results lacks. 'status' gives rows of results another
             %   category of the status label, an n x 2 cell array of int64
