@@ -2673,13 +2673,15 @@ than the query says. This library refuses the request (P2), and the caller can a
 for the contract's. It reports, and on request refuses, what a person
 should look at: inputs outside the contract's bounds, declared inputs and
 constants of the query that the contract does not know or gives as results, constants of the contract that the query
-does not state, a standard deviation, quantile or derivative that the query gives of an input, reference shapes that differ, long names and
+does not state, a standard deviation, quantile or derivative that the query gives of an input (even under the name of a model output), reference shapes that differ, long names and
 descriptions that differ or that only the query gives, those of the results' supports and axes included, what
 only one of the two says of a frame, of the frame of a support or of what an input
 was made with, and what the caller asked to pass over. It also reports, and never refuses, the status of the requested rows, inputs
 that are results in the query, since what one model computes another can take, long names and descriptions that only
 the contract gives, its note, and results that the query holds under the
 names of the contract's with other units, another place or other words.
+For these independent results, the report includes long names and
+descriptions given by only one side, in either direction.
 It reports unused categorical row labels and compares independent results
 by vector and direction even when the columns have other names. A
 difference in the reference values of a measurement is reported when

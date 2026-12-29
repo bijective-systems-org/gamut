@@ -1396,8 +1396,12 @@ def test_a_question_says_what_a_model_leaves_out(tmp_path):
     std = {"mach_std": {"units": "1", "of": "mach", "statistic": "std"}}
     assert 'constants "area"' in ask("no_area").remarks()[0]
     refused('constants "area"', ask, "no_area2", strict=True)
-    assert "how certain" in ask("std", constants=area, results=std, role="result").remarks()[0]
-    refused("how certain", ask, "std2", constants=area, results=std, role="result", strict=True)
+    # Its relationship to mach matters even when the model computes a
+    # different quantity under this name.
+    for column in ("mach_std", "cl"):
+        values = {column: std["mach_std"]}
+        assert "how certain" in ask(column, constants=area, results=values, role="result").remarks()[0]
+        refused("how certain", ask, column + "2", constants=area, results=values, role="result", strict=True)
     # What one model computed another can take, so this is told and not refused.
     assert "are results" in ask("chain", role="result", constants=area, strict=True).remarks()[0]
     regime = exchange.new_study()
@@ -1465,17 +1469,23 @@ def test_a_result_of_the_query_under_the_name_of_the_models(tmp_path):
     """It does not enter the answer, so it is told and never refused."""
     s = exchange.new_study()
     s.add_quantity("a", "1", np.empty(0)), s.declare_input("a", "condition", (0.0, 5.0)), s.add_quantity("cl", "1", np.empty(0))
-    s.set_description("cl", "Positive up."), s.set_text("note", "All pressures\nare gauge.")
+    s.set_text("note", "All pressures\nare gauge.")
+    s.create_contract("bare", 1, [exchange.Operation("o", "t", ["a"], {"cl": "cl"}, {})], tmp_path / "bare")
+    s.set_description("cl", "Positive up.")
     s.create_contract("m", 1, [exchange.Operation("o", "t", ["a"], {"cl": "cl"}, {})], tmp_path / "m")
     m = exchange.open_contract(tmp_path / "m")
 
-    def remarks(name, **cl):
+    def remarks(name, model=m, **cl):
         with gamut.create(tmp_path / name, format="gamut/2", inputs={"a": {"units": "1", "role": "condition"}}, results={"cl": cl}) as q:
             q.add_run({"a": 1.0, "cl": 2.0})
-        return m.prepare_request(exchange.open_study(tmp_path / name), np.array([0]), "r", 1, strict=True).remarks()
+        return model.prepare_request(exchange.open_study(tmp_path / name), np.array([0]), "r", 1, strict=True).remarks()
 
     note = 'the model has the note "All pressures are gauge."; the prediction does not have it'
-    assert remarks("same", units="1", description="Positive up.") == remarks("plain", units="1") == [note]
+    bare = exchange.open_contract(tmp_path / "bare")
+    assert remarks("same", units="1", description="Positive up.") == remarks("neither", bare, units="1") == [note]
+    assert remarks("plain", units="1") == ['only the model gives "cl" the description "Positive up."', note]
+    assert remarks("shown", bare, units="1", description="Positive down.") == [
+        'only the query gives "cl" the description "Positive down."', note]
     for name, cl, how in (("units", {"units": "N", "description": "Positive up."}, 'in "N" and not "1"'),
                           ("words", {"units": "1", "description": "Positive down."}, 'with the description "Positive down." and not "Positive up."')):
         assert remarks(name, **cl) == [f'the query has results under the names of the model\'s that are something else there: "cl" ({how})', note]

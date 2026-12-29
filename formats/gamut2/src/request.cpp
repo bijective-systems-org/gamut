@@ -624,13 +624,15 @@ void unknown(const Study& layout, const Study& inputs, const Study& query,
         computed += (computed.empty() ? "" : ", ") + quoted(q.name);
       }
     }
-    if (known == nullptr && !q.relation.empty() && inputs.find_quantity(q.relation.of) != nullptr) {
-      beside += (beside.empty() ? "" : ", ") + quoted(q.name);
-    }
-    if (inputs.find_quantity(q.name) != nullptr && !q.relation.empty()) {
+    // A result can describe a model input even when its own name
+    // happens to match an unrelated output of the model.
+    if (q.relation.empty()) continue;
+    if (inputs.find_quantity(q.name) != nullptr) {
       out.push_back(quantity_path(q.name) + " is the " +
                     (q.relation.statistic.empty() ? "derivative" : q.relation.statistic) + " of " +
                     quoted(q.relation.of) + " in the query, which the prediction does not say");
+    } else if (inputs.find_quantity(q.relation.of) != nullptr) {
+      beside += (beside.empty() ? "" : ", ") + quoted(q.name);
     }
   }
   for (const RowLabel& l : query.labels) {
@@ -711,7 +713,8 @@ void say_words(const Study& query, const Study& layout, const Study& inputs, std
 
 // What the query declares otherwise of `want` than the model, all that a declaration can say but words
 // that one alone gives; or "".
-std::string said_otherwise(const Study& query, const Quantity& got, const Study& layout, const Quantity& want) {
+std::string said_otherwise(const Study& query, const Quantity& got, const Study& layout, const Quantity& want,
+                           Words& words) {
   std::string how;
   const auto differs = [&](const std::string& what) { how += (how.empty() ? "" : ", ") + what; };
   if (got.units != want.units) differs("in " + quoted(got.units) + " and not " + quoted(want.units));
@@ -730,14 +733,18 @@ std::string said_otherwise(const Study& query, const Quantity& got, const Study&
   }
   if (!(got.relation == want.relation)) differs("another statistic or derivative, or none");
   if (got.reference_values != want.reference_values) differs("made with " + made_with(got) + " and not " + made_with(want));
-  Words words;
-  words.compare(got.shown, want.shown, "", "");
-  for (const Words::Said& w : words.other) differs("with the " + w.what + " " + quoted(w.first) + " and not " + quoted(w.second));
+  const auto before = words.other.size();
+  words.compare(got.shown, want.shown, quantity_path(want.name), want.name);
+  for (std::size_t i = before; i < words.other.size(); ++i) {
+    const auto& w = words.other[i];
+    differs("with the " + w.what + " " + quoted(w.first) + " and not " + quoted(w.second));
+  }
   return how;
 }
 
 // Measurements can be compared with the answers without entering them.
-std::string other_results(const ContractView& model, const Study& query) {
+void other_results(const ContractView& model, const Study& query, const std::set<std::string>& checked,
+                   std::vector<std::string>& beside) {
   std::vector<std::string> names;
   std::set<std::string> vectors;
   bool renamed = false;
@@ -756,7 +763,15 @@ std::string other_results(const ContractView& model, const Study& query) {
         }
       }
       if (got == nullptr || got->association == Association::Constant) continue;   // unknown() tells of that
-      const std::string how = said_otherwise(query, *got, model.layout, want);
+      if (checked.count(want.name)) continue;   // already compared as a dependency of an input or frame
+      Words words;
+      const std::string how = said_otherwise(query, *got, model.layout, want, words);
+      for (const auto& w : words.first) {
+        beside.push_back("only the query gives " + quoted(got->name) + " the " + w.what + " " + shown_text(w.first));
+      }
+      for (const auto& w : words.second) {
+        beside.push_back("only the model gives " + quoted(want.name) + " the " + w.what + " " + shown_text(w.second));
+      }
       if (how.empty() && !paired.conflict) continue;
       const bool other = got->name != want.name;
       renamed = renamed || other || paired.conflict;
@@ -764,9 +779,10 @@ std::string other_results(const ContractView& model, const Study& query) {
                       (paired.conflict ? "column names and directions disagree" : how) + ")");
     }
   }
-  if (names.empty()) return "";
-  if (renamed) return "the query and the model describe their results differently: " + listed(names);
-  return "the query has results under the names of the model's that are something else there: " + listed(names);
+  if (names.empty()) return;
+  beside.push_back((renamed ? "the query and the model describe their results differently: "
+                            : "the query has results under the names of the model's that are something else there: ") +
+                   listed(names));
 }
 
 // How many of the requested rows each status of the query's has, empty
@@ -935,16 +951,13 @@ Request::Request(const ContractView& model, const Study& query,
   // Never refused, by strict either.
   std::vector<std::string> beside;
   say_words(query, layout, inputs_, told, beside);
-  take_meaning(layout, query, rows, told, beside);
+  take_meaning(model, query, rows, told, beside);
   need(!how.strict || told.empty(), "P2",
        (told.empty() ? std::string() : told.front()) +
            (told.size() > 1 ? ", the first of " + count(told.size()) + " remarks" : ""),
        "");
   for (std::string& r : remarks_) r += "; the prediction has the model's";
   remarks_.insert(remarks_.end(), told.begin(), told.end());
-  // The answers are what the model says they are, whatever the query holds beside them.
-  const std::string others = other_results(model, query);
-  if (!others.empty()) beside.push_back(others);
   std::vector<std::string> unused;
   for (const RowLabel& label : query.labels) {
     if (label.role == kCategoricalRole && !layout.find_label(label.name)) unused.push_back(quoted(label.name));
@@ -1000,8 +1013,9 @@ Request::Request(const ContractView& model, const Study& query,
   }
 }
 
-void Request::take_meaning(const Study& layout, const Study& query, const std::vector<std::int64_t>& rows,
+void Request::take_meaning(const ContractView& contract, const Study& query, const std::vector<std::int64_t>& rows,
                            std::vector<std::string>& told, std::vector<std::string>& beside) {
+  const Study& layout = contract.layout;
   References required, dependencies;
   // Follow both declarations. A query can use different names for the
   // components of a vector. Keep model names as keys for the answers.
@@ -1043,6 +1057,7 @@ void Request::take_meaning(const Study& layout, const Study& query, const std::v
   Words words;
   std::vector<std::string> others;
   dependencies.insert(required.begin(), required.end());
+  std::set<std::string> checked;
   const auto remember = [&](const Quantity& model, Basis& basis) {
     const std::string& name = model.name;
     if (inputs_.find_quantity(name)) {
@@ -1055,9 +1070,8 @@ void Request::take_meaning(const Study& layout, const Study& query, const std::v
     const bool needed = basis.required;
     need(!needed || !paired.conflict, "P2", quantity_path(name) +
              ": its column name and vector direction identify different components in the query", quantity_path(name));
-    if (needed) {
-      const std::string how = said_otherwise(query, *theirs, layout, model);
-      words.compare(theirs->shown, model.shown, quantity_path(name), name);
+    if (needed && checked.insert(name).second) {
+      const std::string how = said_otherwise(query, *theirs, layout, model, words);
       if (!how.empty()) others.push_back(quoted(name) + " (" + how + ")");
     }
     // The independent observation's declaration is reported by other_results.
@@ -1090,6 +1104,7 @@ void Request::take_meaning(const Study& layout, const Study& query, const std::v
   }
   if (!words.first.empty()) told.push_back(said_by_one("the query", words.first, "the prediction does not have it"));
   if (!words.second.empty()) beside.push_back(said_by_one("the model", words.second, "check that the query means the same"));
+  other_results(contract, query, checked, beside);
 }
 
 std::string Request::other_meaning(const Study& answered) const {

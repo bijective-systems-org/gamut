@@ -87,9 +87,8 @@ def model(d, first, second):
 
 
 # The request uses nothing else of a query (SPEC.md 8.1), and the prediction has none of these texts.
-# What it holds under the name of a result is told where it is something else, and no words of one side make it that.
 IGNORED = {"title", "license", "references", "source", "keyed note", "bounds", "round_bits",
-           *(f"{what} of {thing}" for what in ("long name", "description") for thing in (*UNUSED, "cl", "p"))}
+           *(f"{what} of {thing}" for what in ("long name", "description") for thing in UNUSED)}
 
 
 @pytest.mark.parametrize("ask", [revision, results, model])

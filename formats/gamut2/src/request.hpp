@@ -192,7 +192,7 @@ class Request {
 
  private:
   // What the query states for the requested rows and the model computes, of what values depend on.
-  void take_meaning(const Study& layout, const Study& query, const std::vector<std::int64_t>& rows, std::vector<std::string>& told,
+  void take_meaning(const ContractView& contract, const Study& query, const std::vector<std::int64_t>& rows, std::vector<std::string>& told,
                     std::vector<std::string>& beside);
 
   struct Stated {
