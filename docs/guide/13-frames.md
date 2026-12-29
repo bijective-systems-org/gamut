@@ -962,6 +962,14 @@ rows, even if the axis components have different column names. With
 `strict=True`, a missing direction in a supplied column or a difference
 beyond rounding stops publication. Check the row ID in the message.
 
+For a frame origin or a moment center, even a small difference in
+position counts. If the model puts a point at 405 m and the query
+puts it at 400 m, moving the map origin several thousand kilometres
+away still leaves a 5 m difference. If an input or a frame the model
+uses depends on that point, `strict=True` stops publication. If only
+an independent measurement depends on it, Gamut reports the difference
+and leaves the comparison to you.
+
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/13_frames.py),
 [MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/frames.m),
 [Julia](https://github.com/bijective-systems-org/gamut/blob/main/examples/julia/frames.jl),

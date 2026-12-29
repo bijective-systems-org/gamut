@@ -33,6 +33,11 @@ Check the combined file against the list of jobs. For a group label
 called `member`, `study.values("member")` gives its names in row order.
 Gamut cannot tell that a job was left out.
 
+A run can contain a moment but lack the point it was measured about.
+If the study names that point and its coordinates are missing, Gamut
+keeps the moment and reports the number of affected runs and an example
+row ID. Check the missing coordinates before comparing those moments.
+
 Use [`create_revision`](exchange.md#add-runs) to keep the base at its original
 path or to supply updated notes. To fill in results for existing rows,
 use [`add_results`](exchange.md#add-results-that-arrive-later).

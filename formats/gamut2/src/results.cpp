@@ -281,8 +281,6 @@ class Adding {
   std::set<std::string> under_;   // fields that the base has on positions that arrive now
   // The components of one vector in a row, and what describes them, are of one result.
   void check_together() const;
-  // Whether the base has any value of `q` in the row `r`, and with `where`, one wherever that has one there.
-  bool has_values(const Quantity& q, std::size_t r, const Quantity* where = nullptr) const;
   // Whether the results leave out a value of `q` that the base has in the row `r`.
   bool leaves(const Quantity& q, std::size_t r) const;
   void tell_reasons();
@@ -991,40 +989,8 @@ void Adding::check_shapes() {
 
 bool Adding::leaves(const Quantity& q, std::size_t r) const {
   const auto theirs = given_.find(q.name);
-  return theirs != given_.end() ? std::binary_search(theirs->second.leaves.begin(), theirs->second.leaves.end(), r) : has_values(q, r);
-}
-
-bool Adding::has_values(const Quantity& q, std::size_t r, const Quantity* where) const {
-  if (q.association == Association::Constant) return false;
-  const QuantityShape shape = shape_of(base_, q);
-  std::size_t first = r, end = r + 1, width = static_cast<std::size_t>(shape.trailing(1).values());
-  const Support* s = q.support.empty() ? nullptr : base_.find_support(q.support);
-  if (s != nullptr && s->changing()) {
-    const Array<std::int64_t>& offsets = q.association == Association::Cell ? s->cells->row_offsets : s->row_offsets;
-    first = static_cast<std::size_t>(offsets[r]);
-    end = static_cast<std::size_t>(offsets[r + 1]);
-    width = static_cast<std::size_t>(shape.trailing(shape.dims.size() - q.axes.size()).values());
-  }
-  if (q.reasons.empty()) return first * width != end * width;
-  Window<std::uint8_t> codes(q.reasons);
-  if (where != nullptr) {        // of the same shape
-    Window<std::uint8_t> others(where->reasons);
-    for (std::size_t at = first * width; at < end * width;) {
-      const std::size_t n = std::min(end * width - at, std::size_t(1) << 18);
-      const std::uint8_t *c = codes.at(at, n), *o = where->reasons.empty() ? nullptr : others.at(at, n);
-      for (std::size_t k = 0; k < n; ++k) {
-        if (c[k] != kPresent && (o == nullptr || o[k] == kPresent)) return false;
-      }
-      at += n;
-    }
-  }
-  for (std::size_t at = first * width; at < end * width;) {
-    const std::size_t n = std::min(end * width - at, std::size_t(1) << 18);
-    const std::uint8_t* c = codes.at(at, n);
-    if (std::find(c, c + n, kPresent) != c + n) return true;
-    at += n;
-  }
-  return false;
+  return theirs != given_.end() ? std::binary_search(theirs->second.leaves.begin(), theirs->second.leaves.end(), r)
+                                : RowPresence(base_, q).present(r);
 }
 
 void Adding::check_together() const {
@@ -1074,7 +1040,7 @@ void Adding::check_together() const {
       const bool siblings = !mates && !q.relation.empty() && !other->relation.empty();
       const Quantity* of = siblings ? base_.find_quantity(q.relation.of) : nullptr;
       for (const std::size_t r : given.fills) {
-        if (!leaves(*other, r) || (of != nullptr && has_values(*of, r, other) && !leaves(*of, r))) continue;
+        if (!leaves(*other, r) || (of != nullptr && RowPresence(base_, *of).present(r, other) && !leaves(*of, r))) continue;
         need(false, "R5",
              quantity_path(name) + ": the results give it in row ID " + format_i64(base_.rows[r]) + " and leave out values of " +
                  quantity_path(other->name) + " that the base has there. " +
@@ -1089,10 +1055,6 @@ void Adding::check_together() const {
 }
 
 void Adding::check_places() const {
-  // Whether row `r` of `s` has a shape of its own.
-  const auto shaped = [](const Support& s, std::size_t r) {
-    return s.moving() || (s.changing() && s.row_offsets[r + 1] != s.row_offsets[r]);
-  };
   const auto refuse = [&](const std::string& given, const std::string& left, std::size_t r, const std::string& mesh, const std::string& of) {
     throw Error("R5",
                 given + ": the results give it in row ID " + format_i64(base_.rows[r]) + " and leave out " + left + " that the base has there. " +
@@ -1105,7 +1067,7 @@ void Adding::check_places() const {
       const auto given = given_.find(of);
       if (given == given_.end()) continue;
       for (const std::size_t r : given->second.fills) {
-        if (shaped(s, r)) refuse(quantity_path(of), support_path(s.name), r, s.name, of);
+        if (s.has_row_shape(r)) refuse(quantity_path(of), support_path(s.name), r, s.name, of);
       }
     }
   }
@@ -1114,7 +1076,7 @@ void Adding::check_places() const {
     for (const std::string& of : depends_on(results_, s)) {
       const Quantity* mine = base_.find_quantity(of);
       for (std::size_t r = 0; mine != nullptr && r < row_of_.size(); ++r) {
-        if (shaped(s, r) && leaves(*mine, row_of_[r])) refuse(support_path(s.name), "values of " + quantity_path(of), row_of_[r], s.name, of);
+        if (s.has_row_shape(r) && leaves(*mine, row_of_[r])) refuse(support_path(s.name), "values of " + quantity_path(of), row_of_[r], s.name, of);
       }
     }
   }

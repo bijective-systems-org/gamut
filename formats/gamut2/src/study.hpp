@@ -322,6 +322,10 @@ struct Support {
   bool position_fields() const { return kind == SupportKind::PositionFields; }
   // Its rows select instances of a catalog.
   bool selecting() const { return changing() || moving(); }
+  // A shape supplied for this row, even when it carries no field.
+  bool has_row_shape(std::size_t r) const {
+    return moving() || (changing() && row_offsets[r + 1] != row_offsets[r]);
+  }
   // `points` holds one position per site, the same for every row.
   bool one_shape() const { return fixed() || (position_fields() && reference); }
   bool changing() const { return kind == SupportKind::Changing; }

@@ -2066,6 +2066,12 @@ version ids of section 2.4.1.
   the input without a plane contributes zeros. A quantity complete in both
   inputs has none. The inputs need not agree on which quantities miss
   values.
+- **3.1** A batch may include a value without all the components of
+  an axis, origin or reference value that it depends on (section 6.4).
+  This library reports each such reference by name, the number of
+  affected batch rows and one example. Count a row once per reference,
+  even if several components are missing or several values depend on it.
+  A row in which all the dependent values are missing does not count.
 
 A new row may hold exactly the values of an existing one: rows are told
 apart by ID, never by value.
@@ -2556,14 +2562,26 @@ names another rule.
   or a reference value the constants so named by number, with the same
   element type, units, direction and frame. A name that is a constant in the one and varies by row in
   the other is a difference, as are two descriptions of one frame. No option of the request excuses one.
-  What only one of the two states is reported, as is a frame that only one of them describes, or neither. What the model computes and an input or a frame depends on (section 6.4), such as an axis, an origin or a reference
-  value that varies by row, is compared with what the query states for it when the prediction is made. A difference
-  in a row is reported when the length of the difference exceeds 1e-6 times
-  the larger length. For scalars use absolute values. Zero agrees only with
-  zero. The comparison uses the components present in that row. A row
+  What only one of the two states is reported, as is a frame that only one of them describes, or neither.
+  When publishing a prediction, compare the values the model computes
+  with those the query gives for the same rows. This applies to what
+  an input depends on (section 6.4) and to each shared frame that places
+  a support or a quantity of the model, including its parents. For an
+  origin or axis supplied in part as input, compare the rest of that
+  vector too. An unused frame alone does not make a result an input.
+
+  For an origin or a reference named by `moment_center`, report any
+  numerical difference. Positive and negative zero agree. Compare
+  integers without rounding them to floating point. For other references
+  and for directions, report a difference when its length exceeds 1e-6
+  times the larger length. For scalars use absolute values. Zero agrees
+  only with zero. Use the components present in that row. A row
   missing any component is reported separately, even when the available
   components agree. The library reports the counts and a row of largest
-  relative difference. A reference that names a single component uses
+  difference, absolute for positions and relative for other values.
+  The library ranks distances in float64, reporting the first tied
+  row in request order. This rounding never decides position equality.
+  A reference that names a single component uses
   that scalar alone, even if a measurement refers to its whole vector.
   Strict mode refuses either a missing value or a
   difference outside this tolerance. The absence of the whole column

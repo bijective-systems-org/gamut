@@ -10,6 +10,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "study.hpp"
@@ -100,6 +101,9 @@ std::set<std::string> directions_of(const Study& study, const std::string& name)
 std::string effective_frame(const Study& study, const Quantity& q);
 // The frame without a parent that `frame` leads to; both are of the study.
 const Frame& root_of(const Study& study, const std::string& frame);
+// Frames that place a support or a quantity, including their parents,
+// in first-use order.
+std::vector<const Frame*> frames_in_use(const Study& study);
 // The names of all quantities that `q` depends on for its meaning, however many steps away: what it was
 // made with, the origins and axes of its frame, of that of its mesh and of their parents, for one that
 // describes another what that and what it is a derivative by depend on, for an axis or an origin those that share its frame, and what
@@ -110,8 +114,12 @@ std::set<std::string> depends_on(const Study& study, const Support& s);
 
 // The declarations used to interpret a quantity. Keep a reference to one
 // component distinct from a reference to its vector. A frame that merely
-// uses the quantity need not participate in a model request.
-std::set<std::string> references_of(const Study& study, const Quantity& q);
+// uses the quantity need not participate in a model request. A use as a
+// position belongs to the declaration that names it, not to every use.
+enum class ReferenceKind { Value, Position };
+using References = std::set<std::pair<std::string, ReferenceKind>>;
+References references_of(const Study& study, const Quantity& q);
+References references_of(const Study& study, const Support& s);
 
 // How far two numbers for one thing may be apart, of the length of the vector in one row: what rounding to
 // six decimals and another order of the same operations make.

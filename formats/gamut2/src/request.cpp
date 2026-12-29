@@ -556,6 +556,23 @@ int side(std::int64_t v, double lower, double upper) {
   return 0;
 }
 
+// Subtract before rounding. Two neighbouring int64 coordinates can have
+// the same double representation, even if only one came from an integer.
+template <class A, class B>
+double coordinate_delta(A a, B b) {
+  if constexpr (std::is_integral_v<A> && std::is_integral_v<B>) {
+    if ((a < 0) == (b < 0)) return static_cast<double>(a - b);
+  } else if constexpr (std::is_integral_v<A>) {
+    // Translate by a nearby integer that double represents exactly.
+    // A signed 64-bit magnitude has at most 10 bits beyond its 53.
+    const auto origin = a - a % 1024;
+    return (static_cast<double>(origin) - static_cast<double>(b)) + static_cast<double>(a - origin);
+  } else if constexpr (std::is_integral_v<B>) {
+    return -coordinate_delta(b, a);
+  }
+  return static_cast<double>(a) - static_cast<double>(b);
+}
+
 // The inputs whose values lie outside the model's bounds.
 void outside(const Study& inputs, std::vector<std::string>& out) {
   for (const Quantity& q : inputs.quantities) {
@@ -988,18 +1005,18 @@ Request::Request(const ContractView& model, const Study& query,
 
 void Request::take_meaning(const Study& layout, const Study& query, const std::vector<std::int64_t>& rows,
                            std::vector<std::string>& told, std::vector<std::string>& beside) {
-  std::set<std::string> required, dependencies;
+  References required, dependencies;
   // Follow both declarations. A query can use different names for the
   // components of a vector. Keep model names as keys for the answers.
-  const auto follow = [&](const Quantity& q, const Quantity* got, std::set<std::string>& names) {
+  const auto follow = [&](const Quantity& q, const Quantity* got, References& names) {
     names.merge(references_of(layout, q));
     if (!got) return;
-    for (const std::string& other : references_of(query, *got)) {
+    for (const auto& [other, kind] : references_of(query, *got)) {
       if (const Quantity* column = query.find_quantity(other)) {
         const auto back = partner(*column, query, layout);
-        if (back.column) names.insert(back.column->name);
+        if (back.column) names.emplace(back.column->name, kind);
       } else {
-        names.insert(other);
+        names.emplace(other, kind);
       }
     }
   };
@@ -1008,12 +1025,19 @@ void Request::take_meaning(const Study& layout, const Study& query, const std::v
     if (inputs_.find_quantity(q.name)) follow(q, got, required);
     else if (got) follow(q, got, dependencies);
   }
+  const auto used = frames_in_use(layout);
   for (const Frame& f : layout.frames) {
-    if (!query.find_frame(f.name)) continue;
+    const bool shared = query.find_frame(f.name) && std::find(used.begin(), used.end(), &f) != used.end();
     for (const std::string* part : {&f.origin, &f.axes[0], &f.axes[1], &f.axes[2]}) {
       if (part->empty() || *part == kSameAsParent) continue;
-      required.insert(*part);
-      for (const Quantity* q : named_by(layout, *part)) {
+      // An unused frame does not turn a predicted position into an
+      // input. A vector supplied in part as input still binds as a whole.
+      const auto components = named_by(layout, *part);
+      if (!shared && std::none_of(components.begin(), components.end(), [&](const Quantity* q) {
+            return inputs_.find_quantity(q->name) != nullptr;
+          })) continue;
+      required.emplace(*part, part == &f.origin ? ReferenceKind::Position : ReferenceKind::Value);
+      for (const Quantity* q : components) {
         follow(*q, partner(*q, layout, query).column, required);
       }
     }
@@ -1048,20 +1072,21 @@ void Request::take_meaning(const Study& layout, const Study& query, const std::v
     if (stated_.count(name)) return;
     Stated& stated = stated_[name];
     stated.name = theirs->name;
-    stated.values.reserve(at.size());
-    theirs->values.visit([&](const auto& values) {
-      for (const std::size_t r : at) stated.values.push_back(static_cast<double>(values[r]));
-    });
+    stated.values = take_rows({&model, theirs, 1}, at);
     if (!theirs->reasons.empty()) {
       stated.reasons.reserve(at.size());
       for (const std::size_t r : at) stated.reasons.push_back(theirs->reasons[r]);
     }
   };
-  for (const auto& name : dependencies) {
+  for (const auto& ref : dependencies) {
     Basis basis;
-    basis.required = required.count(name) != 0;
-    for (const auto* q : named_by(layout, name)) remember(*q, basis);
-    if (!basis.parts.empty()) meaning_.emplace(name, std::move(basis));
+    basis.required = required.count(ref) != 0;
+    basis.position = ref.second == ReferenceKind::Position;
+    // An exact check also covers rounding for the same use. A measured
+    // position alone must never tighten a check on a model input.
+    if (!basis.position && (basis.required ? required : dependencies).count({ref.first, ReferenceKind::Position})) continue;
+    for (const auto* q : named_by(layout, ref.first)) remember(*q, basis);
+    if (!basis.parts.empty()) meaning_.push_back(std::move(basis));
   }
   if (!others.empty()) {
     told.push_back("inputs or frames depend on what the model computes and the query says to be something else: " + listed(others));
@@ -1072,17 +1097,29 @@ void Request::take_meaning(const Study& layout, const Study& query, const std::v
 
 std::string Request::other_meaning(const Study& answered) const {
   std::vector<std::string> required, measured;
-  for (const auto& entry : meaning_) {
-    const auto& basis = entry.second;
+  for (const auto& basis : meaning_) {
     auto& issues = basis.required ? required : measured;
     struct Column {
       const Stated& from;
       const QuantityValues& computed;
       std::string which;
+
+      double delta(std::size_t r) const {
+        return from.values.visit([&](const auto& a) {
+          return computed.visit([&](const auto& b) { return coordinate_delta(a[r], b[r]); });
+        });
+      }
+
+      std::string describe(std::size_t r) const {
+        const auto number = [r](const auto& values) { return shown(values[r]); };
+        return which + " " + from.values.visit(number) + " and " + computed.visit(number);
+      }
     };
     std::vector<Column> columns;
     std::vector<const QuantityValues*> inputs;
-    for (const auto& name : basis.inputs) inputs.push_back(&answered.find_quantity(name)->values);
+    if (!basis.position) {
+      for (const auto& name : basis.inputs) inputs.push_back(&answered.find_quantity(name)->values);
+    }
     for (const auto& name : basis.parts) {
       const auto& part = stated_.at(name);
       const std::string which = name == part.name ? quoted(name) : quoted(part.name) + " and " + quoted(name);
@@ -1103,33 +1140,36 @@ std::string Request::other_meaning(const Study& answered) const {
         model.push_back(value);
       }
       bool incomplete = false;
-      for (const auto& [part, computed, which] : columns) {
-        const double theirs = part.values[r];
+      double distance = 0;
+      for (const auto& column : columns) {
+        const Stated& part = column.from;
+        const double theirs = part.values.visit([&](const auto& v) { return static_cast<double>(v[r]); });
         if (std::isnan(theirs)) {
           incomplete = true;
           if (absent.empty()) {
             const auto reason = part.reasons.empty() ? kUnspecified : part.reasons[r];
-            absent = which + " is " + reason_name(reason) + " in the query in row ID " + format_i64(answered.rows[r]);
+            absent = column.which + " is " + reason_name(reason) + " in the query in row ID " + format_i64(answered.rows[r]);
           }
           continue;
         }
-        stated.push_back(theirs);
-        model.push_back(computed.visit([&](const auto& v) { return static_cast<double>(v[r]); }));
+        if (basis.position) {
+          distance = std::hypot(distance, column.delta(r));
+        } else {
+          stated.push_back(theirs);
+          model.push_back(column.computed.visit([&](const auto& v) { return static_cast<double>(v[r]); }));
+        }
       }
       if (incomplete) ++missing;
-      const double difference = relative_difference(stated, model);
-      if (difference <= kRounding) continue;
+      const double difference = basis.position ? distance : relative_difference(stated, model);
+      if (difference <= (basis.position ? 0 : kRounding)) continue;
       ++different;
       if (difference > largest) {
         largest = difference;
         std::string both;
-        std::size_t k = inputs.size();
         for (const auto& column : columns) {
-          if (std::isnan(column.from.values[r])) continue;
-          if (stated[k] != model[k]) {
-            both += (both.empty() ? "" : ", ") + column.which + " " + shown(stated[k]) + " and " + shown(model[k]);
-          }
-          ++k;
+          const double delta = column.delta(r);
+          if (std::isnan(delta) || delta == 0) continue;
+          both += (both.empty() ? "" : ", ") + column.describe(r);
         }
         worst = both + " in row ID " + format_i64(answered.rows[r]);
       }

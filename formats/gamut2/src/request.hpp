@@ -197,14 +197,15 @@ class Request {
 
   struct Stated {
     std::string name;
-    std::vector<double> values;
+    QuantityValues values;
     std::vector<std::uint8_t> reasons;
   };
   struct Basis {
     bool required = false;
+    bool position = false;
     std::set<std::string> inputs, parts;
   };
-  std::map<std::string, Basis> meaning_;   // each named reference has its own comparison
+  std::vector<Basis> meaning_;   // one comparison per reference and use
   std::map<std::string, Stated> stated_;  // selected values once per model column
   bool strict_ = false;
   Identity identity_;

@@ -716,14 +716,16 @@ def test_a_model_and_a_query_with_other_axes(tmp_path, capfd):
         ask("other-axis", lift=axes, along="y")()
 
 
-def test_the_basis_of_an_independent_measurement_is_compared(tmp_path, capfd):
+@pytest.mark.parametrize("query_only", [False, True])
+def test_the_basis_of_an_independent_measurement_is_compared(tmp_path, capfd, query_only):
     def declare(s, n, direction):
         s.set_rows(np.arange(n))
         s.add_frame("body", "x aft, z up")
         s.add_quantity("fuel", "kg", np.ones(n), role="condition", lower=0., upper=20.)
-        s.add_quantity("cg", "m", np.array([[3., 0., 0.]] * n).reshape(n, 3), role="result", vector=XYZ, frame="body")
+        center = [500000., 5300000., 400.] if query_only else [3., 0., 0.]
+        s.add_quantity("cg", "m", np.array([center] * n).reshape(n, 3), role="result", vector=XYZ, frame="body")
         s.add_quantity("moment", "N m", np.ones((n, 3)), role="result", vector=XYZ, frame="body",
-                       reference_values={"moment_center": "cg"})
+                       reference_values={"moment_center": "cg"} if n or not query_only else {})
         s.add_quantity("force", "N", np.ones((n, 3)), role="result", vector=["x", "y", direction], frame="body")
 
     with exchange.new_study() as layout:
@@ -743,13 +745,15 @@ def test_the_basis_of_an_independent_measurement_is_compared(tmp_path, capfd):
         assert "force" in remarks and "-z" in remarks and "flaps" in remarks
         capfd.readouterr()
         values = {"cg_x": [1., 3.], "cg_y": [0., 0.], "cg_z": [0., 0.]}
+        if query_only:
+            values = {"cg_x": [500000.] * 2, "cg_y": [5300000.] * 2, "cg_z": [405., 400.]}
         request.publish(request.rows(), [exchange.Answer(e.result, e.units, e.dimensions, None,
                                                         np.array(values.get(e.result, [9., 9.]))) for e in request.expected()],
                         tmp_path / "prediction")
         notice = capfd.readouterr().err
-        assert "cg_x" in notice and "row ID 1" in notice and "row ID 0" not in notice
+        assert ("cg_z" if query_only else "cg_x") in notice and "row ID 1" in notice and "row ID 0" not in notice
     with gamut.open(tmp_path / "prediction") as saved:
-        np.testing.assert_array_equal(saved.values("cg_x"), [1., 3.])
+        np.testing.assert_array_equal(saved.values("cg_x"), values["cg_x"])
 
 
 def test_a_measurement_cannot_change_the_strict_input_check(tmp_path, capfd):
@@ -787,7 +791,8 @@ def test_a_measurement_cannot_change_the_strict_input_check(tmp_path, capfd):
         assert (tmp_path / "right").exists() and not (tmp_path / "wrong").exists()
 
 
-def test_a_query_only_frame_does_not_make_its_origin_an_input(tmp_path, capfd):
+@pytest.mark.parametrize("shared", [False, True])
+def test_an_unused_frame_does_not_make_its_origin_an_input(tmp_path, capfd, shared):
     def declare(s, n):
         s.set_rows(np.arange(n))
         s.add_frame("body", "x aft, z up")
@@ -797,6 +802,8 @@ def test_a_query_only_frame_does_not_make_its_origin_an_input(tmp_path, capfd):
 
     with exchange.new_study() as layout:
         declare(layout, 0)
+        if shared:
+            layout.add_frame("display", parent="body", origin="cg", axes={"x": "d"})
         outputs = {f"cg_{a}": f"cg_{a}" for a in XYZ}
         layout.create_contract("m", 1, [exchange.Operation("o", "t", ["d_x", "d_y", "d_z"], outputs)], tmp_path / "model")
     with exchange.new_study() as query:
@@ -812,6 +819,79 @@ def test_a_query_only_frame_does_not_make_its_origin_an_input(tmp_path, capfd):
         request.publish(request.rows(), [exchange.Answer(e.result, e.units, e.dimensions, None, np.zeros(1))
                                         for e in request.expected()], tmp_path / "ok")
         assert "cg_x" not in capfd.readouterr().err
+
+
+@pytest.mark.parametrize("offset", [(0., 0.), (500000., 5300000.)])
+@pytest.mark.parametrize("origin", ["frame", "moment_center"])
+def test_a_translation_cannot_hide_a_different_position(tmp_path, capfd, offset, origin):
+    def declare(s, n):
+        s.set_rows(np.array([7, 12][:n], dtype=np.int64))
+        s.add_frame("map", "x east, y north, z up")
+        s.add_quantity("pos", "m", np.array([[*offset, 400.]] * n).reshape(n, 3), vector=XYZ, frame="map")
+        basis = {"reference_values": {"moment_center": "pos"}}
+        if origin == "frame":
+            s.add_frame("local", parent="map", origin="pos", axes={a: "same" for a in XYZ})
+            basis = {"frame": "local", "component": "y"}
+        s.add_quantity("moment", "N m", np.ones(n), role="condition", lower=0., upper=2., **basis)
+
+    with exchange.new_study() as layout:
+        declare(layout, 0)
+        outputs = {f"pos_{a}": f"pos_{a}" for a in XYZ}
+        layout.create_contract("m", 1, [exchange.Operation("o", "t", ["moment"], outputs)], tmp_path / "model")
+    with exchange.new_study() as query:
+        declare(query, 2)
+        query.set_text("file_id", "q")
+        query.set_revision(1)
+        query.create(tmp_path / "query")
+
+    def publish(name, height, strict):
+        values = {"pos_x": np.full(2, offset[0]), "pos_y": np.full(2, offset[1]), "pos_z": np.broadcast_to(height, 2)}
+        with (exchange.open_contract(tmp_path / "model") as model,
+              exchange.open_study(tmp_path / "query") as q,
+              model.prepare_request(q, q.rows(), "p", 1, strict=strict) as request):
+            answers = [exchange.Answer(e.result, e.units, e.dimensions, None, values[e.result].copy())
+                       for e in request.expected()]
+            request.publish(request.rows(), answers, tmp_path / name)
+
+    publish("same", 400., True)
+    capfd.readouterr()
+    publish("reported", [405., 406.], False)
+    notice = capfd.readouterr().err
+    assert "2 rows differ" in notice and "pos_z" in notice and "row ID 12" in notice
+    with pytest.raises(gamut.GamutError, match="pos_z.*row ID 7") as refused:
+        publish("refused", 405., True)
+    assert refused.value.rule == "P2" and not (tmp_path / "refused").exists()
+    with pytest.raises(gamut.GamutError, match="pos_z.*row ID 7"):
+        publish("rounded", np.nextafter(400., 401.), True)
+
+
+@pytest.mark.parametrize("query_dtype,answer_dtype", [(np.int64, np.int64), (np.int64, np.float64), (np.float64, np.int64)])
+def test_integer_positions_compare_without_rounding(tmp_path, query_dtype, answer_dtype):
+    def declare(s, n, dtype):
+        s.set_rows(np.arange(n))
+        s.add_frame("base", "x along the rail")
+        x = np.full((n, 1), 2**53 + int(dtype == np.int64), dtype=dtype)
+        s.add_quantity("pos", "nm", x, dtype=np.dtype(dtype).name, vector=["x"], frame="base")
+        s.add_quantity("moment", "N m", np.ones(n), role="condition", lower=0., upper=2.,
+                       reference_values={"moment_center": "pos"})
+
+    with exchange.new_study() as layout:
+        declare(layout, 0, answer_dtype)
+        layout.create_contract("m", 1, [exchange.Operation("o", "t", ["moment"], {"pos_x": "pos_x"})], tmp_path / "m")
+    with exchange.new_study() as query:
+        declare(query, 1, query_dtype)
+        query.set_text("file_id", "q")
+        query.set_revision(1)
+        query.create(tmp_path / "q")
+    with (exchange.open_contract(tmp_path / "m") as model,
+          exchange.open_study(tmp_path / "q") as query,
+          model.prepare_request(query, query.rows(), "p", 1, strict=True) as request):
+        e, = request.expected()
+        values = np.array([2**53 + int(query_dtype == np.float64)], dtype=answer_dtype)
+        answer = exchange.Answer(e.result, e.units, e.dimensions, None, values)
+        with pytest.raises(gamut.GamutError, match="pos_x.*9007199254740993.*row ID 0") as refused:
+            request.publish(request.rows(), [answer], tmp_path / "p")
+        assert refused.value.rule == "P2" and not (tmp_path / "p").exists()
 
 
 def test_a_constant_axis_can_have_different_column_names(tmp_path):
@@ -848,11 +928,13 @@ def test_a_constant_axis_can_have_different_column_names(tmp_path):
                     model.prepare_request(query, np.array([0]), "p", 1, use_model_constants=True)
 
 
-def test_an_axis_with_an_input_component_uses_its_whole_length(tmp_path):
+@pytest.mark.parametrize("shared", [False, True])
+def test_an_axis_with_an_input_component_uses_its_whole_length(tmp_path, shared):
     def declare(s, n):
         s.set_rows(np.arange(n))
         s.add_frame("body", "x aft, z up")
-        s.add_frame("wind", parent="body", axes={"x": "d"})
+        if shared or not n:
+            s.add_frame("wind", parent="body", axes={"x": "d"})
         for axis, v in zip(XYZ, [1., 0., 0.]):
             s.add_quantity("d_" + axis, "1", np.full(n, v))
             s.set_frame_component("d_" + axis, "d", "body", axis)

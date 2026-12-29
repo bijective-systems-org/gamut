@@ -595,12 +595,12 @@ namespace {
 // Follows what one thing says to all that it depends on.
 class Reach {
  public:
-  explicit Reach(const Study& study, const Quantity* from = nullptr, std::set<std::string>* names = nullptr)
+  explicit Reach(const Study& study, const Quantity* from = nullptr, References* names = nullptr)
       : study_(study), from_(from), names_(names) {}
 
   void place(const std::string& name) {
     for (const Frame* f = study_.find_frame(name); f != nullptr && frames_.insert(f->name).second; f = study_.find_frame(f->parent)) {
-      take(f->origin);
+      take(f->origin, ReferenceKind::Position);
       for (const std::string& axis : f->axes) take(axis);
     }
   }
@@ -610,7 +610,9 @@ class Reach {
       const Quantity& x = *open_.back();
       open_.pop_back();
       if (!followed_.insert(&x).second) continue;
-      for (const auto& entry : x.reference_values) take(entry.second);
+      for (const auto& [word, name] : x.reference_values) {
+        take(name, word == "moment_center" ? ReferenceKind::Position : ReferenceKind::Value);
+      }
       place(x.component.frame);
       if (const Support* s = study_.find_support(x.support)) place(s->frame);
       // A deviation is of its value, and a derivative also with respect to another.
@@ -622,9 +624,9 @@ class Reach {
   }
 
  private:
-  void take(const std::string& name) {
+  void take(const std::string& name, ReferenceKind kind = ReferenceKind::Value) {
     if (name.empty() || name == kSameAsParent) return;
-    if (names_) names_->insert(name);
+    if (names_) names_->emplace(name, kind);
     for (const Quantity* part : named_by(study_, name)) {
       if (part != from_ && out_.insert(part->name).second) follow(*part);
     }
@@ -632,7 +634,7 @@ class Reach {
 
   const Study& study_;
   const Quantity* from_;
-  std::set<std::string>* names_;
+  References* names_;
   std::set<std::string> out_, frames_;
   std::set<const Quantity*> followed_;
   std::vector<const Quantity*> open_;   // whose own words are still to be followed
@@ -640,10 +642,32 @@ class Reach {
 
 }  // namespace
 
-std::set<std::string> references_of(const Study& study, const Quantity& q) {
-  std::set<std::string> names;
+std::vector<const Frame*> frames_in_use(const Study& study) {
+  std::set<const Frame*> seen;
+  std::vector<const Frame*> frames;
+  const auto visit = [&](const std::string& name) {
+    if (name.empty()) return;
+    for (const Frame* f = study.find_frame(name); f && seen.insert(f).second; f = study.find_frame(f->parent)) {
+      frames.push_back(f);
+    }
+  };
+  for (const Support& s : study.supports) visit(s.frame);
+  for (const Quantity& q : study.quantities) visit(q.component.frame);
+  return frames;
+}
+
+References references_of(const Study& study, const Quantity& q) {
+  References names;
   Reach reach(study, &q, &names);
   reach.follow(q);
+  reach.all();
+  return names;
+}
+
+References references_of(const Study& study, const Support& s) {
+  References names;
+  Reach reach(study, nullptr, &names);
+  reach.place(s.frame);
   reach.all();
   return names;
 }

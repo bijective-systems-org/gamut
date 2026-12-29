@@ -32,8 +32,8 @@ can hardly want, they now say so; the list is under "What changed for existing p
   `gamut.Mesh` with PyVista's names. `to_pyvista()` makes a PyVista mesh of it.
 - `study.describe(name)` gives entries that also read as fields, such as
   `study.describe("cl").units`.
-- `gamut.create` takes `inputs`, `results` and `meshes` for both formats, and
-  `format="gamut/2"` for the second. Each input says its role, `"design"`, `"condition"` or
+- `gamut.create` takes `inputs`, `results` and `meshes` for both formats.
+  Each input says its role, `"design"`, `"condition"` or
   `"time"`. `add_run` takes the values by name and
   the mesh as a `gamut.Mesh` or a PyVista mesh.
 - A result that a run does not have is NaN in both formats. `gamut/2` keeps the

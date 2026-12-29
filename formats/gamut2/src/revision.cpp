@@ -15,6 +15,7 @@
 
 #include "align.hpp"
 #include "compose.hpp"
+#include "frames.hpp"
 #include "names.hpp"
 #include "results.hpp"
 #include "types.hpp"
@@ -265,6 +266,78 @@ void tell_taken_as_one(const Study& base, const Study& batch, const std::map<std
   }
 }
 
+// A measurement can be present even when the reference needed to
+// interpret it is missing. Count the affected rows once per reference.
+void tell_missing_references(const Study& batch, std::vector<std::string>& told) {
+  if (!uses_frames(batch)) return;
+  struct Users {
+    std::vector<const Quantity*> quantities;
+    std::vector<const Support*> shapes;
+  };
+  std::map<std::string, Users> users;
+  for (const Quantity& q : batch.quantities) {
+    if (q.association == Association::Constant) continue;
+    for (const auto& ref : references_of(batch, q)) {
+      auto& all = users[ref.first].quantities;
+      if (all.empty() || all.back() != &q) all.push_back(&q);
+    }
+  }
+  for (const Support& s : batch.supports) {
+    if (!s.selecting() || s.frame.empty()) continue;
+    for (const auto& ref : references_of(batch, s)) {
+      auto& all = users[ref.first].shapes;
+      if (all.empty() || all.back() != &s) all.push_back(&s);
+    }
+  }
+  for (const auto& [name, used] : users) {
+    std::vector<Window<std::uint8_t>> parts;
+    for (const Quantity* part : named_by(batch, name)) {
+      if (part->association == Association::Row && part->axes.empty() && !part->reasons.empty()) {
+        parts.emplace_back(part->reasons);
+      }
+    }
+    if (parts.empty()) continue;
+    std::size_t count = 0, first = batch.rows.size();
+    std::string example;
+    // Work in blocks so neither the missing rows nor all the fields'
+    // reason planes have to stay in memory.
+    constexpr std::size_t block = 16384;
+    std::vector<std::size_t> missing;
+    for (std::size_t start = 0; start < batch.rows.size(); start += block) {
+      missing.clear();
+      const auto end = std::min(start + block, batch.rows.size());
+      for (std::size_t r = start; r < end; ++r) {
+        if (std::any_of(parts.begin(), parts.end(), [r](auto& codes) { return codes.at(r) != kPresent; })) missing.push_back(r);
+      }
+      const auto count_rows = [&](const std::string& user, auto present) {
+        const auto found = [&](std::size_t r) {
+          if (!present(r)) return false;
+          ++count;
+          if (r < first) {
+            first = r;
+            example = user;
+          }
+          return true;
+        };
+        missing.erase(std::remove_if(missing.begin(), missing.end(), found), missing.end());
+      };
+      for (const Quantity* q : used.quantities) {
+        if (missing.empty()) break;
+        RowPresence values(batch, *q);
+        count_rows(q->name, [&](std::size_t r) { return values.present(r); });
+      }
+      for (const Support* s : used.shapes) {
+        if (missing.empty()) break;
+        count_rows(s->name, [&](std::size_t r) { return s->has_row_shape(r); });
+      }
+    }
+    if (!count) continue;
+    told.push_back("\"" + name + "\" is incomplete in " + std::to_string(count) + (count == 1 ? " row" : " rows") +
+                   " of the batch where a value or shape depends on it. In row ID " + format_i64(batch.rows[first]) +
+                   ", check \"" + example + "\" before using it");
+  }
+}
+
 }  // namespace
 
 std::int64_t next_revision(const Metadata& base) {
@@ -358,6 +431,7 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
     // What a number of theirs means, its sign, its axes and what it is made with, nobody wrote down.
     tell_undescribed(base, batch, nullptr, *told);
     tell_taken_as_one(base, batch, plans, *told);
+    tell_missing_references(batch, *told);
   }
   // The two share every support, quantity and correspondence now, so the
   // revision is the base's schema with both row counts, each at most

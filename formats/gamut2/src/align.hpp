@@ -102,6 +102,22 @@ enum class Bounds { Both, Within };
 std::string other_role(const RowLabel& base, const std::string& role, const std::string& which);
 void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds);
 
+// A row counts once if it has a value, even for a field whose mesh varies.
+// Keep only the current windows of the reason codes and row offsets.
+class RowPresence {
+ public:
+  RowPresence(const Study& study, const Quantity& q);
+  // With a second quantity of the same shape, also require a value
+  // everywhere the second has one.
+  bool present(std::size_t row, const Quantity* where = nullptr);
+
+ private:
+  std::size_t width_ = 0;
+  bool complete_;
+  Window<std::uint8_t> codes_;
+  std::optional<Window<std::int64_t>> offsets_;
+};
+
 // What gives numbers their meaning is the same in both files, and what one of them leaves out the
 // other leaves out too: nobody but its writer can say that the words of one hold for the numbers of the
 // other. Of a frame that is its description and all its parts, of a support the frame that it is in.

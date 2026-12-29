@@ -461,6 +461,43 @@ void same_placement(const Support& base, const Support& batch) {
   same_part(path, "the names of its coordinates", join_names(base.directions), join_names(batch.directions));
 }
 
+RowPresence::RowPresence(const Study& study, const Quantity& q)
+    : complete_(q.reasons.empty()), codes_(q.reasons) {
+  if (q.association == Association::Constant) return;
+  const QuantityShape shape = shape_of(study, q);
+  const Support* s = q.support.empty() ? nullptr : study.find_support(q.support);
+  if (s && s->changing()) {
+    offsets_.emplace(q.association == Association::Cell ? s->cells->row_offsets : s->row_offsets);
+    width_ = static_cast<std::size_t>(shape.trailing(shape.dims.size() - q.axes.size()).values());
+  } else {
+    width_ = static_cast<std::size_t>(shape.trailing(1).values());
+  }
+}
+
+bool RowPresence::present(std::size_t row, const Quantity* where) {
+  const std::size_t first = offsets_ ? static_cast<std::size_t>(offsets_->at(row)) : row;
+  const std::size_t end = offsets_ ? static_cast<std::size_t>(offsets_->at(row + 1)) : row + 1;
+  if (complete_) return first * width_ != end * width_;
+  std::optional<Window<std::uint8_t>> others;
+  if (where && !where->reasons.empty()) others.emplace(where->reasons);
+  bool found = false;
+  for (std::size_t at = first * width_; at < end * width_;) {
+    const std::size_t n = std::min(end * width_ - at, std::size_t(1) << 18);
+    const auto* codes = codes_.at(at, n);
+    if (!where) {
+      if (std::find(codes, codes + n, kPresent) != codes + n) return true;
+    } else {
+      const auto* other = others ? others->at(at, n) : nullptr;
+      for (std::size_t k = 0; k < n; ++k) {
+        if (codes[k] == kPresent) found = true;
+        else if (!other || other[k] == kPresent) return false;
+      }
+    }
+    at += n;
+  }
+  return found;
+}
+
 void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds) {
   const std::string path = quantity_path(base.name);
   need(batch.units == base.units, "R3",
@@ -745,23 +782,16 @@ bool of_two_factors(const std::string& units) {
 // from the incoming data, including new results, back to each shared parent.
 void tell_unplaced_frames(const Study& base, const Study& batch, std::vector<std::string>& told) {
   if (base.frames.empty() || batch.frames.empty()) return;
-  std::set<std::string> seen;
   std::vector<std::string> roots, children;
-  const auto visit = [&](const std::string& name) {
-    if (name.empty()) return;
-    for (const Frame* f = batch.find_frame(name); f != nullptr && seen.insert(f->name).second;
-         f = batch.find_frame(f->parent)) {
-      if (!f->shown.description.empty() || base.find_frame(f->name) == nullptr) continue;
-      if (f->parent.empty()) {
-        roots.push_back(quoted(f->name));
-      } else if (std::all_of(f->axes.begin(), f->axes.end(), [](const auto& axis) { return axis.empty(); })) {
-        // One named axis can suffice for a component along that direction.
-        children.push_back(quoted(f->name) + " in " + quoted(f->parent));
-      }
+  for (const Frame* f : frames_in_use(batch)) {
+    if (!f->shown.description.empty() || base.find_frame(f->name) == nullptr) continue;
+    if (f->parent.empty()) {
+      roots.push_back(quoted(f->name));
+    } else if (std::all_of(f->axes.begin(), f->axes.end(), [](const auto& axis) { return axis.empty(); })) {
+      // One named axis can suffice for a component along that direction.
+      children.push_back(quoted(f->name) + " in " + quoted(f->parent));
     }
-  };
-  for (const Support& s : batch.supports) visit(s.frame);
-  for (const Quantity& q : batch.quantities) visit(q.component.frame);
+  }
   if (!roots.empty()) {
     told.push_back("neither file says in words where the axes of " + listed(roots) + " point, so they are taken to be the same in both");
   }
