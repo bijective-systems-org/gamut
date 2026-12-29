@@ -362,15 +362,21 @@ for k in range(10**6):
 """
     for i, wanted in enumerate((1, 2, 7, 40)):
         path = tmp_path / str(i)
-        p = program(code, path)
-        for _ in range(wanted):
-            p.stdout.readline()
-        p.kill()
-        added = wanted + len(p.communicate()[0].split())
+        with program(code, path) as p:
+            seen = [p.stdout.readline() for _ in range(wanted)]
+            p.kill()
+            # readline can buffer several more acknowledgements. On POSIX
+            # communicate reads the pipe directly and misses those lines.
+            seen.extend(p.stdout)
+        added = len(seen)
+        assert list(map(int, seen)) == list(range(added))
         with gamut.open(path, "a") as s:
             assert added <= len(s.row_ids) <= added + 1
+            recovered = s.row_ids.tolist()
+            assert recovered == list(range(len(recovered)))
         with gamut.open(path, check="all") as s:
-            assert (s.values("p") == np.arange(s.n_rows)[:, None]).all() and s.n_rows >= added
+            assert s.row_ids.tolist() == recovered
+            assert (s.values("p") == np.arange(s.n_rows)[:, None]).all()
 
 
 def test_a_run_that_was_cut_short_is_not_one(tmp_path):
