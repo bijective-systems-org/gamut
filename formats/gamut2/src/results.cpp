@@ -886,17 +886,20 @@ void Adding::check_together() const {
     if (with == together.end()) continue;
     for (const Quantity* other : with->second) {
       if (other->name == name) continue;
-      // What describes one component says nothing of the others.
-      if (!q.relation.empty() && other->relation.empty() && other->name != q.relation.of) continue;
+      // What describes one component says nothing of the others, nor of what describes those, unless
+      // the two are components of one vector themselves.
+      const bool mates = !q.component.vector.empty() && q.component.vector == other->component.vector;
+      const std::string& about = other->relation.empty() ? other->name : other->relation.of;
+      if (!q.relation.empty() && !mates && about != q.relation.of) continue;
       // Two that describe one value need that value alone: where both files have it, it shows that they are of one result.
-      const bool siblings = !q.relation.empty() && !other->relation.empty();
+      const bool siblings = !mates && !q.relation.empty() && !other->relation.empty();
       const Quantity* of = siblings ? base_.find_quantity(q.relation.of) : nullptr;
       for (const std::size_t r : given.fills) {
         if (!leaves(*other, r) || (of != nullptr && has_values(*of, r, other) && !leaves(*of, r))) continue;
         need(false, "R5",
              quantity_path(name) + ": the results give it in row ID " + format_i64(base_.rows[r]) + " and leave out values of " +
                  quantity_path(other->name) + " that the base has there. " +
-                 (q.relation.empty() && other->relation.empty() ? "The two are components of one vector"
+                 (mates || (q.relation.empty() && other->relation.empty()) ? "The two are components of one vector"
                   : siblings ? "Both describe " + quantity_path(q.relation.of) + ", which is not in both files wherever the base has " + other->name
                              : "One of the two describes the other") +
                  ", so give both, and the values that both files have show that it is the same result",

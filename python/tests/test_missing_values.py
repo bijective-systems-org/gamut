@@ -541,6 +541,34 @@ def test_a_spread_of_one_component_or_beside_a_value_that_is_missing(tmp_path):
     assert exchange.open_study(tmp_path / "f").add_results(exchange.open_study(tmp_path / "g"), 2, tmp_path / "h", assume_same_study=True).values == 2
 
 
+def test_a_spread_of_one_component_needs_none_of_another(tmp_path):
+    """Unless the two are components of one vector of their own."""
+    def file(name, own, **values):
+        with exchange.new_study() as study:
+            study.set_rows(np.array([0]))
+            study.add_support("line", "m", np.arange(2), np.array([[0.0, 0], [1, 0]]))
+            for n, v in values.items():
+                study.add_typed_quantity(n, "1", np.full((1, 2), NAN if v is None else v), (), "line", reasons=np.full((1, 2), 3, np.uint8) if v is None else None)
+                if len(n) == 3:
+                    study.set_component(n, "u", n[2])
+            for n in values:
+                if len(n) > 3:
+                    study.set_relation(n, n[:3], statistic="std")
+                    if own:
+                        study.set_component(n, "u_std", n[2])
+            study.create(tmp_path / name)
+        return exchange.open_study(tmp_path / name)
+
+    for own in (False, True):
+        base = file(f"a{own}", own, u_x=None, u_y=1.0, u_y_std=0.1)
+        late = file(f"b{own}", own, u_x=None, u_x_std=0.2)
+        if own:
+            with pytest.raises(gamut.GamutError, match="The two are components of one vector"):
+                base.add_results(late, 2, tmp_path / "c", assume_same_study=True)
+        else:
+            assert base.add_results(late, 2, tmp_path / "d", assume_same_study=True).values == 2
+
+
 def test_the_reason_for_missing_rows_is_for_new_quantities_alone(tmp_path, capfd):
     """What the caller says of the rows that a new quantity lacks says nothing of the gaps of those that the study has."""
     base = runs(tmp_path / "a", {k: ({"cl": v}, {}) for k, v in enumerate((1.0, "failed", "not observed", "not applicable", "withheld"))})
