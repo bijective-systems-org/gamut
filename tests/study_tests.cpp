@@ -1086,33 +1086,48 @@ void test_said() {
 
 }  // namespace
 
+// What a test let through ends the program with its words, which some systems would not print.
+const char* g_test = "";
+#define RUN(test) (g_test = #test, test)
+
+int run_all();
+
 int main() {
+  try {
+    return run_all();
+  } catch (const std::exception& e) {
+    std::printf("%s was stopped by: %s\n", g_test, e.what());
+  }
+  return 1;
+}
+
+int run_all() {
   gamut::set_marking_notice(nullptr);
   const std::filesystem::path folder = std::filesystem::temp_directory_path() / ("gamut_study_tests_" + std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id()) ^ static_cast<size_t>(std::chrono::steady_clock::now().time_since_epoch().count())));
   std::filesystem::create_directories(folder);
   std::filesystem::current_path(folder);
   for (const char* format : {"gamut/1", "gamut/2"}) {
-    test_runs(format);
-    test_given_up(format);
-    test_given_twice(format);
-    test_declarations(format);
-    test_refused_runs(format);
-    test_shapes_of_a_group(format);
+    RUN(test_runs(format));
+    RUN(test_given_up(format));
+    RUN(test_given_twice(format));
+    RUN(test_declarations(format));
+    RUN(test_refused_runs(format));
+    RUN(test_shapes_of_a_group(format));
   }
-  test_ids_and_shapes();
-  test_missing_values();
-  test_runs_without_a_mesh();
-  test_columns();
-  test_c();
-  test_opening();
-  test_notes_of_a_joined_file();
-  test_units();
-  test_adding_runs();
-  test_vectors_in_parts();
-  test_types_of_a_mesh();
-  test_threads();
-  test_moved();
-  test_said();
+  RUN(test_ids_and_shapes());
+  RUN(test_missing_values());
+  RUN(test_runs_without_a_mesh());
+  RUN(test_columns());
+  RUN(test_c());
+  RUN(test_opening());
+  RUN(test_notes_of_a_joined_file());
+  RUN(test_units());
+  RUN(test_adding_runs());
+  RUN(test_vectors_in_parts());
+  RUN(test_types_of_a_mesh());
+  RUN(test_threads());
+  RUN(test_moved());
+  RUN(test_said());
   std::filesystem::current_path(folder.parent_path());
   std::fclose(stderr);                                 // a file in the folder by now, which Windows would keep
   std::filesystem::remove_all(folder);
