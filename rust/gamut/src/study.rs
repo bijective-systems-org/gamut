@@ -10,7 +10,7 @@
 //! let pressure = study.values::<f64>("pressure", ..)?;       // every row
 //! let wing = study.mesh("wing", row(1))?;                    // of the second row
 //!
-//! let mut sweep = study::create("again.gamut", "gamut/2")?;
+//! let mut sweep = study::create("again.gamut")?;
 //! sweep.input("angle", &[("units", "degree".into()), ("role", "condition".into())])?;
 //! sweep.result("pressure", &[("units", "Pa".into()), ("at", "cell".into())])?;
 //! sweep.result("lift", "N")?;                                // its units alone

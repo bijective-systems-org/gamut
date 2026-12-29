@@ -3,9 +3,9 @@
 // It is no Gamut file: this library alone reads it, to finish the study, and
 // removes it once the study is closed.
 //
-// The file is kStart, then records: a kind and a length, 8 bytes each, the
-// bytes, and a checksum of all that in 8.  A record cut short is one whose run
-// was never accepted.
+// After kStart, each record holds its kind and length (8 bytes each),
+// the payload and the payload's CRC-32 in 8 bytes. A record cut short
+// is one whose run was never accepted.
 #ifndef GAMUT_CORE_RUN_LOG_HPP
 #define GAMUT_CORE_RUN_LOG_HPP
 
