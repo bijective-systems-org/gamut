@@ -420,7 +420,7 @@ def test_gamut_3_0_has_no_such_support(tmp_path):
     with h5py.File(tmp_path / "old.gamut", "r+") as f:
         f["wing"].attrs.create("gamut_kind", np.bytes_("position_fields"))
         f["wing"].attrs.create("gamut_position_vector", np.bytes_("position"))
-        f["wing"].attrs.create("gamut_directions", np.bytes_("x/y"))
+        f["wing"].attrs.create("gamut_coordinates", np.bytes_("x/y"))
     with pytest.raises(ExchangeError, match="an unmarked gamut/2 file does not"):
         exchange.open_study(tmp_path / "old.gamut")
 
@@ -486,11 +486,11 @@ def attribute(name, key, value):
 
 @pytest.mark.parametrize("reference, damage, rule", [
     (False, lambda f: f["wing"].attrs.__delitem__("gamut_position_vector"), "X2"),
-    (False, lambda f: f["wing"].attrs.__delitem__("gamut_directions"), "X2"),
-    (False, attribute("wing", "gamut_directions", "x"), "X3"),
-    (False, attribute("wing", "gamut_directions", "y/x"), "X2"),
-    (False, attribute("wing", "gamut_directions", "x/y/z"), "X3"),
-    (True, attribute("wing", "gamut_directions", "x/y/z"), "X5"),
+    (False, lambda f: f["wing"].attrs.__delitem__("gamut_coordinates"), "X2"),
+    (False, attribute("wing", "gamut_coordinates", "x"), "X3"),
+    (False, attribute("wing", "gamut_coordinates", "y/x"), "X2"),
+    (False, attribute("wing", "gamut_coordinates", "x/y/z"), "X3"),
+    (True, attribute("wing", "gamut_coordinates", "x/y/z"), "X5"),
     (False, attribute("wing", "gamut_position_vector", "elsewhere"), "X3"),
     (False, attribute("wing", "gamut_position_vector", "a/b"), "X3"),
     (True, attribute("wing", "gamut_kind", "support"), "X2"),

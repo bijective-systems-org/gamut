@@ -1182,7 +1182,7 @@ shape (X5).
 
 | Name | Type and dimensions | Attributes |
 |---|---|---|
-| `S` | int64 `[S]`, site IDs | `gamut_kind` = `"position_fields"`, `gamut_position_vector` = the vector's name, `gamut_directions` = `"x"`, `"x/y"` or `"x/y/z"` |
+| `S` | int64 `[S]`, site IDs | `gamut_kind` = `"position_fields"`, `gamut_position_vector` = the vector's name, `gamut_coordinates` = `"x"`, `"x/y"` or `"x/y/z"` |
 | `gamut_reference_S` (only with a reference shape) | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` |
 
 For any support `S` with cells, include all six entries below.
@@ -1972,11 +1972,12 @@ new quantities as for present ones. Values move together with their reasons.
 - What the results file says of a value that both lack, where it says more. The place then has the later of the two
   codes in this order: 4, 1, 2, 3, 5. Nothing is known of a value that is missing for an unspecified
   cause; one that was not observed can have been tried since; one that is withheld is there; and one that
-  is not applicable cannot be. Rows that the results file lacks have the code that the caller names, in every quantity that
-  it holds, by the same order. So the order in which results arrive does not decide the code. Code 5
+  is not applicable cannot be. Between what two files say, the order in which they arrive
+  does not decide the code. The caller's reason for the rows that a new quantity lacks counts as said by the
+  file that brings it. Code 5
   against a value or against code 3 is a contradiction, whichever file has it, and is refused (R6). This library
-  reports the codes that change, the codes and values of the base that stay where the results file has another
-  code, and the values that the base had withheld. Which of two codes stands belongs to this
+  reports the codes that change, the values that the base had withheld, the codes of the base that stay where the
+  results file has another one than 4, and the values that stay where it has 2 or 3. Which of two codes stands belongs to this
   operation and not to the meaning of a file. A later version of it can choose otherwise, and every file keeps its
   meaning.
 - Axes, correspondences and fixed and position-field supports with their mesh
@@ -1991,8 +1992,8 @@ deviation from another. Nothing in the revision would show it.
 So where a results file gives a value that the base lacks in a row of a quantity,
 it also gives every value that the base has in that row of the quantity, of the
 other components of its vector, and of whatever describes one of these (section 2.5.4). A quantity that
-describes a value comes with that value. Where neither file has the value in that row, it comes with what else the base has
-that describes it (R5). Those are then
+describes a value comes with that value. Where that value is missing at a place where the base has something else that
+describes it, it comes with that too (R5). Those are then
 compared as any value is. That shows a mix-up where the values differ, and nothing more. On a position-field support that the base has, a file that gives a
 position that the base lacks gives every position of that row, and one that gives such a value of
 another field there gives every position that the base has in that row.

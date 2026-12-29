@@ -107,7 +107,7 @@ const char kRoundBitsAttr[] = "gamut_round_bits";
 // A position-field support: the vector whose components are its positions,
 // and the directions they have, joined by kNameSeparator.
 const char kPositionVectorAttr[] = "gamut_position_vector";
-const char kDirectionsAttr[] = "gamut_directions";
+const char kCoordinatesAttr[] = "gamut_coordinates";
 // The study's generalisation group, at the root: the name of a group label.
 const char kGeneralisationGroupAttr[] = "generalisation_group";
 const char kFromAttr[] = "gamut_from";
@@ -616,7 +616,7 @@ void write_support(File& f, const Support& s) {
                text(s.position_fields() ? kPositionFieldsKind : kSupportKind));
   if (s.position_fields()) {
     f.write_attr(at_root(s.name), kPositionVectorAttr, text(s.position_vector));
-    f.write_attr(at_root(s.name), kDirectionsAttr, text(directions_of(s.dimensions)));
+    f.write_attr(at_root(s.name), kCoordinatesAttr, text(directions_of(s.dimensions)));
     if (!s.reference) {
       if (s.cells) write_cells(f, s);
       return;
@@ -1926,22 +1926,22 @@ Support Reader::read_position_fields(const std::string& name, const std::vector<
        subject + " takes its positions from fields, which an unmarked gamut/2 file does not", subject);
   const Attrs attrs = checked(name, raw,
                               {{kKindAttr, AttrKind::Text}, {kPositionVectorAttr, AttrKind::Text},
-                               {kDirectionsAttr, AttrKind::Text}},
+                               {kCoordinatesAttr, AttrKind::Text}},
                               subject);
   Support s;
   s.name = name;
   s.kind = SupportKind::PositionFields;
   s.shown = shown_of(attrs);
-  const auto vector = attrs.find(kPositionVectorAttr), directions = attrs.find(kDirectionsAttr);
+  const auto vector = attrs.find(kPositionVectorAttr), directions = attrs.find(kCoordinatesAttr);
   need(vector != attrs.end() && directions != attrs.end(), "X2",
-       subject + " needs both " + kPositionVectorAttr + " and " + kDirectionsAttr, subject);
+       subject + " needs both " + kPositionVectorAttr + " and " + kCoordinatesAttr, subject);
   s.position_vector = vector->second.as_text();
   s.dimensions = 1;
   while (s.dimensions < kMaxDimensions && directions_of(s.dimensions) != directions->second.as_text()) {
     ++s.dimensions;
   }
   need(directions_of(s.dimensions) == directions->second.as_text(), "X2",
-       subject + ": " + kDirectionsAttr + " is " + quoted(directions->second.as_text()) +
+       subject + ": " + kCoordinatesAttr + " is " + quoted(directions->second.as_text()) +
            "; it is \"x\", \"x/y\" or \"x/y/z\"",
        subject);
   const DsetInfo info = values(name, H5T_STD_I64LE, 1, subject);

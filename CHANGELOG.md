@@ -55,8 +55,7 @@ can hardly want, they now say so; the list is under "What changed for existing p
 - Joining files says what nobody checked or wrote down: late results whose rows no input confirms,
   results that neither file describes, runs that share a name, and notes that now cover both.
 - Where the study and late results both lack a value, `add_results` keeps the reason that says more,
-  whichever file has it, and names what it does not take. `missing=` counts in the same way for the runs that the results
-  lack. It refuses `"not applicable"` against a value, and a standard deviation that
+  whichever file has it, and names what it does not take. It refuses `"not applicable"` against a value, and a standard deviation that
   comes without the value of the study that it describes.
 - `study.names("inputs")` has the labels that are inputs too, such as a turbulence model.
 - Runs that bring shapes of their own give them the row IDs as shape IDs, unless

@@ -499,33 +499,65 @@ def test_two_that_describe_one_value(tmp_path):
             assert (s2.values("s")[0], s2.values("q")[0], s2.values("y")[0]) == (0.1, 1.2, 1.0)
     # Without the value nothing shows that they are of one run.
     odd = runs(tmp_path / "f", {0: ({"y": "failed", "s": 0.1}, {})}, {**y, "s": s})
-    with pytest.raises(gamut.GamutError, match="Both describe quantity/y, which is not in both files"):
-        odd.add_results(runs(tmp_path / "g", {0: ({"y": "failed", "q": 1.2}, {})}, {**y, "q": q}), 2, tmp_path / "h", assume_same_study=True, missing="failed")
+    with pytest.raises(gamut.GamutError, match="Both describe quantity/y, which is not in both files wherever the base has s"):
+        odd.add_results(runs(tmp_path / "g", {0: ({"y": "failed", "q": 1.2}, {})}, {**y, "q": q}), 2, tmp_path / "h", assume_same_study=True)
 
 
-def test_the_reason_for_other_rows_is_that_of_every_call(tmp_path):
-    base = runs(tmp_path / "a", {k: ({"y": 1.0}, {}) for k in range(3)}, {"y": CL})
-    a = runs(tmp_path / "b", {0: ({"cl": 1.0}, {})})
-    b = runs(tmp_path / "c", {1: ({"cl": "not observed"}, {})})
-    got = []
-    for k, (one, two) in enumerate(((a, b), (b, a))):
-        base.add_results(one, 2, tmp_path / f"d{k}", assume_same_study=True, missing="failed")
-        with gamut.open(tmp_path / f"d{k}") as s:
-            if k:
-                s.add_results(two, 3, tmp_path / f"e{k}", assume_same_study=True, missing="failed")
-            else:                                                   # it says less than what the first call said
-                with pytest.raises(gamut.GamutError, match="hold no result"):
-                    s.add_results(two, 3, tmp_path / f"e{k}", assume_same_study=True, missing="failed")
-        with gamut.open(tmp_path / ("d0" if k == 0 else "e1")) as s:
-            got.append(s.reasons("cl").tolist())
-    assert got == [["", "failed", "failed"]] * 2
-    # What contradicts a value that is withheld is refused, and one that is there is left alone.
-    held = runs(tmp_path / "f", {0: ({"cl": "withheld"}, {}), 1: ({"cl": 1.0}, {}), 2: ({"cl": "failed"}, {})})
-    late = runs(tmp_path / "g", {2: ({"cl": 2.0}, {})})
-    with pytest.raises(gamut.GamutError, match="not applicable there"):
-        held.add_results(late, 2, tmp_path / "h", assume_same_study=True, missing="not applicable")
-    held.add_results(late, 2, tmp_path / "i", assume_same_study=True, missing="failed")
-    assert gamut.open(tmp_path / "i").reasons("cl").tolist() == ["withheld", "", ""]
+def test_a_spread_of_one_component_or_beside_a_value_that_is_missing(tmp_path):
+    with_mesh = {"meshes": {"line": "m"}}
+    line = gamut.Mesh([[0.0, 0, 0], [1.0, 0, 0]])
+    at = {"units": "1", "at": "node", "description": "d"}
+
+    def fields(name, results, run):
+        with gamut.create(tmp_path / name, format="gamut/2", inputs={"a": {"units": "1", "role": "design"}}, results=results, **with_mesh) as s:
+            s.add_run({"a": 1.0, **run}, mesh=line)
+        return gamut.open(tmp_path / name)
+
+    # The value is there at one place of two, and each file describes both.
+    u, s, q = at, {**at, "of": "u", "statistic": "std"}, {**at, "of": "u", "statistic": "quantile", "q": 0.9}
+    half = np.array([0.0, NAN])
+    base = fields("a", {"u": u, "s": s}, {"u": half, "s": np.ones(2)})
+    late = fields("b", {"u": u, "q": q}, {"u": half, "q": np.ones(2)})
+    with pytest.raises(gamut.GamutError, match="wherever the base has s"):
+        base.add_results(late, 2, tmp_path / "c", assume_same_study=True)
+    base = fields("d", {"u": u, "s": s}, {"u": half, "s": np.array([1.0, NAN])})
+    base.add_results(late, 2, tmp_path / "e", assume_same_study=True)
+    # What describes u along x comes with that alone.
+    with exchange.new_study() as study:
+        study.set_rows(np.array([0]))
+        study.add_support("line", "m", np.arange(2), np.array([[0.0, 0], [1, 0]]))
+        for n in ("u_x", "u_y"):
+            study.add_typed_quantity(n, "1", np.ones((1, 2)), (), "line")
+            study.set_component(n, "u", n[-1])
+        study.create(tmp_path / "f")
+    with exchange.new_study() as study:
+        study.set_rows(np.array([0]))
+        study.add_support("line", "m", np.arange(2), np.array([[0.0, 0], [1, 0]]))
+        study.add_typed_quantity("u_x", "1", np.ones((1, 2)), (), "line")
+        study.set_component("u_x", "u", "x")
+        study.add_typed_quantity("u_x_std", "1", np.ones((1, 2)), (), "line")
+        study.set_relation("u_x_std", "u_x", statistic="std")
+        study.create(tmp_path / "g")
+    assert exchange.open_study(tmp_path / "f").add_results(exchange.open_study(tmp_path / "g"), 2, tmp_path / "h", assume_same_study=True).values == 2
+
+
+def test_the_reason_for_missing_rows_is_for_new_quantities_alone(tmp_path, capfd):
+    """What the caller says of the rows that a new quantity lacks says nothing of the gaps of those that the study has."""
+    base = runs(tmp_path / "a", {k: ({"cl": v}, {}) for k, v in enumerate((1.0, "failed", "not observed", "not applicable", "withheld"))})
+    late = runs(tmp_path / "b", {0: ({"cl": 1.0, "cd": 0.1}, {})}, {"cl": CL, "cd": CL})
+    for k, why in enumerate(REASONS):
+        capfd.readouterr()
+        base.add_results(late, 2, tmp_path / f"c{k}", assume_same_study=True, missing=why)
+        assert "was not used" not in capfd.readouterr().err
+        with gamut.open(tmp_path / f"c{k}") as s:
+            assert s.reasons("cl").tolist() == base.reasons("cl").tolist() and s.reasons("cd").tolist() == ["", *[why] * 4]
+    # Where nothing is new it has no use, and that is said.
+    only = runs(tmp_path / "d", {1: ({"cl": 2.0}, {})})
+    for k, why in enumerate(REASONS):
+        base.add_results(only, 2, tmp_path / f"e{k}", assume_same_study=True, missing=why)
+        assert f'the reason "{why}" for missing rows was not used' in capfd.readouterr().err
+        with gamut.open(tmp_path / f"e{k}") as s:
+            assert s.reasons("cl").tolist() == ["", "", "not observed", "not applicable", "withheld"]
 
 
 def test_a_study_whose_meshes_all_failed_joins_one_without_cells(tmp_path):
