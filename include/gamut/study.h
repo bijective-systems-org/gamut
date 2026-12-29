@@ -212,7 +212,9 @@ GAMUT_API int gamut_writer_note(gamut_writer* w, const gamut_tree* notes, gamut_
  * kind "label": role, "categorical" unless given; categories; long_name;
  *   description.
  * kind "mesh": units; varies, "points" or "mesh", or left out where every row
- *   has the same; long_name; description.  gamut/1 has one, called "mesh".
+ *   has the same; group, a label of the role "group" whose categories each have
+ *   one shape, stored once, which every run brings; long_name; description.
+ *   gamut/1 has one, called "mesh".
  * kind "mesh_label": mesh; at; categories, without which a value is a whole
  *   number; long_name; description.  Its values come with the mesh.
  * kind "constant": value; units; dtype; long_name; description.
@@ -251,7 +253,8 @@ GAMUT_API int gamut_writer_text(gamut_writer* w, const char* name, const char* t
  * points where the caller knows them, and must be the declared ones; otherwise
  * NULL.  points is GAMUT_FLOAT64 or GAMUT_FLOAT32.  point_ids and cell_ids NULL count them.  A mesh that is the
  * same in every row is needed once.  shape_id, with has_shape_id nonzero, names a
- * shape that several runs share; it is stored once (gamut/2). */
+ * shape that several runs share; it is stored once (gamut/2).  Where a group says
+ * which shape a run has, leave it out. */
 GAMUT_API int gamut_writer_mesh(gamut_writer* w, const char* mesh, const char* units,
                                 int64_t n_points, int dimensions, int dtype, const void* points, const int64_t* point_ids,
                                 int64_t n_cells, const uint8_t* cell_types,
@@ -285,12 +288,12 @@ GAMUT_API int gamut_writer_add(gamut_writer* w, int has_row_id, int64_t row_id, 
  * declared but added.  ids NULL counts n rows from 0. */
 GAMUT_API int gamut_writer_rows(gamut_writer* w, const int64_t* ids, int64_t n, gamut_error* err);
 /* A mesh, in shapes given one after the other.  entries as for a mesh to
- * declare, and two more.  positions names the vector whose components will be its
+ * declare, and one more.  positions names the vector whose components will be its
  * points, given as a result or an input: the one shape is then a reference to
- * compare with, no row's own, or with reference false gives only the cells.  group
- * names a label of the rows of the role "group", each of whose categories has a
- * shape, in their order; shape_ids and shape_of_row are then NULL, and n_shapes
- * can be -1 for as many as there are.
+ * compare with, no row's own, or with reference false gives only the cells.  With
+ * group, a label that was added, the shapes are those of its categories in their
+ * order; shape_ids and shape_of_row are then NULL, and n_shapes can be -1 for as
+ * many as there are.
  *
  * Without varies there is one shape.  Otherwise there are n_shapes, with the IDs
  * shape_ids, or NULL to count them; shape_of_row gives the position of the shape

@@ -21,6 +21,7 @@ The module `gamut::study` reads and writes studies of both formats.
 | `constants={"area": (12.5, "m2")}` | `study.constant("area", 12.5, "m2")?` |
 | `notes={"solver": "OpenFOAM"}` | `study.note("solver", "OpenFOAM")?` |
 | `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")?`, `study.set("title", "Polar")?` |
+| `meshes={"mesh": {"units": "m", "varies": "points", "group": "wing"}}`, one shape for the runs of each wing | `study.label("wing", &[("role", "group".into())])?`, `study.mesh("mesh", &[("units", "m".into()), ("varies", "points".into()), ("group", "wing".into())])?` |
 | `study.add_run(values, mesh=m)` | `study.add_run(&[("gamma", 0.5.into()), ("cp", cp.into())], &[("", &m)])?` |
 | `study.add_run(values, row_id=7)` | `study.add_run_as(&values, &meshes, &RunIds { row_id: Some(7), ..Default::default() }, &[])?` |
 | `study.add_run(values, mesh=m, reasons={"cp": "failed"})` | `study.add_run_as(&values, &[("", &m)], &RunIds::default(), &[("cp", "failed".into())])?` |

@@ -52,7 +52,8 @@ The [earlier calls](earlier-calls.md) of `gamut/1`, such as `get_field` and
 ## Conventions
 
 A declaration is a units string alone or its words, `(units="degree",
-role="condition")`. Give declarations by name as a named tuple or a `Dict`. A
+role="condition")`. In `meshes`, `(units="m", varies="points", group="case")` stores one shape for each
+category of the label `case`, and every run brings its mesh. Give declarations by name as a named tuple or a `Dict`. A
 named tuple of one name ends in a comma, `results=(cl="1",)`. It keeps the order
 of its names, while those of a `Dict` are stored alphabetically. Names and
 categories can be symbols, and a name given twice, as `:cl` and `"cl"`, is

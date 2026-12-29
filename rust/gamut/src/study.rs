@@ -1172,7 +1172,7 @@ impl<const N: usize> From<&[Reason; N]> for Reasons {
 pub struct RunIds<'a> {
     pub row_id: Option<i64>,
     /// The shape each mesh of the run has, by its name as given; runs that share a
-    /// shape store it once.
+    /// shape store it once. Leave it out where a group says which it is.
     pub shape_ids: &'a [(&'a str, i64)],
 }
 
@@ -1348,6 +1348,9 @@ impl<'a> NewStudy<'a> {
     pub fn result<'e>(&mut self, name: &str, entries: impl Into<Entries<'e>>) -> Result<()> {
         self.declare("result", name, &entries.into().0)
     }
+    /// Every row has the same mesh, unless `varies` says what differs: "points", which move
+    /// on the same cells, or "mesh". With `group`, a label of the role "group", the runs of
+    /// one of its categories have one shape: each brings it, and it is stored once.
     pub fn mesh<'e>(&mut self, name: &str, entries: impl Into<Entries<'e>>) -> Result<()> {
         self.declare("mesh", name, &entries.into().0)
     }

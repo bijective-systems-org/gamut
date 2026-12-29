@@ -669,7 +669,9 @@ stored by the alphabet. A word that a declaration does not know is refused.
   descriptions, has whole numbers in inputs alone, and gives an input with several values
   a `length`.
 - `meshes`: `units` of the points; `varies`, "points" where only they move from run to run,
-  "mesh" where each run has a mesh of its own, left out where every run has the same.
+  "mesh" where each run has a mesh of its own, left out where every run has the same. Where
+  runs share shapes, `group` names the label, of the role "group", that says which shape
+  each has: every run brings its mesh, and each shape is stored once.
   `gamut/1` has one, called "mesh", which takes a `dtype` of its points.
 - `labels`: names rather than numbers, by their role or as `(role="status",
   categories=["converged", "failed"])`; `Bool` declares a false/true label.

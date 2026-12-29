@@ -672,6 +672,58 @@ void test_opening() {
   CHECK(refused("nowhere.gamut", [&] { gamut::add_to_study("nowhere.gamut"); }));
 }
 
+// One shape for the runs of each member of a group.
+void test_shapes_of_a_group(const std::string& format) {
+  const bool one = format == "gamut/1";
+  for (const std::string varies : {"points", "mesh"}) {
+    const std::string path = fresh("family.gamut");
+    const auto shape = [&](const std::string& member) {
+      gamut::Mesh m = wing(member[0] - 'a', 0);
+      m.point_data.clear();
+      m.cell_data.clear();
+      if (varies == "mesh" && member == "b") {
+        m.points.resize(9);
+        m.celltypes = {5};
+        m.cell_offsets = {0, 3};
+        m.cell_connectivity = {0, 1, 2};
+      }
+      return m;
+    };
+    const auto run = [&](const std::string& member, double alpha) {
+      return gamut::Run{{"alpha", alpha}, {"member", member},
+                        {"cp", Reals(static_cast<size_t>(shape(member).n_points()), alpha)}};
+    };
+    gamut::NewStudy s = gamut::create_study(path, format);
+    s.input("alpha", {{"units", "degree"}, {"role", "condition"}});
+    s.result("cp", {{"units", "1"}, {"at", "node"}});
+    s.label("member", {{"role", "group"}});
+    s.mesh("mesh", {{"units", "m"}, {"varies", varies}, {"group", "member"}});
+    std::string order = "baba";
+    for (const char c : order) s.add_run(run({c}, 1), shape({c}));
+    gamut::Mesh other = shape("a");
+    other.points[0] = 1e-9;
+    CHECK(refused(one ? "one geometry" : "one shape", [&] { s.add_run(run("a", 2), other); }));
+    CHECK(refused("give the mesh of its member with every run", [&] { s.add_run(run("a", 2)); }));
+    CHECK(refused("the label member says which shape each run has", [&] { s.add_run(run("a", 2), shape("a"), {{}, {{"", 0}}}); }));
+    s.close();
+    if (one) {
+      gamut::NewStudy more = gamut::add_to_study(path);
+      more.add_run(run("b", 2), shape("b"));
+      more.add_run(run("c", 2), shape("c"));                  // a new member brings its shape
+      CHECK(refused("already has other geometry", [&] { more.add_run(run("a", 2), other); }));
+      more.close();
+      order += "bc";
+    }
+    const gamut::OpenStudy r = gamut::open_study(path);
+    CHECK(r.describe("mesh").group == "member" && r.describe("mesh").n_shapes == (one ? 3 : 2));
+    for (size_t k = 0; k < order.size(); ++k) {
+      const gamut::Mesh got = r.mesh("mesh", gamut::row(static_cast<int64_t>(k))), want = shape({order[k]});
+      CHECK(got.points == want.points && got.cell_connectivity == want.cell_connectivity);
+    }
+    CHECK(gamut::validate(path).ok);
+  }
+}
+
 // The notes of a file that joins two studies.
 void test_notes_of_a_joined_file() {
   namespace ex = gamut::exchange;
@@ -1044,6 +1096,7 @@ int main() {
     test_given_twice(format);
     test_declarations(format);
     test_refused_runs(format);
+    test_shapes_of_a_group(format);
   }
   test_ids_and_shapes();
   test_missing_values();

@@ -108,6 +108,7 @@ earlier calls and the new ones.
 | `create(mesh="shared", per="fixed", coordinates={"units": "m"})` | `meshes={"mesh": "m"}` |
 | `mesh="shared", per="run"` | `meshes={"mesh": {"units": "m", "varies": "points"}}` |
 | `mesh="changing", per="run"` | `meshes={"mesh": {"units": "m", "varies": "mesh"}}` |
+| `per="group:member"`, with either mesh | the same, with `"group": "member"` |
 | `"precision": "float32"` of a result | `"dtype": "float32"` |
 | `"vector": "velocity", "axis": "x"` on each component | `"vector": ["x", "y", "z"]` on one result `velocity` |
 | `study.set_mesh(points, cells, labels=...)` | `add_run(..., mesh=gamut.Mesh(points, cells, point_data=...))` |
@@ -129,7 +130,6 @@ These work on `gamut/1` files alone.
 | To do this | Call | Shown in |
 |---|---|---|
 | Add many runs at once, from columns or a DataFrame | `add_runs`, after the earlier form of `create` | [Time series](../guide/05-time-series.md#a-whole-history-at-once) |
-| Store one shape, or one mesh, per member of a group | `per="group:<label>"` in the earlier form of `create` | [Geometry families](../guide/03-geometry-families.md) |
 | Add many runs at once to a file in place | `gamut.open(path, mode="a")`, then `add_runs(columns, fields=...)` | [Combining files](../guide/09-combining-files.md#notes) |
 | Round results to fewer bits | `round_bits` in the earlier form of `create` | [`create`](python.md#files) |
 | Choose runs by a condition written as text | `study.select(condition)` | [Selecting runs](selecting.md) |

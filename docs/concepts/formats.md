@@ -18,7 +18,7 @@ Start with `gamut/1`, unless a study needs something in the `gamut/2` column.
 | A run whose mesh failed | no place for it | kept, with the reason in place of the mesh |
 | Your own numbers for runs, points and cells | runs are numbered 0, 1, 2 and so on | recorded |
 | Long names and descriptions | no | yes |
-| One shape shared by several runs | per member of a group, with [the earlier calls](../guide/03-geometry-families.md) | any runs, with `shape_id` or `group` |
+| One shape shared by several runs | [per member of a group](../guide/03-geometry-families.md) | per member of a group, or for any runs with `shape_id` |
 | Runs given while the study is written | each is in the file at once | held in memory until the study is closed ([what that means](#a-long-sweep)) |
 | Studies larger than memory | written run by run | written [a column at a time](../guide/large-studies.md) |
 | More runs later | added [in place](../guide/02-one-mesh.md#adding-runs), or from [another file](../guide/09-combining-files.md) | a [new file](../guide/exchange.md#add-runs) with the next revision |

@@ -15,30 +15,22 @@ coefficient of the flow past it, and are beside each program in
 
 ## Writing
 
-To store one shape per member of a group, a `gamut/1` file is declared in the
-[earlier form](../reference/earlier-calls.md) of `create`, which names the
-inputs `parameters` and the results on the mesh `fields`. In the form of the
-other pages, `"varies": "points"` stores the points of every run, also where
-several runs have the same shape. A `gamut/2` file stores a shape once in
-[either way](#adding-a-field-to-an-existing-family).
-
 /// tab | Python
 
 ```python
-with gamut.create("family.gamut", writer="example family", mesh="shared", per="group:member",
-                  coordinates={"units": "m", "axes": 2},
+with gamut.create("family.gamut", source="example family",
                   labels={"member": {"role": "group", "categories": list(members)},
                           "split": {"role": "split", "categories": ["train", "test"]}},
                   generalisation_group="member",
-                  parameters={"gamma": {"units": "m2 s-1", "role": "condition"}},
-                  fields={"cp": {"units": "1", "at": "node"}}) as study:
-    study.set_mesh(cells=cells, n_nodes=len(ring()[0]))
+                  inputs={"gamma": {"units": "m2 s-1", "role": "condition"}},
+                  results={"cp": {"units": "1", "at": "node"}},
+                  meshes={"mesh": {"units": "m", "varies": "points", "group": "member"}}) as study:
     for name, radius in members.items():
-        points, _, t, r = ring(radius=radius)
+        points, cells, t, r = ring(radius=radius)
+        shape = gamut.Mesh(points, cells)
         for gamma in (0.0, 2.0, 4.0):
-            study.add_run({"member": name, "gamma": gamma,
-                           "split": "test" if name == "wide" else "train"},
-                          fields={"cp": pressure(t, r, radius, gamma)}, points=points)
+            study.add_run({"member": name, "gamma": gamma, "split": "test" if name == "wide" else "train",
+                           "cp": pressure(t, r, radius, gamma)}, mesh=shape)
 ```
 
 ///
@@ -46,22 +38,21 @@ with gamut.create("family.gamut", writer="example family", mesh="shared", per="g
 /// tab | MATLAB
 
 ```matlab
-study = gamut.create('family.gamut', 'writer', 'example family', 'mesh', 'shared', 'per', 'group:member', ...
-    'coordinates', struct('units', 'm', 'axes', 2), ...
-    'labels', struct('member', struct('role', 'group', 'categories', {names}), ...
-                     'split', struct('role', 'split', 'categories', {{'train', 'test'}})), ...
-    'generalisationGroup', 'member', ...
-    'parameters', struct('gamma', struct('units', 'm2 s-1', 'role', 'condition')), ...
-    'fields', struct('cp', struct('units', '1', 'at', 'node')));
-cells = {cells{1}, cells{2} - 1, cells{3} - 1};     % setMesh counts from 0, as VTK does
-study.setMesh([], cells, struct(), size(base, 1));
+study = gamut.create('family.gamut', source="example family", ...
+    labels=struct('member', struct('role', 'group', 'categories', {names}), ...
+                  'split', struct('role', 'split', 'categories', ["train" "test"])), ...
+    generalisationGroup="member", ...
+    inputs=struct('gamma', struct('units', 'm2 s-1', 'role', 'condition')), ...
+    results=struct('cp', struct('units', '1', 'at', 'node')), ...
+    meshes=struct('mesh', struct('units', 'm', 'varies', 'points', 'group', 'member')));
 for k = 1:numel(names)
-    [points, ~, t, r] = cylinderRing(radii(k));
+    [points, cells, t, r] = cylinderRing(radii(k));
+    shape = gamut.Mesh(points, cells);
+    split = 'train';
+    if strcmp(names{k}, 'wide'), split = 'test'; end
     for gamma = [0 2 4]
-        split = 'train';
-        if strcmp(names{k}, 'wide'), split = 'test'; end
-        study.addRun(struct('member', names{k}, 'gamma', gamma, 'split', split), ...
-            'fields', struct('cp', cylinderPressure(t, r, radii(k), gamma)), 'points', points);
+        study.addRun(struct('member', names{k}, 'gamma', gamma, 'split', split, ...
+            'cp', cylinderPressure(t, r, radii(k), gamma)), mesh=shape);
     end
 end
 study.close();
@@ -72,20 +63,19 @@ study.close();
 /// tab | Julia
 
 ```julia
-GamutFile.create("family.gamut"; writer="example family", mesh="shared", per="group:member",
-                 coordinates=(units="m", axes=2),
+GamutFile.create("family.gamut"; source="example family",
                  labels=(member=(role="group", categories=first.(members)),
                          split=(role="split", categories=["train", "test"])),
                  generalisation_group="member",
-                 parameters=(gamma=(units="m2 s-1", role="condition"),),
-                 fields=(cp=(units="1", at="node"),)) do study
-    # set_mesh! counts the points of cells from 0, as the file does.
-    GamutFile.set_mesh!(study; cells=(types, offsets .- 1, corners .- 1), n_nodes=size(base, 1))
+                 inputs=(gamma=(units="m2 s-1", role="condition"),),
+                 results=(cp=(units="1", at="node"),),
+                 meshes=(mesh=(units="m", varies="points", group="member"),)) do study
     for (name, radius) in members
-        points, _, t, r = ring(; radius)
+        points, cells, t, r = ring(; radius)
+        shape = GamutFile.Mesh(points, cells)
         for gamma in (0.0, 2.0, 4.0)
-            GamutFile.add_run!(study, (; member=name, gamma, split=name == "wide" ? "test" : "train");
-                               fields=(cp=pressure(t, r; radius, gamma),), points)
+            GamutFile.add_run!(study, (; member=name, gamma, split=name == "wide" ? "test" : "train",
+                                         cp=pressure(t, r; radius, gamma)); mesh=shape)
         end
     end
 end
@@ -96,21 +86,19 @@ end
 /// tab | C++
 
 ```cpp
-auto family = gamut::create("family.gamut", "example family", "shared", "group:member");
-family.declare_coordinates("m", 2);
-family.declare_label("member", "group", {"slim", "base", "wide"});
-family.declare_label("split", "split", {"train", "test"});
-family.set_generalisation_group("member");
-family.declare_parameter("gamma", "condition", "m2 s-1");
-family.declare_field("cp", "node", "1");
-family.set_mesh(base.n_points(), {base.celltypes, base.cell_offsets, base.cell_connectivity});
+auto family = gamut::create_study("family.gamut");
+family.set("source", "example family");
+family.set("generalisation_group", "member");
+family.label("member", {{"role", "group"}, {"categories", {"slim", "base", "wide"}}});
+family.label("split", {{"role", "split"}, {"categories", {"train", "test"}}});
+family.input("gamma", {{"units", "m2 s-1"}, {"role", "condition"}});
+family.result("cp", {{"units", "1"}, {"at", "node"}});
+family.mesh("mesh", {{"units", "m"}, {"varies", "points"}, {"group", "member"}});
 for (const auto& [name, radius] : members) {
-  const Ring member = ring(48, 12, radius);
-  for (const double gamma : {0.0, 2.0, 4.0}) {
-    family.add_run({{"member", name}, {"gamma", gamma}, {"split", name == "wide" ? "test" : "train"}},
-                   {{"cp", pressure(member.t, member.r, radius, gamma)}},
-                   gamut::Geometry{member.mesh.points, std::nullopt, {}});
-  }
+  const Ring shape = ring(48, 12, radius);
+  for (const double gamma : {0.0, 2.0, 4.0})
+    family.add_run({{"member", name}, {"gamma", gamma}, {"split", name == "wide" ? "test" : "train"},
+                    {"cp", pressure(shape.t, shape.r, radius, gamma)}}, shape.mesh);
 }
 family.close();
 ```
@@ -120,21 +108,20 @@ family.close();
 /// tab | Rust
 
 ```rust
-let mut family = gamut::create("family.gamut", "example family", "shared", "group:member")?;
-family.declare_coordinates("m", 2)?;
-family.declare_label("member", "group", &["slim", "base", "wide"])?;
-family.declare_label("split", "split", &["train", "test"])?;
-family.set_generalisation_group("member")?;
-family.declare_parameter("gamma", "condition", "m2 s-1")?;
-family.declare_field("cp", "node", "1")?;
-family.set_mesh_nodes(base.points.len() / 2, &cells, &[])?;
+let mut family = study::create("family.gamut", "gamut/1")?;
+family.set("source", "example family")?;
+family.set("generalisation_group", "member")?;
+family.label("member", &[("role", "group".into()), ("categories", ["slim", "base", "wide"].into())])?;
+family.label("split", &[("role", "split".into()), ("categories", ["train", "test"].into())])?;
+family.input("gamma", &[("units", "m2 s-1".into()), ("role", "condition".into())])?;
+family.result("cp", &[("units", "1".into()), ("at", "node".into())])?;
+family.mesh("mesh", &[("units", "m".into()), ("varies", "points".into()), ("group", "member".into())])?;
 for (name, radius) in members {
-    let member = ring(48, 12, radius);
+    let shape = ring(48, 12, radius);
+    let split = if name == "wide" { "test" } else { "train" };
     for gamma in [0.0, 2.0, 4.0] {
-        let split = if name == "wide" { "test" } else { "train" };
-        family.add_run_with_geometry(&[("member", name.into()), ("gamma", gamma.into()), ("split", split.into())],
-                                     &[("cp", &pressure(&member.t, &member.r, radius, gamma))],
-                                     &gamut::Geometry { points: &member.mesh.points, ..Default::default() })?;
+        family.add_run(&[("member", name.into()), ("gamma", gamma.into()), ("split", split.into()),
+                         ("cp", pressure(&shape.t, &shape.r, radius, gamma).into())], &[("mesh", &shape.mesh)])?;
     }
 }
 family.close()?;
@@ -142,20 +129,22 @@ family.close()?;
 
 ///
 
-- The mesh is `per` `group:member`: the geometry changes from one member
-  of the `member` label to the next, and is the same for every run of a
-  member. The label's role is `group`: rows that belong together.
-- `set_mesh` gives the cells and the node count once; the
-  points come with the runs.
-- Each run of a member may pass its points; the first sets the member's
-  geometry, and a later one must be the same (a different geometry for
-  the same member is refused).
+- `"varies": "points"` says that the points move from run to run while the cells
+  stay the same, so node *k* is one place on every shape.
+- `"group": "member"` says that the runs of one member have one shape. The file
+  stores it once. `member` is a label of the role `group`: rows that belong
+  together.
+- Give the mesh with every run. A mesh that differs from the one its member already
+  has is refused. A new shape needs a member name of its own.
 - A label with the role `split` publishes which runs are for training and
   which for testing, so everyone who uses the file tests the same way.
   Here the wide cylinder is held out whole.
 - The generalization group, `member`, records that a fair test of a model
   trained on this study holds out whole members. A published split that
   puts runs of one member on both sides is reported (W1).
+
+Without `group`, the file stores the points of every run, also where several
+runs have the same shape.
 
 ## Reading
 
@@ -270,8 +259,7 @@ cp at the first node, run by run: 1.00 0.84 0.37 1.00 0.90 0.59 1.00 0.93 0.72
 held out for testing: 3 runs of wide
 ```
 
-`mesh(row=...)` gives the shape that a run used, whichever way it is stored.
-The first node sits on each cylinder's wall
+`mesh(row=...)` gives the shape of a run. The first node sits on each cylinder's wall
 where the flow stops when there is no circulation, so its pressure
 coefficient is 1 there on every member, and falls by less on the larger
 cylinders as circulation grows.
@@ -326,19 +314,16 @@ what else the old one has, such as constants, mesh labels, a license or a
 portion marking. For fields larger than memory, give `add_quantity` a
 generator with one run at a time ([large studies](large-studies.md)).
 
-When runs that share a shape are added one at a time to a `gamut/2` file,
-number the shape: `add_run(..., mesh=mesh, shape_id=2)`. The shape is stored
-once, and another mesh under the same number is refused.
-
 ## Notes
 
 - A mesh that deforms with every run, such as an aeroelastic or optimization
-  history, needs no group: declare `meshes={"mesh": {"units": "m", "varies":
-  "points"}}` and give each run its mesh, in either format.
+  history, needs no group.
+- Where runs share a shape and no label says which, number the shape in a `gamut/2`
+  file: `add_run(..., mesh=shape, shape_id=2)`.
 - Coordinates are always absolute positions, never displacements.
 - When the members are meshed separately, with different node counts or
-  connectivity, the study is a [changing mesh](04-changing-meshes.md)
-  instead, and fields no longer compare node by node.
+  connectivity, declare `"varies": "mesh"` with the same `group`. Fields then no
+  longer compare node by node ([changing meshes](04-changing-meshes.md)).
 
 Source: [Python](https://github.com/bijective-systems-org/gamut/blob/main/examples/03_geometry_family.py),
 [MATLAB](https://github.com/bijective-systems-org/gamut/blob/main/examples/matlab/family.m),

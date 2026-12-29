@@ -33,6 +33,8 @@ can hardly want, they now say so; the list is under "What changed for existing p
   explains the five reasons.
 - A `gamut/2` study keeps a run whose mesh failed: `add_run(..., mesh="failed")`,
   where each run has a mesh of its own. `study.reasons("wing")` says why a run has none.
+- `"group": "member"` in `meshes` stores one shape, or one mesh, for all runs of a member of
+  that label, in both formats. In 3.0 this took `per="group:member"` in `gamut/1`.
 - `study.create_revision` and `study.add_results` are there on a `gamut/2` study from
   `gamut.open`, and take such studies. `gamut.create` takes the `file_id`, `revision`
   and origin of a `gamut/2` study.

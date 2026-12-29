@@ -602,6 +602,68 @@ fn options_revisions_and_files_that_do_not_open() {
 }
 
 #[test]
+fn the_runs_of_a_member_share_its_shape() {
+    let folder = Folder::new("group");
+    for (format, varies) in [("gamut/1", "points"), ("gamut/1", "mesh"), ("gamut/2", "points"), ("gamut/2", "mesh")] {
+        let one = format == "gamut/1";
+        let path = folder.path(&format!("{}-{varies}", format.replace('/', "")));
+        let shape = |member: &str| {
+            let mut m = wing(f64::from(member.as_bytes()[0] - b'a'), 0.0);
+            m.point_data.clear();
+            m.cell_data.clear();
+            if varies == "mesh" && member == "b" {
+                m.points.truncate(9);
+                m.celltypes.truncate(1);
+                m.cell_offsets.truncate(2);
+                m.cell_connectivity.truncate(3);
+            }
+            m
+        };
+        let run = |member: &str, alpha: f64| {
+            [("alpha", Data::from(alpha)), ("member", member.into()), ("cp", vec![alpha; shape(member).n_points()].into())]
+        };
+        let mut s = study::create(&path, format).unwrap();
+        s.input("alpha", &[("units", "degree".into()), ("role", "condition".into())]).unwrap();
+        s.result("cp", &[("units", "1".into()), ("at", "node".into())]).unwrap();
+        s.label("member", &[("role", "group".into())]).unwrap();
+        s.mesh("mesh", &[("units", "m".into()), ("varies", varies.into()), ("group", "member".into())]).unwrap();
+        let mut order = vec!["b", "a", "b", "a"];
+        for member in &order {
+            s.add_run(&run(member, 1.0), &[("", &shape(member))]).unwrap();
+        }
+        let mut other = shape("a");
+        other.points[0] = 1e-9;
+        let ids = RunIds { shape_ids: &[("", 0)], ..Default::default() };
+        for (what, result) in [
+            (if one { "one geometry" } else { "one shape" }, s.add_run(&run("a", 2.0), &[("", &other)])),
+            ("give the mesh of its member with every run", s.add_run(&run("a", 2.0), &[])),
+            ("the label member says which shape each run has", s.add_run_as(&run("a", 2.0), &[("", &shape("a"))], &ids, &[])),
+        ] {
+            let said = refused(result);
+            assert!(said.contains(what), "{said}");
+        }
+        s.close().unwrap();
+        if one {
+            let mut more = study::add_to(&path).unwrap();
+            for member in ["b", "c"] {                      // a new member brings its shape
+                more.add_run(&run(member, 2.0), &[("", &shape(member))]).unwrap();
+                order.push(member);
+            }
+            assert!(refused(more.add_run(&run("a", 2.0), &[("", &other)])).contains("already has other geometry"));
+            more.close().unwrap();
+        }
+        let r = study::open(&path).unwrap();
+        let held = r.describe("mesh").unwrap();
+        assert_eq!((held.group.as_deref(), held.n_shapes), (Some("member"), Some(if one { 3 } else { 2 })));
+        for (k, member) in order.iter().enumerate() {
+            let (got, want) = (r.mesh("mesh", row(k)).unwrap(), shape(member));
+            assert_eq!((got.points, got.cell_connectivity), (want.points, want.cell_connectivity));
+        }
+        assert!(gamut::validate(&path).unwrap().ok);
+    }
+}
+
+#[test]
 fn a_file_that_joins_two_studies_takes_notes() {
     use gamut::exchange::{self, Adding, Note, StudyView};
     let folder = Folder::new("notes");

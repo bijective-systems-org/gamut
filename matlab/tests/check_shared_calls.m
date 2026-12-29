@@ -7,7 +7,7 @@ mkdir(tmp);
 for check = {@runs, @refused_declarations, @older_create, @several_meshes, @columns, @small, @odd_names, @versions, @opening, @meshes, ...
         @nothing_of_a_refused_run, @whole_labels, @units_of_a_mesh, @runs_added, @both_ways_to_add, @vectors_by_column, @types_of_points, ...
         @what_matlab_would_change, @ended_studies, @runs_that_miss_values, @columns_that_miss_values, @runs_without_a_mesh, ...
-        @meshes_that_some_rows_lack, @notes_of_a_study_that_grows}
+        @meshes_that_some_rows_lack, @notes_of_a_study_that_grows, @shapes_that_runs_share}
     check{1}(tmp, ok);
 end
 end
@@ -409,7 +409,7 @@ no('counts is', @() study.addMesh('x', @(k) bare(k), units='m', varies='points',
 no('counts has 3 for 2', @() study.addMesh('x', @(k) bare(k), units='m', varies='mesh', shapeOfRow=[1 2 3], counts={[4 4], [2 2 2], 18}));
 no('say with varies', @() study.addMesh('x', [bare(0) bare(1)], units='m'));
 no('what varies', @() study.addMesh('x', bare(0), units='m', shapeOfRow=[1 1 1]));
-no('what varies', @() study.addMesh('x', bare(0), units='m', group='case'));
+no('until varies says what differs', @() study.addMesh('x', bare(0), units='m', group='case'));
 no('units is missing', @() study.addMesh('x', bare(0)));
 no('one for each category', @() study.addMesh('x', @(k) bare(k), units='m', varies='points', group='case'));
 no('beside positions', @() study.addMesh('x', bare(0), units='m', reference=false));
@@ -1194,6 +1194,54 @@ end
 function ours(f)
 % The error of the other package, as this one names it.
 try, f(); catch err, throw(gamut.internal.ours(err, 'gamut')); end
+end
+
+function shapes_that_runs_share(tmp, ok)
+for c = {{'gamut/1', 'points'}, {'gamut/1', 'mesh'}, {'gamut/2', 'points'}, {'gamut/2', 'mesh'}}
+    [format, varies] = c{1}{:};
+    one = strcmp(format, 'gamut/1');
+    in = @(what) [what ' in ' format ' where ' varies ' varies'];
+    no = @(words, f) refused(ok, words, f);
+    path = [tempname(tmp) '.gamut'];
+    study = gamut.create(path, format=format, inputs=struct('alpha', struct('units', 'degree', 'role', 'condition')), ...
+        results=struct('p', struct('units', 'Pa', 'at', 'node')), labels=struct('case', 'group'), ...
+        meshes=struct('mesh', struct('units', 'm', 'varies', varies, 'group', 'case')));
+    given = @(name, alpha) struct('alpha', alpha, 'case', name, 'p', alpha + (1:member(name, varies).nPoints));
+    names = {'b', 'a', 'b', 'a'};
+    for k = 1:4, study.addRun(given(names{k}, k), mesh=member(names{k}, varies)); end
+    other = member('a', varies);
+    other.points(1, 1) = other.points(1, 1) + 1e-9;
+    words = 'one shape';
+    if one, words = 'one geometry'; end
+    no(words, @() study.addRun(given('a', 5), mesh=other));
+    no('give the mesh of its case with every run', @() study.addRun(given('a', 5)));
+    no('the label case says which shape each run has', @() study.addRun(given('a', 5), mesh=member('a', varies), shapeId=0));
+    study.close();
+    if one                       % a new member brings its shape
+        names = [names {'a', 'c'}]; %#ok<AGROW>
+        study = gamut.open(path, mode="a");
+        for k = 5:6, study.addRun(given(names{k}, k), mesh=member(names{k}, varies)); end
+        no('already has other geometry', @() study.addRun(given('a', 7), mesh=other));
+        study.close();
+    end
+    study = gamut.open(path);
+    ok(isequal(study.values('case'), string(names')) && strcmp(study.describe('mesh').group, 'case') && ...
+        study.describe('mesh').nShapes == numel(unique(names)), in('each shape is stored once'));
+    for k = 1:numel(names)
+        m = study.mesh(row=k);
+        want = member(names{k}, varies);
+        ok(isequal(m.points, want.points) && isequal(m.cellConnectivity, want.cellConnectivity) && ...
+            isequal(m.pointData.p, k + (1:want.nPoints)'), in(sprintf('the shape of run %d', k)));
+    end
+    study.close();
+end
+end
+function m = member(name, varies)
+% The cells of three members are the same where only the points vary.
+k = name - 'a';
+if strcmp(varies, 'mesh'), m = strip(2 + k); return; end
+m = strip(2);
+m.points(:, 2) = m.points(:, 2) + k;
 end
 
 function v = closes(study, k)

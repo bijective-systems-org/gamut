@@ -38,6 +38,7 @@ does not find a 2.x core by that name.
 | `constants={"area": (12.5, "m2")}` | `study.constant("area", 12.5, "m2")` |
 | `notes={"solver": "OpenFOAM"}` | `study.note("solver", "OpenFOAM")` |
 | `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")`, `study.set("title", "Polar")` |
+| `meshes={"mesh": {"units": "m", "varies": "points", "group": "wing"}}`, one shape for the runs of each wing | `study.label("wing", {{"role", "group"}})`, `study.mesh("mesh", {{"units", "m"}, {"varies", "points"}, {"group", "wing"}})` |
 | `study.add_run(values, mesh=m)` | `study.add_run({{"gamma", 0.5}, {"cp", cp}}, m)` |
 | `study.add_run(values, meshes={"wing": m}, row_id=7)` | `study.add_run(values, std::map<std::string, gamut::Mesh>{{"wing", m}}, gamut::RunIds{7, {}})` |
 | `study.add_run(values, mesh=m, reasons={"cp": "failed"})` | `study.add_run(values, m, {}, {{"cp", "failed"}})` |

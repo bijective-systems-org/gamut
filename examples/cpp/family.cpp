@@ -19,23 +19,20 @@
 
 int main() {
   const std::vector<std::pair<std::string, double>> members = {{"slim", 0.8}, {"base", 1.0}, {"wide", 1.2}};
-  const gamut::Mesh base = ring().mesh;
 
-  auto family = gamut::create("family.gamut", "example family", "shared", "group:member");
-  family.declare_coordinates("m", 2);
-  family.declare_label("member", "group", {"slim", "base", "wide"});
-  family.declare_label("split", "split", {"train", "test"});
-  family.set_generalisation_group("member");
-  family.declare_parameter("gamma", "condition", "m2 s-1");
-  family.declare_field("cp", "node", "1");
-  family.set_mesh(base.n_points(), {base.celltypes, base.cell_offsets, base.cell_connectivity});
+  auto family = gamut::create_study("family.gamut");
+  family.set("source", "example family");
+  family.set("generalisation_group", "member");
+  family.label("member", {{"role", "group"}, {"categories", {"slim", "base", "wide"}}});
+  family.label("split", {{"role", "split"}, {"categories", {"train", "test"}}});
+  family.input("gamma", {{"units", "m2 s-1"}, {"role", "condition"}});
+  family.result("cp", {{"units", "1"}, {"at", "node"}});
+  family.mesh("mesh", {{"units", "m"}, {"varies", "points"}, {"group", "member"}});
   for (const auto& [name, radius] : members) {
-    const Ring member = ring(48, 12, radius);
-    for (const double gamma : {0.0, 2.0, 4.0}) {
-      family.add_run({{"member", name}, {"gamma", gamma}, {"split", name == "wide" ? "test" : "train"}},
-                     {{"cp", pressure(member.t, member.r, radius, gamma)}},
-                     gamut::Geometry{member.mesh.points, std::nullopt, {}});
-    }
+    const Ring shape = ring(48, 12, radius);
+    for (const double gamma : {0.0, 2.0, 4.0})
+      family.add_run({{"member", name}, {"gamma", gamma}, {"split", name == "wide" ? "test" : "train"},
+                      {"cp", pressure(shape.t, shape.r, radius, gamma)}}, shape.mesh);
   }
   family.close();
 

@@ -40,16 +40,13 @@ move. A mesh is declared with the way it varies:
 | `"points"` | the same cells, its own points | a family of shapes meshed with one topology, or a mesh that deforms |
 | `"mesh"` | a mesh of its own | shapes meshed separately, a refinement study |
 
-Several runs can have the same moved shape. `gamut/2` stores such a shape
-once when the runs name it by `shape_id`. In a `gamut/1` file the attribute
-`per` says how often the points are stored, and the
-[earlier form of `create`](../guide/03-geometry-families.md) sets it:
+Several runs can have the same shape or mesh, as when each shape of a family runs at
+several conditions. `"group"` then names the label that says which shape a run has,
+and the file stores each [once](../guide/03-geometry-families.md). In `gamut/2`, runs
+can also name a shape by a number, `shape_id`.
 
-| `per` | The coordinates | For |
-|---|---|---|
-| `fixed` | one geometry for every run | a sweep of conditions on one mesh |
-| `group:<label>` | one geometry per member of a group label | a family of shapes meshed with one topology, each run at several conditions |
-| `run` | one geometry per run | a mesh that deforms with every run |
+In a `gamut/1` file the attribute `per` of the mesh records this: `fixed`,
+`group:<label>` or `run`.
 
 That node k is the same point in every run is the producer's claim: a
 solver run on one mesh, a fixed-topology mesher, or a morphing tool such

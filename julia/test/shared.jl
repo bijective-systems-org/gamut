@@ -664,6 +664,49 @@ mktempdir() do folder
     strip(n; more...) = G.Mesh([Float64(c == 1 ? k ÷ 2 : c == 2 ? k % 2 : 0) for k in 0:n+1, c in 1:2],
                                (fill(5, n), 1:3:3n+1, [k + c for k in 1:n for c in 0:2]); more...)
 
+    @testset "shapes that runs share in $format where $varies varies" for format in ("gamut/1", "gamut/2"), varies in ("points", "mesh")
+        path = joinpath(folder, "members.gamut")
+        # Three members, which have the same cells where the points alone vary.
+        rise(member) = Float64(member[1] - 'a')
+        shape(member) = varies == "points" ? wing_like(rise(member)) : strip(2 + Int(rise(member)))
+        wing_like(z) = (m = strip(2); m.points = m.points .+ [0 z]; m)
+        function add(study, member, alpha; more...)
+            m = shape(member)
+            G.add_run!(study, (alpha=alpha, case=member, p=alpha .+ (1:m.n_points)); mesh=m, more...)
+        end
+        study = G.create(path; format, inputs=(alpha=(units="degree", role="condition"),), results=(p=(units="Pa", at="node"),), labels=(case="group",),
+                         meshes=(mesh=(units="m", varies, group="case"),))
+        for alpha in (1.0, 2.0), member in ("b", "a")
+            add(study, member, alpha)
+        end
+        other = shape("a")
+        other.points[1, 1] += 1e-9
+        for (words, given) in ((format == "gamut/1" ? "one geometry" : "one shape", (mesh=other,)), ("give the mesh of its case with every run", (;)),
+                               ("the label case says which shape each run has", (mesh=shape("a"), shape_id=0)))
+            @test refused(() -> G.add_run!(study, (alpha=3.0, case="a", p=ones(shape("a").n_points)); given...), words)
+        end
+        close(study)
+        members = ["b", "a", "b", "a"]
+        if format == "gamut/1"                       # a new member brings its shape
+            G.open(path; mode="a") do study
+                @test add(study, "a", 3.0) == 4 && add(study, "c", 3.0) == 5
+                @test refused(() -> G.add_run!(study, (alpha=3.0, case="a", p=ones(other.n_points)); mesh=other), "already has other geometry")
+            end
+            append!(members, ["a", "c"])
+        end
+        G.open(path) do study
+            @test values(study, "case") == members && G.describe(study, "mesh").group == "case"
+            @test G.describe(study, "mesh").n_shapes == length(unique(members))
+            for (row, member) in enumerate(members)
+                m = G.mesh(study; row)
+                @test m.points == shape(member).points && m.cell_connectivity == shape(member).cell_connectivity
+                @test m.point_data["p"] == values(study, "alpha"; rows=row) .+ (1:m.n_points)
+            end
+        end
+        @test isempty(filter(f -> f.severity != "warning", G.validate(path)))
+        rm(path)
+    end
+
     @testset "a run that misses some values" begin
         path = joinpath(folder, "taps.gamut")
         full = (cl=0.5, cp=[0.0, 1, 2, 3], u=reshape(1.0:8, 4, 2), peaks=[1.0, 2, 3])

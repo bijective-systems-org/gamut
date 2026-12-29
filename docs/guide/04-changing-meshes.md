@@ -127,10 +127,9 @@ refinement.close()?;
 
 - `"varies": "mesh"` says that every run brings its own points and cells.
 - A field's values for a run match that run's node or cell count.
-- For one mesh per member of a group, shared by that member's runs, a
-  `gamut/1` file takes the [earlier form](../reference/earlier-calls.md) with
-  `mesh="changing", per="group:<label>"`. In `gamut/2`, number the shape with
-  `shape_id`.
+- Where several runs use one mesh, name the label that says which, as
+  `"group": "member"`. Each mesh is then stored once
+  ([geometry families](03-geometry-families.md)).
 
 ## Reading
 

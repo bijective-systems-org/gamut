@@ -760,7 +760,7 @@ class Reasons {
 struct RunIds {
   std::optional<int64_t> row_id;
   // The shape a mesh of the run has, by mesh name, or by "" where it has one; runs
-  // that share a shape store it once.
+  // that share a shape store it once.  Leave it out where a group says which it is.
   Named<int64_t> shape_ids;
 };
 
@@ -824,6 +824,9 @@ class NewStudy {
   }
   void input(const std::string& name, const Entries& entries) { declare("input", name, entries); }
   void result(const std::string& name, const Entries& entries) { declare("result", name, entries); }
+  // Every row has the same mesh, unless varies says what differs: "points", which move
+  // on the same cells, or "mesh".  With group, a label of the role "group", the runs of
+  // one of its categories have one shape: each brings it, and it is stored once.
   void mesh(const std::string& name, const Entries& entries) { declare("mesh", name, entries); }
   void label(const std::string& name, const Entries& entries = {}) { declare("label", name, entries); }
   void mesh_label(const std::string& name, const Entries& entries) { declare("mesh_label", name, entries); }

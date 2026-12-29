@@ -28,8 +28,11 @@ function s = create(path, varargin)
 %               or "quantile", q and method, or withRespectTo an input.
 %   meshes      units alone, or a struct with units and varies: "points" where
 %               the points move from run to run, "mesh" where each run has a mesh
-%               of its own, left out where every run has the same. In gamut/1
-%               also dtype, "double" or "single", of its points.
+%               of its own, left out where every run has the same. Where runs share
+%               shapes, group names the label, of the role "group", that says which
+%               shape each has: every run brings its mesh, and each shape is
+%               stored once. In gamut/1 also dtype, "double" or "single", of its
+%               points.
 %   labels      the role alone, "categorical", "group", "split" or "status", or a
 %               struct with role and categories.
 %   meshLabels  where the values are, "node" or "cell", or a struct with at, mesh
