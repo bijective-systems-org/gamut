@@ -2674,6 +2674,26 @@ void check_relations_declared(const Study& study) {
   for (const Quantity& q : study.quantities) check_relation_declared(study, q);
 }
 
+std::optional<Error> repeated_statistic(const Study& study, const Quantity* proposed) {
+  const auto check = [&](const Quantity& q) -> std::optional<Error> {
+    const Relation& r = q.relation;
+    if (r.statistic.empty()) return std::nullopt;
+    for (const Quantity& other : study.quantities) {
+      if (q.name == other.name || !(other.relation == r)) continue;
+      return Error("", quantity_path(q.name) + " and " + quoted(other.name) + " are both the " +
+                           (r.q ? "quantile " + format_f64(*r.q) : std::string("standard deviation")) + " of " +
+                           quoted(r.of) + "; give each its own method, which says how it was obtained",
+                   quantity_path(q.name));
+    }
+    return std::nullopt;
+  };
+  if (proposed != nullptr) return check(*proposed);
+  for (const Quantity& q : study.quantities) {
+    if (auto issue = check(q)) return issue;
+  }
+  return std::nullopt;
+}
+
 void set_relation(Study& study, const std::string& quantity, Relation relation) {
   Quantity& q = quantity_named(study, quantity);
   // Decided whole, with every relation that names this quantity: swapped in
@@ -2682,16 +2702,7 @@ void set_relation(Study& study, const std::string& quantity, Relation relation) 
   try {
     check_relations_declared(study);
     check_relation(study, q);
-    // A file may hold two that say the same of themselves. A study that is
-    // being built should not: nobody could tell which is which.
-    const Relation& r = q.relation;
-    for (const Quantity& o : study.quantities) {
-      need(r.statistic.empty() || o.name == q.name || !(o.relation == r), "",
-           quantity_path(q.name) + " and " + quoted(o.name) + " are both the " +
-               (r.q ? "quantile " + format_f64(*r.q) : std::string("standard deviation")) + " of " +
-               quoted(r.of) + "; give each its own method, which says how it was obtained",
-           quantity_path(q.name));
-    }
+    if (auto issue = repeated_statistic(study, &q)) throw *issue;
   } catch (...) {
     std::swap(q.relation, relation);
     throw;

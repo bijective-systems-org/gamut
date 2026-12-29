@@ -1,5 +1,6 @@
 function findings = validate(path)
-%VALIDATE Every rule of the format the file breaks, as a struct array with
-%   fields rule, severity, path and message (empty when the file is clean).
+%VALIDATE Findings for either format, with fields rule, severity, path and message.
+%   A valid file can have warnings. Check for errors with
+%   any(strcmp({findings.severity}, 'error')).
 findings = gamut_mex('validate', path);
 end

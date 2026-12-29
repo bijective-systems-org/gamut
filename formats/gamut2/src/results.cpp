@@ -1,6 +1,7 @@
 #include "results.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -778,8 +779,11 @@ void Adding::merge(Quantity& out, const Quantity& q, const Quantity* mine,
   bool fills = false, leaves = false;
   Given& given = given_[q.name];
   const Support* shape = q.support.empty() ? nullptr : base_.find_support(q.support);
-  std::set<std::size_t>* on_shape =
-      shape != nullptr && shape->position_fields() ? &on_shape_[shape->name] : nullptr;
+  // Position components describe the shape. They are not evidence that
+  // a field on that shape was repeated.
+  std::set<std::size_t>* on_shape = shape != nullptr && shape->position_fields() &&
+                                          q.component.vector != shape->position_vector
+                                      ? &on_shape_[shape->name] : nullptr;
   for (std::size_t r = 0; r < rows->rows(); ++r) {
     const std::size_t first = rows->start(r), n = rows->start(r + 1) - first;
     if (rows->theirs(r) == kNoRow && mine != nullptr && mine->reasons.empty()) continue;
@@ -931,6 +935,7 @@ void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
     });
   }
   if (mine == nullptr) {
+    if (auto issue = repeated_statistic(out_.next, &out)) throw Error("R3", issue->what(), issue->path());
     out_.next.quantities.push_back(std::move(out));
     return;
   }
@@ -966,9 +971,9 @@ void Adding::check_shapes() {
           fills = fills || (present && a != nullptr && a[k] != kPresent);
         }
       }
-      if (fills && !valued) {
+      if (fills) {
         for (const Quantity& q : base_.quantities) {
-          if (q.support != mine.name || q.component.vector == mine.position_vector || !q.role.empty() || !this->leaves(q, row_of_[r])) continue;
+          if (q.support != mine.name || q.component.vector == mine.position_vector || !this->leaves(q, row_of_[r])) continue;
           under_.insert(quoted(q.name));
         }
       }
@@ -1175,31 +1180,79 @@ void Adding::add_quantities() {
                               : std::string()), "the results");
 }
 
-// Whether the inputs that both files hold would show it if two rows of the results were exchanged.
+// A late file can contain just one row. Compare the identifying inputs of
+// that row with the whole base, including the runs the sender left out.
 void Adding::tell_unchecked_rows() {
   const std::size_t n = results_.rows.size();
-  std::vector<std::string> of_row(n);
-  const auto take = [&](std::size_t r, const auto& value) {
-    of_row[r].append(reinterpret_cast<const char*>(&value), sizeof value);
-  };
-  for (const RowLabel& l : results_.labels) {
-    if (l.role == kStatusRole || l.role == kResultRole || base_.find_label(l.name) == nullptr) continue;
-    for (std::size_t r = 0; r < n; ++r) take(r, l.codes[r]);
+  if (out_.compared > 0) {
+    // Refine groups of equal rows one column at a time, without holding a
+    // second copy of the input table. Codes here all belong to the base.
+    std::vector<std::size_t> group(base_.rows.size(), 0);
+    bool repeated = false;
+    const auto refine = [&](const auto& values) {
+      using T = typename std::decay_t<decltype(values)>::value_type;
+      Window<T> column(values);
+      repeated = true;
+      // R3 compares input values bit for bit, including the sign of zero.
+      using Bits = std::array<unsigned char, sizeof(T)>;
+      const auto key = [&](std::size_t r) {
+        Bits bits;
+        std::memcpy(bits.data(), column.at(r, 1), sizeof(T));
+        return std::make_pair(group[r], bits);
+      };
+      std::map<std::pair<std::size_t, Bits>, std::size_t> classes;
+      // Only classes containing a returned row can be ambiguous. A
+      // one-row result needs one key even for a very large base.
+      for (std::size_t r = 0; r < group.size(); ++r) {
+        if (result_of_[r] == kNoRow) continue;
+        classes.emplace(key(r), classes.size());
+      }
+      for (std::size_t r = 0; r < group.size(); ++r) {
+        if (group[r] == kNoRow) continue;
+        const auto found = classes.find(key(r));
+        group[r] = found == classes.end() ? kNoRow : found->second;
+      }
+      return classes.size() == group.size();
+    };
+    std::vector<std::string> omitted;
+    for (const RowLabel& l : base_.labels) {
+      if (l.role == kStatusRole || l.role == kResultRole) continue;
+      if (!results_.find_label(l.name)) omitted.push_back(quoted(l.name));
+      else if (refine(l.codes)) return;
+    }
+    for (const Quantity& q : base_.quantities) {
+      if (q.role.empty() || q.association != Association::Row || !q.axes.empty()) continue;
+      if (!results_.find_quantity(q.name)) omitted.push_back(quoted(q.name));
+      else if (q.values.visit(refine)) return;
+    }
+    if (!repeated) {
+      if (group.size() > 1) {
+        out_.told.push_back("the results repeat no scalar inputs or row labels to cross-check the row IDs. "
+                            "Check the IDs before using these values");
+      }
+      return;
+    }
+    std::vector<std::size_t> first(n, kNoRow);
+    for (const std::size_t r : row_of_) first[group[r]] = r;
+    for (std::size_t r = 0; r < group.size(); ++r) {
+      if (group[r] == kNoRow) continue;
+      const std::size_t other = first[group[r]];
+      if (other == kNoRow || other == r) continue;
+      const std::string which = result_of_[r] == kNoRow
+          ? "another run in the base matches the scalar inputs and labels checked"
+          : "some rows of the results have the same inputs in the scalar columns checked";
+      out_.told.push_back(which + ": the repeated scalar inputs and labels cannot distinguish row ID " +
+                          format_i64(base_.rows[other]) + " from row ID " + format_i64(base_.rows[r]) +
+                          (omitted.empty() ? "" : ". The results omit " + listed(omitted)) +
+                          ". Check the row IDs before using these values");
+      return;
+    }
+    return;
   }
-  for (const Quantity& q : results_.quantities) {
-    if (q.role.empty() || q.association != Association::Row || !q.axes.empty() || base_.find_quantity(q.name) == nullptr) continue;
-    q.values.visit([&](const auto& held) {
-      for (std::size_t r = 0; r < n; ++r) take(r, held[r]);
-    });
-  }
-  std::vector<std::string> each = of_row;
-  std::sort(each.begin(), each.end());
-  if (out_.compared > 0 && std::adjacent_find(each.begin(), each.end()) == each.end()) return;
   std::string ids;
   for (std::size_t r = 0; r < n && r < 5; ++r) ids += (r == 0 ? "" : ", ") + format_i64(results_.rows[r]);
-  out_.told.push_back((out_.compared == 0 ? "no input that the study has is in the results, so nothing was compared"
-                                          : "some rows of the results have the same inputs, so these cannot show a mix-up") +
-                      std::string(": only the row IDs of the results, ") + ids + (n > 5 ? " and so on" : "") +
+  out_.told.push_back("no input that the study has is in the results, so nothing was compared: only the row IDs of the results, " +
+                      ids + (n > 5 ? " and so on" : "") +
                       ", say which run each value belongs to. row_ids of the results gives them, and an input that is "
                       "repeated there is compared");
 }

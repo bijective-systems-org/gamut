@@ -1468,7 +1468,12 @@ struct Finding
     message::String
 end
 
-"""    GamutFile.validate(path)    the findings of spec section 16 (empty when the file is valid)."""
+"""
+    GamutFile.validate(path)
+
+Return findings for either format. A valid file can have warnings.
+Use `any(f -> f.severity == "error", findings)` to check for errors.
+"""
 function validate(path::AbstractString)
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @mes gamut_validate (Cstring, Ref{Ptr{Cvoid}}) cs(path) out

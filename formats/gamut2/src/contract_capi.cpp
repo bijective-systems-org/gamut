@@ -278,6 +278,7 @@ int gamut_exchange_open_contract_with(const char* path, const gamut_exchange_opt
     auto model = ex::read_contract(from, read_options(options));
     const ex::Metadata& m = model.layout.metadata;
     gamut_core::internal::marking_opened(m.marking.value_or(""), m.file_id.value_or(""), from);
+    if (auto issue = ex::repeated_statistic(model.layout)) gamut_core::internal::tell(from, issue->what());
     *out = new gamut_exchange_contract(std::move(model));
     return 0;
   } catch (...) {

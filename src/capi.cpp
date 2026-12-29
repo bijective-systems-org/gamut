@@ -1542,8 +1542,11 @@ int gamut_validate(const char* path, gamut_report** out, gamut_error* err) {
     need(path != nullptr, "path is NULL");
     auto r = std::make_unique<gamut_report>();
     if (gamut_core::exchange::declares_exchange(path)) {
-      if (const auto e = gamut_core::exchange::first_error(path)) {
+      std::optional<gamut_core::Error> warning;
+      if (const auto e = gamut_core::exchange::first_error(path, warning)) {
         r->report.findings.push_back({e->rule(), "error", e->path(), e->what()});
+      } else if (warning) {
+        r->report.findings.push_back({warning->rule(), "warning", warning->path(), warning->what()});
       }
     } else {
       r->report = gamut_core::internal::validate_file(path);

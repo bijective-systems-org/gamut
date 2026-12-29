@@ -70,10 +70,11 @@ The second argument is the number of the new revision.
   before giving `assume_same_study=True`. You also need this confirmation
   for results that name no version or an unknown one. It cannot override
   a conflicting value or a row known to be absent.
-- Inputs and labels that both files hold must agree, and `added.compared`
-  counts them. Repeat an input in the results, as here, and a mix-up of runs is
-  refused. Without one, only the row ID says that the values are in the right
-  row.
+- Repeat the conditions that distinguish the runs. If every run has the
+  same pressure, repeating pressure alone cannot catch a swapped row ID.
+  Include the angle too if it varies. Gamut refuses a conflicting value
+  and reports when the repeated scalar inputs and labels still fit another run.
+  `added.compared` counts the inputs and labels compared.
 - Without `status`, the run would still say that it failed. Look at the status
   that is returned.
 - A value that the study calls [`"not applicable"`](12-missing-values.md#the-reasons)

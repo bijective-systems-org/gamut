@@ -167,7 +167,9 @@ declares and other `gamut/2` files whole. Neither command evaluates a model.
 - `gamut validate FILE --json` returns `file`, `ok`, `errors`,
   `warnings` and `findings`. An identified `gamut/2` file adds
   `"format": "gamut/2"`. A failed identification has no format.
-  For example, a retired draft gives X1. A successful check cannot
+  For example, a retired draft gives X1. A valid file can have a warning
+  when two statistics of the same quantity lack distinct methods.
+  A successful check cannot
   establish whether a model can run.
 - `gamut repack FILE -o NEW` checks a `gamut/2` file and writes it again as
   Gamut stores it. Use it on a file that netCDF, xarray, h5py or h5repack

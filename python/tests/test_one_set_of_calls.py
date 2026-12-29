@@ -2178,6 +2178,66 @@ def test_late_results_that_nothing_checks_are_said(tmp_path, capfd):
     assert "only the row IDs" not in capfd.readouterr().err
 
 
+def test_one_late_row_can_match_other_runs_in_the_base(tmp_path, capfd):
+    with gamut.create(tmp_path / "runs", format="gamut/2", row_ids=[71, 42, 63]) as s:
+        s.add_quantity("angle", "degree", np.array([1., 2., 3.]), role="condition")
+        s.add_quantity("q", "Pa", np.array([510., 520., 520.]), role="condition")
+    with gamut.open(tmp_path / "runs") as base:
+        for row, q, angle in [(42, 520., None), (71, 510., None), (63, 520., 3.)]:
+            path = tmp_path / f"late{row}"
+            with gamut.create(path, format="gamut/2", row_ids=[row],
+                              computed_from_version_id=base.describe().version_id) as s:
+                s.add_quantity("q", "Pa", np.array([q]), role="condition")
+                if angle is not None:
+                    s.add_quantity("angle", "degree", np.array([angle]), role="condition")
+                s.add_quantity("cl", "1", np.array([.3]), role="result")
+            with gamut.open(path) as late:
+                capfd.readouterr()
+                base.add_results(late, 2, tmp_path / f"joined{row}", missing="not observed")
+                said = capfd.readouterr().err
+                if row == 42:
+                    assert "row ID 42" in said and "63" in said and "angle" in said
+                else:
+                    assert "cannot distinguish row ID" not in said
+
+
+def test_late_row_uses_the_same_input_bits_for_warnings_and_refusals(tmp_path, capfd):
+    with gamut.create(tmp_path / "runs", format="gamut/2", row_ids=[42, 63]) as s:
+        s.add_quantity("q", "Pa", np.array([-0., 0.]), role="condition")
+    with gamut.open(tmp_path / "runs") as base:
+        for row in (42, 63):
+            with gamut.create(tmp_path / str(row), format="gamut/2", row_ids=[row],
+                              computed_from_version_id=base.describe().version_id) as s:
+                s.add_quantity("q", "Pa", np.array([-0.]), role="condition")
+                s.add_quantity("cl", "1", np.array([.3]), role="result")
+            with gamut.open(tmp_path / str(row)) as late:
+                path = tmp_path / f"joined{row}"
+                if row == 42:
+                    capfd.readouterr()
+                    base.add_results(late, 2, path, missing="not observed")
+                    assert "cannot distinguish row ID" not in capfd.readouterr().err
+                else:
+                    with pytest.raises(gamut.GamutError) as error:
+                        base.add_results(late, 2, path, missing="not observed")
+                    assert error.value.rule == "R3" and not path.exists()
+
+
+def test_a_repeated_field_is_not_a_scalar_cross_check(tmp_path, capfd):
+    def study(name, rows, **origin):
+        with gamut.create(tmp_path / name, format="gamut/2", row_ids=rows, **origin) as s:
+            s.add_mesh("wall", quad(), units="m")
+            s.add_quantity("q", "Pa", np.array([[float(r)] * 4 for r in rows]), mesh="wall", role="condition")
+            if origin:
+                s.add_quantity("cl", "1", np.array([.3]), role="result")
+        return gamut.open(tmp_path / name)
+
+    with study("runs", [42, 63]) as base, study("late", [42], computed_from_version_id=base.describe().version_id) as late:
+        capfd.readouterr()
+        base.add_results(late, 2, tmp_path / "joined", missing="not observed")
+        said = capfd.readouterr().err
+        assert "no scalar inputs or row labels" in said and "cannot distinguish row ID" not in said
+
+
 def test_what_nobody_described_is_named_when_files_are_joined(tmp_path, capfd):
     def study(name, row, **force):
         with gamut.create(tmp_path / name, format="gamut/2", inputs={"a": {"units": "1", "role": "design"}}, results={"fz": {"units": "N", **force}}) as s:

@@ -2,6 +2,7 @@
 files it was made of, and what a request and added results tell
 (formats/gamut2/SPEC.md 2.1.2, 2.1.3, 2.4.1, 2.5.2, 2.5.4, 6.4, 8.1)."""
 
+import json
 import shutil
 
 import h5py
@@ -10,7 +11,7 @@ import pytest
 
 from calls import add_position_mesh, for_3_0, is_result, shape, shown
 import gamut
-from gamut import exchange
+from gamut import cli, exchange
 from gamut.exchange import ExchangeError, Operation
 
 I64 = np.int64
@@ -1014,7 +1015,7 @@ def test_an_input_can_have_an_uncertainty(tmp_path):
     assert refused(s.set_relation, "a", "mach", with_respect_to="mach") == "X3"
 
 
-def test_two_uncertainties_can_be_told_apart(tmp_path):
+def test_two_uncertainties_can_be_told_apart(tmp_path, capfd):
     def study(first, second):
         s = runs(1, 2, u=[1, 1], v=[2, 2])
         s.set_relation("u", "cl", **first)
@@ -1033,7 +1034,50 @@ def test_two_uncertainties_can_be_told_apart(tmp_path):
     with h5py.File(tmp_path / "1.gamut", "r+") as f:
         del f["v"].attrs["gamut_method"]
     exchange.repack(tmp_path / "1.gamut", tmp_path / "again.gamut")
+    capfd.readouterr()
     exchange.open_study(tmp_path / "again.gamut").validate()
+    assert "both the standard deviation" in capfd.readouterr().err
+    report = gamut.validate(tmp_path / "again.gamut")
+    assert report.ok and len(report.warnings) == 1 and "own method" in report.warnings[0].message
+    assert cli.main(["validate", str(tmp_path / "again.gamut"), "--json"]) == 0
+    doc = json.loads(capfd.readouterr().out)
+    assert doc["ok"] and doc["warnings"] == 1 and doc["findings"] == [report.warnings[0].__dict__]
+
+
+def test_late_statistics_must_be_distinguishable(tmp_path):
+    def source(name, method):
+        s = runs(4, **{name: [0.1]})
+        s.set_relation(name, "cl", statistic="std", **({"method": method} if method else {}))
+        return s
+
+    a = saved(source("sigma", None), tmp_path / "a.gamut")
+    out = tmp_path / "later.gamut"
+    with pytest.raises(gamut.GamutError, match="its own method"):
+        a.add_results(source("spread", None), 2, out, assume_same_study=True)
+    assert not out.exists()
+    a.add_results(source("spread", "replicates"), 2, out, assume_same_study=True)
+    assert exchange.open_study(out).relation("spread")["method"] == "replicates"
+
+
+@pytest.mark.parametrize("role", ["result", "condition"])
+def test_late_positions_do_not_count_as_repeated_field_values(tmp_path, capfd, role):
+    def one(name, observed, pressure):
+        s = exchange.new_study()
+        s.set_rows(ids(0))
+        s.add_mesh("skin", gamut.Mesh([[0., 0.], [1., 0.]]), units="m", positions="at", reference=False)
+        points = np.array([[[0., .1], [1., .7]]]) if observed else np.full((1, 2, 2), np.nan)
+        s.add_quantity("at", "m", points, mesh="skin", vector=["x", "y"], role="result",
+                       **({} if observed else {"reasons": "not observed"}))
+        if pressure:
+            s.add_quantity("p", "Pa", np.array([[101., 99.]]), mesh="skin", role=role, description="Static pressure.")
+        return saved(s, tmp_path / name)
+
+    a = one("a", False, True)
+    for repeat in (False, True):
+        b = one(f"b{repeat}", True, repeat)
+        capfd.readouterr()
+        a.add_results(b, 2, tmp_path / f"out{repeat}", assume_same_study=True)
+        assert ('values of "p" at points whose positions' in capfd.readouterr().err) == (not repeat)
 
 
 def test_a_category_can_be_a_result(tmp_path):

@@ -63,7 +63,7 @@ from ._files import append as gamut_append, extract as gamut_extract
 from ._exchange import safe_message
 from . import _notice
 from ._notice import set_marking_notice, shown as _text
-from ._validate import validate
+from ._validate import Finding, validate
 
 
 def _counted(n: int, one: str, many: str | None = None) -> str:
@@ -172,7 +172,7 @@ def _exchange_opener(path: str) -> Any:
             exchange.CONTRACT: exchange.open_contract}.get(reader)
 
 
-def _refusal(e: exchange.ExchangeError) -> str:
+def _refusal(e: exchange.ExchangeError | Finding) -> str:
     """A gamut/2 refusal on one line: its rule, what it concerns and why."""
     where = exchange.safe(e.path) or "(file)"
     return f"{exchange.safe(e.rule)} {where}: {safe_message(e.message)}".lstrip()
@@ -345,23 +345,24 @@ def _exchange_human(doc: dict, opened: Any) -> str:
     return _lines(lines, more)
 
 
-def _exchange_validated(args: argparse.Namespace, refused: exchange.ExchangeError | None,
+def _exchange_validated(args: argparse.Namespace, finding: Finding | None,
                         *, identified: bool = True) -> int:
     """Recognition alone does not validate a file or establish a model can run."""
-    findings = [] if refused is None else [{"rule": refused.rule, "severity": "error",
-                                            "path": refused.path, "message": refused.message}]
-    doc = {"file": args.file, "ok": refused is None, "errors": len(findings),
-           "warnings": 0, "findings": findings}
+    ok = finding is None or finding.severity != "error"
+    doc = {"file": args.file, "ok": ok, "errors": int(not ok),
+           "warnings": int(ok and finding is not None), "findings": [] if finding is None else [finding.__dict__]}
     if identified:
         doc["format"] = exchange.FORMAT
     head = exchange.FORMAT if identified else "cannot identify file"
     # A later version or a budget says nothing about the file.
-    decided = refused is None or refused.rule not in ("V1", "V2")
+    decided = finding is None or finding.rule not in ("V1", "V2")
     if not decided:
         doc["decided"] = False
-    _emit(args, doc, f"{head}: no errors" if refused is None else
-          f"{head}: {'stopped at the first error' if decided else 'not decided'}\n  {_refusal(refused)}")
-    return 0 if refused is None else 1
+    status = "no errors" if ok else ("stopped at the first error" if decided else "not decided")
+    if finding is not None:
+        status += (", 1 warning" if ok else "") + f"\n  {_refusal(finding)}"
+    _emit(args, doc, f"{head}: {status}")
+    return 0 if ok else 1
 
 
 # --- info ---------------------------------------------------------------------------
@@ -614,23 +615,16 @@ def cmd_validate(args: argparse.Namespace) -> int:
     """--json: {"file", "ok", "errors", "warnings", "findings": [{rule, severity,
     path, message}]}. A file identified as gamut/2 adds "format" and has at most
     one finding: its reader checks the whole file and stops at the first error.
-    "format" is absent when the file cannot be identified. gamut/2 defines no
-    warnings."""
+    "format" is absent when the file cannot be identified."""
     # Identification reads a gamut/1 file's marking, which validate never shows.
     set_marking_notice(False)
     try:
         opener = _exchange_opener(args.file)
     except exchange.ExchangeError as e:
-        return _exchange_validated(args, e, identified=False)
-    if opener is not None:
-        try:
-            with opener(args.file) as opened:
-                if isinstance(opened, exchange.Study):
-                    opened.validate()
-        except exchange.ExchangeError as e:
-            return _exchange_validated(args, e)
-        return _exchange_validated(args, None)
+        return _exchange_validated(args, Finding(e.rule, "error", e.path, e.message), identified=False)
     r = validate(args.file)
+    if opener is not None:
+        return _exchange_validated(args, next(iter(r.findings), None))
     doc = {"file": args.file, "ok": r.ok, "errors": len(r.errors), "warnings": len(r.warnings),
            "findings": [f.__dict__ for f in r.findings]}
     head = (f"{_counted(len(r.errors), 'error') if r.errors else 'no errors'}, "

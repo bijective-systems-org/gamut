@@ -621,6 +621,8 @@ of a study, such as a measured Mach number.
 as two standard deviations without a method. The file then does not say how they
 differ, and a reader reports that. A writer should give each its method, and
 this library does not declare a second one that says the same as a first.
+This applies when adding results too (R3). A reader accepts existing files
+with such pairs and reports the first pair it finds.
 
 **3.1** A quantity that describes a component along a direction of a frame (section 2.5.5) is the
 statistic or the derivative of that component, in the direction that the component has. It can
@@ -2192,6 +2194,15 @@ are joined by row ID alone. Instances are matched by instance ID, sites and
 cells each by their ID within the instance, axes by position. This holds for
 new quantities as for present ones. Values move together with their reasons.
 
+Row IDs determine the match. As a cross-check this library compares the
+repeated scalar inputs and row labels other than status and result labels.
+If another row in the base shares those values, it reports an ambiguous
+pair even when only one of those rows is in the results file. Repeated
+fields and arrays are checked against the stated row, but are not used
+to search for other matches. If only those inputs are repeated across a
+multi-row base, the library reports the missing scalar cross-check.
+This check cannot establish the physical identity of a run.
+
 **What is added.**
 
 - A quantity that the base lacks, with its declarations, its frame and its
@@ -2245,6 +2256,8 @@ with every coefficient of the base in that row that names it. Those are then
 compared as any value is. That shows a mix-up where the values differ, and nothing more. On a position-field support that the base has, a file that gives a
 position that the base lacks gives every position of that row, and one that gives such a value of
 another field there gives every position that the base has in that row.
+If newly supplied positions locate values already in the base, this library
+names the fields whose values the results did not repeat.
 
 A value for a place that already has one is accepted when it has the same
 bits, counted and reported, and refused otherwise (R6). **3.1** The direction of an axis in a row may differ from

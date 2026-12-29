@@ -3374,14 +3374,15 @@ bool declares_exchange(const std::string& path) {
   }
 }
 
-std::optional<Error> first_error(const std::string& path) {
+std::optional<Error> first_error(const std::string& path, std::optional<Error>& warning) {
   try {
     if (identify(path) == ReaderKind::Contract) {
-      read_contract(path);
+      warning = repeated_statistic(read_contract(path).layout);
     } else {
       const Study study = read_study(path);
       if (study.stored) study.stored->check_all();
       else validate(study);
+      warning = repeated_statistic(study);
     }
   } catch (const Error& e) {
     return e;

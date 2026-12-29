@@ -1394,6 +1394,9 @@ void check_relations(const Study& study);
 // The same without reading the values: a relation decided before stays valid
 // while only declarations change.
 void check_relations_declared(const Study& study);
+// A reader reports the first ambiguous pair in an existing file. A writer
+// checks only the proposed statistic, so earlier files can still be copied.
+std::optional<Error> repeated_statistic(const Study& study, const Quantity* proposed = nullptr);
 // Sets the relation of the quantity `quantity` of `study` to `relation`, or
 // clears it when `relation` is empty, decided whole against the study
 // (check_relations): it neither chains onto a relation nor makes one
