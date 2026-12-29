@@ -115,6 +115,7 @@ nav:
       - guide/13-frames.md
       - guide/large-studies.md
       - guide/exchange.md
+      - guide/compare.md
   - Reference:
       - reference/python.md
       - reference/earlier-calls.md

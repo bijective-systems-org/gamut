@@ -1,8 +1,9 @@
-"""gamut/2 (formats/gamut2/SPEC.md): coupled studies, model contracts
-and the predictions an application computes from them. A gamut/2 file
-declares format = "gamut/2" at its root, where a gamut/1 file declares
-"gamut/1": gamut.open reads gamut/1, this module reads gamut/2, and
-identify says which a file is.
+"""Studies, model contracts and predictions in gamut/2.
+
+gamut.open reads studies in either gamut/1 or gamut/2. Use this module
+for the gamut/2 exchange operations defined in formats/gamut2/SPEC.md.
+An application evaluates a model for the requested rows. Gamut checks
+the inputs and answers against the contract and writes the prediction.
 
     import numpy as np
     from gamut import exchange
@@ -16,9 +17,8 @@ identify says which a file is.
         if notice:
             print(exchange.safe(notice))
 
-The library checks and publishes; it computes nothing. Arrays cross as
-they are: plain, native-order, C-contiguous numpy.ndarray values of the
-exact element type, never converted, reshaped or reordered.
+Supply plain, native-order, C-contiguous numpy.ndarray values of the
+exact element type. The interface preserves their shape and order.
 """
 
 from __future__ import annotations

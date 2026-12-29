@@ -1,13 +1,39 @@
 # How it works
 
-A study is one file with many runs. Each row describes a run at one set of
-inputs. A model file describes one or more models and the inputs they
-accept. The [specification](../reference/specification.md) defines both.
+Gamut keeps the definitions of simulation and experimental data with the
+values. The next engineer should be able to tell which run, unit, coordinate
+frame or mesh point a number refers to without asking the sender.
 
-There are two formats, `gamut/1` and `gamut/2`.
-[Two formats](formats.md) says how they differ and which to choose. These
-pages describe `gamut/1` and say where `gamut/2`, the default for new
-studies, differs.
+## From a measurement to a prediction
+
+Three engineers want to know how closely a model predicts the deflection
+of a beam. They exchange two files.
+
+1. The test engineer sends a **study**. Each row identifies a run and
+   records the applied load in newtons and the measured deflection in
+   millimeters. The study defines where the measurement was taken and
+   which direction counts as positive.
+2. The modeler fits a model and sends the original study with a **model
+   contract**. The contract declares the inputs and outputs, identifies
+   the type of model and holds its fitted parameters.
+3. The third engineer uses an application that understands that model
+   type. It reads the loads from the study and writes a **prediction**.
+   This is a new study that names its sources and keeps the requested
+   row IDs. The engineer can now compare measured and predicted deflection
+   for the same run.
+
+**Gamut preserves the declared meaning of the data and checks that the
+relationships agree.** For example, the core checks that an answer has
+the units and row IDs the request calls for. The application fits and
+evaluates the model. The engineer decides how to measure error and whether
+the model is accurate enough for the job.
+
+[Run the comparison in Python](../guide/compare.md) and see which
+measurements the modeler reports using for the fit.
+
+The beam example uses `gamut/2`, the default for new studies. See
+[Two formats](formats.md) for the differences from `gamut/1` and the
+[specifications](../reference/specification.md) for the rules of each.
 
 ## The run table
 
@@ -18,7 +44,8 @@ mesh size or a seed. An input can
 have a fixed number of values per run, such as a wall temperature at 200
 stations. **Labels** name rather than measure: a status, a solver, the
 member of a family. They are stored as a code per row with a table of names.
-**Results** have one value per run or, on a mesh, one per node or cell.
+**Results** can be a single measurement, a field on the nodes or cells
+of a mesh or, in `gamut/2`, values along named axes such as frequency.
 **Constants** hold one value for the whole study, such as a reference area.
 
 ```console
@@ -54,10 +81,10 @@ never missing.
 
 | Word | Means |
 |---|---|
-| run | one simulation; a row of the run table (a transient run has a row per saved step) |
+| run | one simulation or experiment (a transient run has a row per saved step) |
 | input | what places a run in the study: what is built, a condition that is set for it, a time |
-| result | what a run gave: one number, or one per node or cell of a mesh |
-| field | a result on a mesh |
+| result | a quantity measured or computed in a run |
+| field | a quantity on the nodes or cells of a mesh |
 | label | a value that names rather than measures: a status, a geometry's name, a solver |
 | constant | one number for the whole study, such as a reference area |
 | mesh | points, and optionally cells, that fields live on |

@@ -136,12 +136,13 @@ family.close()?;
   together.
 - Give the mesh with every run. A mesh that differs from the one its member already
   has is refused. A new shape needs a member name of its own.
-- A label with the role `split` publishes which runs are for training and
-  which for testing, so everyone who uses the file tests the same way.
-  Here the wide cylinder is held out whole.
-- The generalization group, `member`, records that a fair test of a model
-  trained on this study holds out whole members. A published split that
-  puts runs of one member on both sides is reported (W1).
+- A label with the role `split` marks the runs intended for training and
+  testing. Here all runs of the wide cylinder are marked for testing.
+- The generalization group, `member`, says to keep each cylinder's runs
+  together. In `gamut/2`, check that no member appears on both sides of
+  the split before fitting. The application selects the runs to fit.
+  [Comparing a model with measurements](compare.md) shows how to record
+  which runs the fit used.
 
 Without `group`, the file stores the points of every run, also where several
 runs have the same shape.

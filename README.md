@@ -23,21 +23,20 @@ libraries for Python, MATLAB, Julia, C++, C and Rust.
 
 ---
 
-Gamut is an open file format for exchanging engineering studies and models
-with their definitions intact. Study files describe runs, inputs,
-results, units and relationships, including fields on shared or varying
-meshes. Those definitions travel with the data, so another person or tool
-can inspect the study without reconstructing its meaning from filenames
-and separate notes.
+Gamut is an open file format for sharing simulation results, experimental
+data and models. A study identifies each run, gives quantities their units
+and can name the coordinate frame or mesh they use. The next engineer can
+read these definitions directly from the file.
 
 Libraries for Python, MATLAB, Julia, C++, C and Rust use one core to read
 and write the format, so each reads what another wrote, value for value.
-A model file holds its interface and state as data. You can inspect the
-inputs, outputs and units without the model software. To predict, your
-application supplies an evaluator for the recorded type. Gamut checks
-the inputs and answers and writes the predictions as an ordinary study.
-The [model example](https://github.com/bijective-systems-org/gamut/blob/main/docs/guide/07-models.md) shares one fit across five
-languages.
+
+A model file declares the inputs, outputs and units. Anyone can inspect
+these and any stored parameters. Making a prediction requires an
+evaluator for the declared model type. Gamut checks the inputs and
+answers against the interface and writes the prediction as a new study.
+[Compare a prediction with a measurement](https://bijective-systems-org.github.io/gamut/guide/compare.html)
+or [use one fit across five languages](https://github.com/bijective-systems-org/gamut/blob/main/docs/guide/07-models.md).
 
 <p align="center">
   <picture>

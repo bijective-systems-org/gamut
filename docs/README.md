@@ -1,9 +1,9 @@
 # Gamut documentation
 
-Gamut stores the inputs and results of an engineering study together.
-A reader can tell which pressure belongs to a mesh cell, which run
-failed, or which model a prediction names. Python, MATLAB, Julia, C++,
-C and Rust use the same core.
+Gamut is an open file format for sharing simulation results, experimental
+data and models. The files carry the units, labels and relationships
+another engineer needs to interpret the values. Python, MATLAB, Julia,
+C++, C and Rust use the same core.
 
 <span id="a-study-in-four-languages"></span>
 <span id="a-study-in-five-languages"></span>
@@ -18,6 +18,10 @@ C and Rust use the same core.
 [Installing](install.md) covers all six languages. The command line comes
 with the Python package.
 
+[How it works](concepts/README.md) follows a beam test from the engineer
+who measured the deflection to the modeler and on to a third engineer
+who compares predictions with the measurements.
+
 ## Build on the basics
 
 - For a run table, [record a failed run and choose the successful ones](guide/01-run-tables.md).
@@ -27,7 +31,7 @@ with the Python package.
 - For runs that lack a result or a mesh, [say why](guide/12-missing-values.md).
 - For a study [larger than memory](guide/large-studies.md), write and read it
   a part at a time.
-- For a fitted model, [save it as a file](guide/07-models.md) and evaluate it.
+- For a fitted model, [compare predictions with measurements](guide/compare.md).
 
 A study is stored in one of two formats, and the same calls serve both.
 [Two formats](concepts/formats.md) says which to choose.

@@ -23,6 +23,7 @@ field and plots one run. Then pick the example that fits your study.
 | 13 | [Frames](13-frames.md) | forces and coefficients along named axes, reference areas, or bodies that move | Python, MATLAB, Julia, C++, Rust |
 | | [Studies larger than memory](large-studies.md) | data written by column, each field in parts, and read a part at a time | Python |
 | | [Models, predictions and revisions](exchange.md) | results that arrive later, and models that take or give fields | Python |
+| | [Comparing a model with measurements](compare.md) | an experiment, a fit and an independent comparison | Python |
 
 New studies use `gamut/2`. Examples 7 to 9 choose `gamut/1` for the
 earlier model, selection and extraction calls. The VTK folder tools

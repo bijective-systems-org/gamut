@@ -1,11 +1,15 @@
 # Models
 
-A model file is a Gamut file with no runs. It holds one or more models
-fitted to a study, and declares what they take and what they give: the
-inputs, whose bounds are the range the model was fitted on, and labels; the
-results, each naming the model
-and the output that computes it; the mesh its fields live on; and the
-study's constants.
+A model file holds the model's interface and any stored parameters. It has
+no runs. In both formats an application supplies the evaluator. To follow
+a `gamut/2` model from an experiment to a prediction, start with
+[Comparing a model with measurements](../guide/compare.md).
+
+## Model files in gamut/1
+
+In `gamut/1`, a model file declares the inputs, their bounds, labels,
+constants and the mesh for any fields. Each result names the model
+and the output that computes it.
 
 ```console
 $ gamut info lift_model.gamut

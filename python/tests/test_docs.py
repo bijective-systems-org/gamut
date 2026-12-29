@@ -103,6 +103,19 @@ def test_rust_install_names_this_release():
         assert tags == {released}, f"{page.name} adds the Rust crate at {sorted(tags)}, not v{released}"
 
 
+# Each engineer starts with only the files from the previous step.
+@pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
+def test_comparison_from_the_files_alone(tmp_path, monkeypatch, capsys):
+    text = (ROOT / "docs/guide/compare.md").read_text(encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    experiment, fit, predict, compare = blocks(text, "python")
+    for program in (experiment, fit, predict):
+        exec(program, {})
+    (tmp_path / "model.gamut").unlink()
+    exec(compare, {})
+    assert capsys.readouterr().out == "".join(blocks(text, "text"))
+
+
 # Pages whose Python blocks are one program, and the output blocks what it prints.
 PROGRAMS = ["guide/exchange.md", "guide/large-studies.md", "reference/earlier-calls.md"]
 
