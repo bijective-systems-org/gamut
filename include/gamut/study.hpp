@@ -1393,8 +1393,8 @@ class NewStudy {
   }
 };
 
-// A new study at a path that is free, in "gamut/1" or "gamut/2".  gamut/1 has each
-// run on the disk at once; gamut/2 writes its file when the study is closed.
+// Create a study at an unused path. By default, gamut/2 keeps completed runs
+// beside the study until close writes the file. Choose "gamut/1" for an older reader.
 inline NewStudy create_study(const std::string& path, const std::string& format = gamut_writer_default_format()) {
   return NewStudy(path, format);
 }

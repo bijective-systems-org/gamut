@@ -3543,7 +3543,6 @@ std::int64_t add_run(gamut_writer& w, std::optional<std::int64_t> id, std::strin
     out = w.gamut1 ? add_one(w, r) : id.value_or(w.added);
   } catch (const Error& e) {
     if (w.base != nullptr && w.added == w.before() && w.base->counted) w.ids.clear();
-
     if (w.gamut1 && w.added == 0 && w.mesh_stored && !w.added_to) {
       // The file has the mesh of the run that was refused, so it is begun again.
       gamut_abandon(w.file, 1);

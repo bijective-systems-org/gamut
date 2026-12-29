@@ -69,7 +69,6 @@ class RunLog {
   std::size_t read_some(void* out, std::size_t n, std::uint64_t at) const;
   void flush();
   void cut(std::uint64_t to);
-  void lock(bool fresh);
 
   std::string path_, shown_;
   std::uint64_t end_ = 0;      // of the last whole record
