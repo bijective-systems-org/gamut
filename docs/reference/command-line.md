@@ -171,7 +171,9 @@ declares and other `gamut/2` files whole. Neither command evaluates a model.
 
 - `gamut info FILE --json` reports the file's `format`, `kind`,
   identity, revision, metadata, meshes (as `supports`), axes and quantities. Inspect
-  `metadata.marking` if present. A model contract lists `operations`.
+  `metadata.marking` if present. A model contract lists `operations` and,
+  when supplied, `trained_on_version_ids`. These name studies. To determine
+  which rows went into the fit, check the producer’s training record.
   A prediction names its model and query under `attribution`. Each has
   a `file_id`, a `revision` and, when recorded, a `version_id`.
   For each entry in `ancestor_version_ids`, the corresponding

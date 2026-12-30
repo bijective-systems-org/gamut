@@ -721,7 +721,7 @@ def test_info_names_a_point_cloud_and_marks_the_generalisation_group(tmp_path, c
     assert code == 0
     assert re.search(r"  meshes +mesh +m +the same in every row, 1500 points\n", out)
     assert re.search(r"  labels +shape +one per row, group: 1 a, 1 b\n", out)
-    assert "  held out  by shape, its generalisation group\n" in out
+    assert "  grouping  by shape for generalisation tests\n" in out
     assert re.search(r"\n +split +one per row, split: 1 train, 1 test\n", out)
     assert out.rstrip().endswith(" kB")          # thousands of bytes: kB, not KB
 

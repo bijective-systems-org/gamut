@@ -318,7 +318,12 @@ def _exchange_human(doc: dict, opened: Any) -> str:
         more.append(("operation", f"{safe(op['name'])} of type {safe(op['type'])} takes "
                                   f"{', '.join(map(safe, op['inputs']))} and gives {results}"))
     if (group := metadata.get("generalisation_group")) is not None:
-        more.append(("held out", f"by {safe(group)}, its generalisation group"))
+        more.append(("grouping", f"by {safe(group)} for generalisation tests"))
+    if trained := doc.get("trained_on_version_ids"):
+        more.append(("training", f"declared study version {safe(trained[0])}" if len(trained) == 1 else
+                     f"{len(trained)} study versions declared (see --json)"))
+    if source := doc.get("computed_from_version_id"):
+        more.append(("from", f"study version {safe(source)}"))
     identity = "no file_id declared" if doc["file_id"] is None else safe(doc["file_id"])
     if doc["file_id"] is not None:
         identity += " revision " + str(doc["revision"]) if doc["revision"] is not None \
@@ -534,7 +539,7 @@ def _human(doc: dict, study: Any) -> str:
             for m in doc["models"]]
     metadata = doc["metadata"]
     if metadata.get("generalisation_group"):
-        more.append(("held out", f"by {metadata['generalisation_group']}, its generalisation group"))
+        more.append(("grouping", f"by {metadata['generalisation_group']} for generalisation tests"))
     more += [(key, metadata[key]) for key in ("license", "references") if metadata.get(key)]
     if metadata.get("trained_on"):
         more.append(("trained on", metadata["trained_on"]))

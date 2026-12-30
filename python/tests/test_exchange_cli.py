@@ -59,9 +59,11 @@ def write_study(path, marking=MARKING, file_id="tunnel"):
     return path
 
 
-def write_contract(path, marking=MARKING, model_id="lift-model", type="example.lift/1"):
+def write_contract(path, marking=MARKING, model_id="lift-model", type="example.lift/1", trained=()):
     with exchange.new_study() as layout:
         layout.set_text("marking", marking)
+        if trained:
+            layout.set_text("trained_on_version_ids", "/".join(trained))
         layout.add_typed_quantity("angle", "degree", np.empty(0))
         layout.declare_input("angle", "condition", (0.0, 10.0))
         layout.add_typed_quantity("lift", "N", np.empty(0))
@@ -168,7 +170,7 @@ def test_info_describes_a_study(tmp_path, capsys):
         "  correspondences  seam                  points of probes to points of wing",
         f"  identity         tunnel revision {LARGE}, parent revision 1",
         f"  marking          {MARKING}",
-        "  held out         by case, its generalisation group",
+        "  grouping         by case for generalisation tests",
         "  checked          what the file declares; gamut validate checks every value",
     ]
 
@@ -279,6 +281,21 @@ def test_info_counts_stored_arrays_without_copying_them(tmp_path, capsys, monkey
     assert copies <= called
 
 
+def test_info_identifies_declared_training_studies_without_claiming_a_split(tmp_path, capsys):
+    versions = []
+    for name in ("first", "second"):
+        with exchange.open_study(write_study(tmp_path / name)) as study:
+            versions.append(study.text("version_id"))
+        path = write_contract(tmp_path / (name + ".model"), trained=versions)
+        text = run(capsys, "info", path)[1]
+        assert "  training " in text and "declared" in text and "held out" not in text
+        if len(versions) == 1:
+            assert versions[0] in text
+        else:
+            assert "2 study versions" in text and "--json" in text
+        assert json.loads(run(capsys, "info", path, "--json")[1])["trained_on_version_ids"] == versions
+
+
 def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
     contract = write_contract(tmp_path / "model.nc")
     operation = {"name": "fit", "type": "example.lift/1", "inputs": ["angle"],
@@ -344,6 +361,7 @@ def test_info_keeps_a_results_source_separate_from_its_own_identity(tmp_path, ca
         late.add_run({"drag": 1.}, row_id=LARGE)
     doc = json.loads(run(capsys, "info", path, "--json")[1])
     assert doc["computed_from_version_id"] == origin != doc["version_id"]
+    assert f"study version {origin}" in run(capsys, "info", path)[1]
     assert "ancestor_version_ids" not in doc and "ancestor_row_counts" not in doc
 
 
