@@ -452,7 +452,9 @@ gamut/2: no errors
 - `create` refuses a path that exists and leaves that file as it was. To
   add runs to an existing study, open it to append: `mode="a"` in Python
   and Julia, `'mode', 'a'` in MATLAB, `gamut::add_to_study(path)` in C++,
-  `study::add_to(path)` in Rust. See [A long sweep](../concepts/formats.md#a-long-sweep)
+  `study::add_to(path)` in Rust. If anyone uses Gamut 3.0,
+  [keep a copy before editing a `gamut/2` study](09-combining-files.md#parallel-jobs-in-gamut2).
+  See [A long sweep](../concepts/formats.md#a-long-sweep)
   to resume after an interruption.
 - When [joining parallel jobs](09-combining-files.md#parallel-jobs-in-gamut2),
   `gamut/2` keeps the original row IDs and refuses duplicates. Assign

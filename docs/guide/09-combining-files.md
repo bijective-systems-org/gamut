@@ -16,6 +16,13 @@ unchanged. Keep the originals until the combined file has been checked.
 
 ### Parallel jobs in `gamut/2`
 
+**Keep the original if anyone uses Gamut 3.0.** Joining jobs with
+`gamut append` replaces the destination with a revision that requires
+Gamut 3.1 or later. In every language, adding runs or setting a note
+in append mode does the same on successful close. Neither path saves
+a backup. To share the revision, see
+[Files for Gamut 3.0](../concepts/formats.md#files-for-gamut-30).
+
 **Assign row IDs before splitting the work.** For example,
 use each member's number in the full family as its `row_id` when each
 member has one run. If every job starts at 0, the first two jobs both

@@ -141,10 +141,18 @@ has a table of each call and what it is now. The calls of `gamut.exchange` that
 
 ### Gamut 3.0 does not open the new files
 
-The specification in Gamut 3.0.0 to 3.0.2 promised that for two years every
-`gamut/2` file that Gamut writes would open in Gamut 3.0.0. **Gamut 3.1
-withdraws that promise.** Version 3.0 could not compress and stopped at 2 GiB
-of values, and keeping the promise would have kept those limits.
+The specification in Gamut 3.0.0 to 3.0.2 promised that for two years
+the original 3.0.0 reader would open every new `gamut/2` file Gamut
+wrote with the same meaning. A change that a reader would refuse or
+interpret differently also required a new `format` value. **Gamut 3.1
+withdraws both commitments.** It keeps the name `gamut/2` while adding
+compression and lifting the 3.0 limit of 2 GiB of values.
+
+**Keep a copy before editing a 3.0 `gamut/2` study.** A successful
+`gamut append` replaces the destination with a 3.1 revision. In Python,
+adding runs or setting notes with `gamut.open(path, "a")` does the same
+on successful close. Neither saves a backup. Opening and closing a
+completed study without edits leaves it unchanged.
 
 - Gamut 3.0 refuses a file marked `NEEDS_GAMUT_3.1_OR_LATER`. It usually
   names the marker. If an earlier check fails, it reports that problem
