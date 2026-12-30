@@ -231,8 +231,10 @@ Where each row has a mesh of its own, a field is read one row at a time.
 
 `study.reasons(name)` says why values are missing, with the settings of `values`: a string array
 of the size that `values` gives, `""` where there is a value. `gamut/1` stores no reason, so there
-it is `"unspecified"`. For the name of a mesh it says why each row has none, or `""`. The second
-output has the same as `uint8` codes, 0 where there is a value.
+it is `"unspecified"`. For a changing mesh, give its name for one reason per row.
+For positions stored as fields, give the position vector's name for one
+reason per coordinate. The second output gives the reasons as `uint8` codes,
+0 where there is a value.
 
 ### mesh
 

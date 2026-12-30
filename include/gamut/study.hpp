@@ -530,8 +530,9 @@ class OpenStudy {
     return a.read<double>(dtype, whole);
   }
   // Why values are missing: a GAMUT_EXCHANGE_* reason code for each, 0 where it is
-  // there; reason_word has the words.  gamut/1 keeps no reason.  For the name of a
-  // mesh, why each row has none.
+  // there; reason_word has the words.  gamut/1 keeps no reason.  For a changing
+  // mesh, give its name for one reason per row.  For positions stored as fields,
+  // give the position vector's name for one reason per coordinate.
   Array<uint8_t> reasons(const std::string& name, const At& at = {}) const {
     const Asked a(*this, name, at);
     const std::vector<int64_t> whole = a.shape().second;

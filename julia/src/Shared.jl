@@ -475,8 +475,9 @@ const REASON_WORDS = ["", "not observed", "failed", "withheld", "unspecified", "
 
 Why values are missing, in words and in the shape `values` gives: "" where one is
 there, or "not observed", "failed", "withheld", "unspecified" or "not applicable".
-`gamut/1` stores no reason, so there it is "unspecified". For the name of a mesh, why
-each row has none, or "".
+`gamut/1` stores no reason, so there it is "unspecified". For a changing mesh,
+give its name for one reason per row. For positions stored as fields, give the
+position vector's name for one reason per coordinate.
 """
 function reasons(s::Readable, name; rows=nothing, row_ids=nothing, nodes=nothing, cells=nothing)
     return core(s) do h

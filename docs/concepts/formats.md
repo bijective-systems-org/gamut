@@ -116,7 +116,7 @@ Gamut 3.0 refuses a `gamut/2` file marked `NEEDS_GAMUT_3.1_OR_LATER`.
 The error usually names the marker. An older limit can stop the reader
 first. For example, a study with 1,025 keyed notes gives the error
 `too many keyed notes` in Gamut 3.0. A copy for 3.0 can hold at most
-1,024 notes, so `repack` refuses that study.
+1,024 keyed notes, so `repack` refuses that study.
 
 For someone using 3.0, make a separate copy on the command line or use
 `exchange.repack(source, path, for_reader="3.0")` in Python.

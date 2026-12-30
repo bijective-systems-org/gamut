@@ -1649,7 +1649,7 @@ void test_models() {
   };
   const Names xz = {"x", "z"}, xy = {"x", "y"};
   CHECK(pair(on_section("", xy, true, "", "y", true), xy, true, "", "y") == "ok");
-  CHECK(pair(on_section("", xy, false, "", "y", true), xy, true, "", "y") == "ok");       // points are equal
+  CHECK(pair(on_section("", xy, false, "", "y", true), xy, true, "", "y") == "ok");       // same points, only the model names their frame
   CHECK(pair(on_section("", xy, true, "", "y", true), xy, false, "", "y") == "ok");
   CHECK(pair(on_section("", xy, true, "body", "y", true), xy, true, "", "y") == "ok");    // the same, said twice
   CHECK(pair(on_section("", xy, false, "body", "y", true), xy, true, "", "y") == "ok");

@@ -1093,10 +1093,9 @@ from row to row and are fields of the study. A standard deviation or a
 quantile of a position is then declared like that of any other field
 (section 2.5.4).
 
-The support names one vector of section 2.5.5, its **position vector**, and
-has 1, 2 or 3 directions: `x`, `x` and `y`, or `x`, `y` and `z`. Where it names a
-frame, they are its coordinates there (section 2.11.1). The
-component of that vector along each direction is a **position field**. Its
+The support names one vector of section 2.5.5, its **position vector**,
+and one, two or three coordinate directions as section 2.11.1 specifies.
+The component of that vector along each direction is a **position field**. Its
 value at row r and site s is the absolute coordinate of s in row r.
 
 - The vector has exactly one component for each direction of the support and
@@ -1302,15 +1301,18 @@ frame to another.
 
 ### 2.11.1 Coordinates of a support
 
-A support of any kind can name a frame. It then names its coordinates too, one for each
-that its points have, in stored order (X5): of `x`, `y` and `z`, in this order; or
-`r`, alone or followed by the cylindrical axis of the frame. So the coordinates of a point and the components of a
-vector there have one order. Both are
-given or neither (X2). Only a position-field support has directions without a
-frame, `x`, `x/y` or `x/y/z`.
+A support of any kind can name a frame. The following rules determine when
+it names its coordinates and in what order (X2).
 
-The points, the reference shape of a position-field support included, are positions
-in that frame. When a frame moves, the stored points do not change, and a reader
+| Support | Frame | Coordinate names |
+|---|---|---|
+| Any kind | Named | Required. One or more of `x`, `y`, `z` in that order (for example `x/z`), or `r` alone or followed by the frame's cylindrical axis (for example `r/x`). |
+| Position fields | Omitted | Required. `x`, `x/y` or `x/y/z`. |
+| Fixed, moving or changing | Omitted | Omitted. |
+
+Where coordinate names are required, give one per coordinate of a point,
+in stored order (X5). A named frame applies to the points, including the
+reference shape of a position-field support. When a frame moves, the stored points do not change, and a reader
 returns them as stored. An `r` below 0 is refused (X7). `theta` is not a coordinate
 of a support in this version. An omitted coordinate is unspecified. Drawing a
 section at zero azimuth or placing an omitted coordinate at zero is a display
@@ -1384,8 +1386,9 @@ Node and cell quantities may also carry the paired text attributes
 Any quantity can carry the text attributes `gamut_frame` and
 `gamut_component`, with or without `gamut_vector` (section 2.5.5), and for each of
 its reference values the text attribute `gamut_reference_value_<word>`, the
-name (section 2.5.8). Any support `S` can carry the text attributes `gamut_frame`
-and `gamut_coordinates`, the names of its coordinates joined by `/` (section 2.11.1).
+name (section 2.5.8). Section 2.11.1 determines which text attributes a support `S`
+carries for its frame and coordinates. `gamut_frame` names the frame and
+`gamut_coordinates` lists the coordinate names joined by `/`.
 In `gamut_origin` and the axes of a frame, *same* is the text
 `gamut_same`, which no object can be called. A part that is not stated has no
 attribute, never an empty one (X2).
@@ -1427,7 +1430,7 @@ shape (X5).
 
 | Name | Type and dimensions | Attributes |
 |---|---|---|
-| `S` | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"position_fields"`, `gamut_position_vector` = the vector's name, `gamut_coordinates` = `"x"`, `"x/y"` or `"x/y/z"`, or beside `gamut_frame` the names of its coordinates |
+| `S` | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"position_fields"`, `gamut_position_vector` = the vector's name, required `gamut_coordinates` and optional `gamut_frame` (section 2.11.1) |
 | `gamut_reference_S` (only with a reference shape) | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` |
 
 For any support `S` with cells, include all six entries below.
@@ -1782,9 +1785,9 @@ In a marked file, these rules also cover the following cases.
   position vector or directions, or whose position fields are not as section
   2.9.2 says.
 - X2 also covers an origin or an axis of a frame without a parent, a cylindrical
-  axis or a direction of another form than section 2.11 allows, a frame without a
-  component, a support with a frame and no coordinates or the reverse,
-  coordinates of another form or order than section 2.11.1 allows, a frame on a
+  axis or a direction of another form than section 2.11 allows, a quantity naming a
+  frame without a component, a support whose coordinate names are missing,
+  present or ordered contrary to section 2.11.1, a frame on a
   position field, another direction on a quantity than that of the one it describes, and an empty
   attribute of a frame. X5 also covers a support that names more or fewer
   coordinates than its points have.

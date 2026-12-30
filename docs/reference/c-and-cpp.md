@@ -65,7 +65,7 @@ does not find a 2.x core by that name.
 | `study.values("p", rows=1, nodes=[0, 4])` | `study.values("p", gamut::row(1).nodes({0, 4}))` |
 | `study.values("status")` | `study.values<std::string>("status")` |
 | `study.reasons("cl")` | `study.reasons("cl")`: codes, whose words `gamut::reason_word` gives |
-| `study.reasons("wing")`, why rows have no such mesh | the same |
+| `study.reasons("wing")`, one reason per row for a changing mesh. For positions stored as fields, give the vector name for one reason per coordinate | the same |
 | `study.mesh("wing", row=1)` | `study.mesh("wing", gamut::row(1))`, or `""` for the one mesh of a study |
 | `gamut.Mesh(points, cells)` | a `gamut::Mesh`, whose fields have the names of the Python ones, and `dimensions` |
 | `mesh.frame`, `mesh.coordinates` | the same; a vector on a mesh from a study has its own, `mesh.point_data.at("v").frame` and `.directions` |

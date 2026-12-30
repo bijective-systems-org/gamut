@@ -2024,9 +2024,8 @@ class Study(_Handle):
 
     def support(self, name: str) -> tuple[str, np.ndarray, np.ndarray]:
         """(units, site IDs, points [sites, dimensions]) of a fixed support,
-        the same for every row. It leaves out the cells of a mesh:
-        geometry() gives sites, points and cells together, for a support of any
-        kind."""
+        the same for every row. Use `cells(name)` for its cells. For the
+        geometry of a particular row, use `mesh(name, row_id=...)`."""
         i = self._find(SUPPORTS, name)
         units, n = C.create_string_buffer(NAME_SIZE), _I64()
         self._call("gamut_exchange_support", i, None, 0, units, NAME_SIZE, C.byref(n))

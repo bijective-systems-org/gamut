@@ -261,9 +261,12 @@ Study 'brackets.gamut' (gamut/2)
 40 mm: bolt force failed; no mesh, failed
 ```
 
-`reasons` has the shape of `values`, with `""` where a value is there. For the
-name of a mesh it has one entry per run, and `mesh` refuses a run that has none.
-C++ gives codes, whose words `gamut::reason_word` returns.
+`reasons` has the shape of `values`, with `""` where a value is there.
+For a changing mesh, give its name for one reason per run. `mesh`
+refuses a run that has no mesh. For [positions stored as fields](03-geometry-families.md#when-a-design-has-no-mesh),
+give the name of the position vector for one reason per coordinate.
+In Python, use `study.reasons(study.describe("wing").positions)` if the
+mesh is called `wing`. C++ gives codes, whose words `gamut::reason_word` returns.
 
 ## What only some runs have
 

@@ -947,8 +947,9 @@ impl<'a> OpenStudy<'a> {
     }
 
     /// Why values are missing, one reason for each: [`Reason::Present`] where it is
-    /// there. gamut/1 keeps no reason, so there it is [`Reason::Unspecified`]. For the
-    /// name of a mesh, why each row has none.
+    /// there. gamut/1 keeps no reason, so there it is [`Reason::Unspecified`]. For a
+    /// changing mesh, give its name for one reason per row. For positions stored
+    /// as fields, give the position vector's name for one reason per coordinate.
     pub fn reasons(&self, name: &str, at: impl Into<At>) -> Result<Array<Reason>> {
         let a = Asked::new(self, name, at.into())?;
         let (_, whole) = a.shape()?;
