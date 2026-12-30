@@ -281,6 +281,12 @@ languages.
 
 ### Shapes that a model computes
 
+A [study](04-changing-meshes.md) can store a different mesh in each run.
+In a Gamut 3.1 model contract, each predicted quantity has the same
+dimensions in every run. The model can move the points of a wing while
+keeping their IDs and the cells that connect them. Predicting new
+connectivity or a variable number of spectral peaks requires a later version.
+
 - Give every coordinate, also one that never changes, as absolute positions.
 - `mesh(row=...)` returns the shape of a row. `mesh(reference=True)` returns
   the shape that is only there to compare with.
