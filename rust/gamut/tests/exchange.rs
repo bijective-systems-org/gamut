@@ -18,6 +18,32 @@ use gamut::exchange::{
 };
 use gamut::study::{self, NewStudy, OpenStudy};
 
+// This integration test is a separate crate. If an enum is closed again,
+// the compiler will reject its fallback as unreachable.
+#[test]
+#[deny(unreachable_patterns)]
+fn a_client_can_decline_unfamiliar_cases() {
+    use Collection::*;
+    use Reason::*;
+    use SupportKind::*;
+
+    let supported = |reason, collection, kind| {
+        match reason {
+            Present | NotObserved | Failed | Withheld | Unspecified | NotApplicable => (),
+            _ => return Err("unsupported reason"),
+        }
+        match collection {
+            Supports | Quantities | Correspondences | Axes | RowLabels | MeshLabels | Frames => (),
+            _ => return Err("unsupported collection"),
+        }
+        match kind {
+            Fixed | Moving | Changing | PositionFields => Ok(()),
+            _ => Err("unsupported support kind"),
+        }
+    };
+    assert_eq!(supported(NotApplicable, Frames, PositionFields), Ok(()));
+}
+
 // A folder of its own per test, removed at the end.
 struct Folder(std::path::PathBuf);
 
