@@ -1,33 +1,33 @@
-# gamut/2: coupled-study exchange
+# gamut/2 specification
 
-Gamut 3 implements two file formats. This document defines `gamut/2`, up
-to its version 3.1. A caller chooses the format explicitly when creating a
-file. Reading a `gamut/1` file leaves it in its original format (section 1.2).
+A `gamut/2` file holds a study or a model contract. A prediction is a study
+that identifies its model and query. Start with section 1 to identify the
+file, then use section 2 to interpret its contents. Section 3 specifies
+the on-disk layout.
 
-**Marked and unmarked files.** A file that uses anything added after
-version 3.0 carries a version marker (section 1.2) and is called *marked*
-here. An unmarked file follows the rules of version 3.0 without change:
-what is valid and what it means are those of this document's edition in
-Gamut 3.0.2. Two kinds of text apply to marked files alone.
+This edition describes **version 3.1**. Its rules for file contents,
+reading and writing refer to files with the 3.1 version marker, called
+*marked files*. Start with section 1.2. For a file without a version
+marker, follow [section 9](#9-unmarked-files-version-30) instead wherever
+the rules differ. Such a file is *unmarked* and uses version 3.0.
+The version marker is independent of the producer's distribution marking.
 
-- A section whose heading ends in (3.1).
-- Text after the sign **3.1**, up to the next sign or the end of its paragraph, list item or
-  table cell. In a table whose first cell has the sign, the whole row.
-
-Where such text conflicts with other text, it replaces that text for marked
-files. Everything else applies to every file.
+**Library behavior.** Gamut 3 implements two formats. New study calls
+introduced in 3.1 write `gamut/2` by default. The earlier study calls
+keep their original format. Opening a `gamut/1` file leaves it unchanged.
 
 **Definitions taken from `gamut/1`.** Where this document cites `gamut/1`,
 it means the [SPEC.md](../../SPEC.md) distributed with this document in the
 Gamut 3.0.0 release. It uses that edition's name characters (section 9.3,
 without its reserved root names), model data codec (section 12), units
-grammar (section 13) and cell types (section 15), and rules E1 and E18
+grammar (section 13), cell types (section 15) and rules E1, E8, E18 and E26
 (section 16). Later editions of that document do not change `gamut/2`.
 
 **What is normative.** The file rules define which files are valid. Every
 reader and writer follows them. They are sections 1 to 5, section 7, section
-8.3 and rules P1, P5 and P7 as section 8.3 applies them, except for
-paragraphs on library calls. A reader also follows section 4.1, which says
+8.3 and rules P1, P5 and P7 as section 8.3 applies them, with section 9
+governing unmarked files. Paragraphs on library calls are informative.
+A reader also follows section 4.1, which says
 what must have been checked before it returns a value. Sections 6.1, 6.2,
 6.4, 8.1 and 8.2 and the other P rules define the revision and prediction
 operations. They bind any implementation of those operations and add no
@@ -42,7 +42,7 @@ The following declarations describe the rows and their observations.
 - **supports** give the sites for a field. A fixed support has the same
   sites and positions in every row. A moving support keeps the sites
   and selects their positions per row (section 2.9.1). A changing
-  support selects the sites themselves (section 2.9). **3.1** A position-field
+  support selects the sites themselves (section 2.9). A position-field
   support takes the positions of its sites from fields of the study (section
   2.9.2). Each site has an int64 ID and a point of
   one, two or three coordinates. The coordinate count and unit
@@ -85,13 +85,13 @@ The following declarations describe the rows and their observations.
   same site differently, as two ways to match two meshes do. A reader takes one
   by its name, and neither joins several nor follows them from support to
   support.
-- **frames** (**3.1**): zero or more named coordinate frames. A support names
+- **frames**: zero or more named coordinate frames. A support names
   one to say where its points are, and a quantity to say along which axis it
   is given (sections 2.11 and 2.5.5).
-- **metadata** (all optional): a `file_id`, a `revision`, the
-  `parent_revision` this file derives from directly, version ids (**3.1**,
-  section 2.4.1), a `note`, a whole-file `marking`, descriptive fields and
-  keyed public notes (section 2.3).
+- **metadata** includes a `version_id` in every marked file (section 2.4.1). Depending
+  on the kind of file, it can also include a `file_id`, a `revision`, its
+  direct `parent_revision`, other version ids, a `note`, a whole-file
+  `marking`, descriptive fields and keyed public notes (section 2.3).
 - **attribution** (only in a prediction, section 8): the model and query the producer names as sources.
 
 Nothing in the format gives a name a meaning; every name is the producer's.
@@ -115,8 +115,8 @@ play no part. A caller must check the subsequent open separately.
 | `format = "gamut/2"` | No `gamut_content`, a `row` dataset. A prediction also declares both sources and its operation bindings. | Study |
 | `format = "gamut/2"` | `gamut_content = "model"`, a `row` dataset and a `gamut_operators` group | Model contract |
 
-After `format`, a reader looks for a version marker before it judges
-anything else (section 1.2).
+For `gamut/2`, after reading `format`, a reader checks the version marker
+before judging anything else (section 1.2).
 
 A root without `format` gives X1. So does a root with a `gamut_draft`
 attribute, whether alone or beside `format`. Any other `format` value gives
@@ -143,8 +143,8 @@ release that introduced it. `format` stays `"gamut/2"` in all of them.
 
 | Version | What it adds |
 |---|---|
-| 3.0 | The format of this document without the parts headed **3.1**. Its files are unmarked. |
-| 3.1 | Compressed and checksummed storage without the size limits of 3.0 (sections 3.2 and 5.1), checking as a file is read (4.1), category tables (2.5.7), long names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), the reason "not applicable" (2.6), rows without a geometry (2.9), supports whose positions are fields (2.9.2), frames (2.11, 2.5.5), reference values (2.5.8) and results files (6.4) |
+| 3.0 | Original layout, without a version marker (section 9). |
+| 3.1 | Compressed and checksummed storage (section 3.2), revised limits (5.1), checking as a file is read (4.1), category tables (2.5.7), long names and descriptions (2.1.1, 2.1.2), the producer's order (2.1.3), version ids and origin (2.4.1), input roles on fields and declared results (2.5.1), categories that were set or found (2.5.2), uncertainties of inputs (2.5.4), the reason "not applicable" (2.6), rows without a geometry (2.9), supports whose positions are fields (2.9.2), frames (2.11, 2.5.5), reference values (2.5.8) and results files (6.4) |
 
 Every version includes everything of the versions before it. Its meaning
 never changes, and a bug-fix release never adds one.
@@ -165,17 +165,17 @@ readers understand the whole file. The value is text of 1 to 1024 bytes
 A reader takes nothing else from the value, and escapes control characters
 when it shows it.
 
-A reader takes these steps in this order.
+From version 3.1 on, a reader of `gamut/2` takes these steps in order.
 
 1. It reads `format`.
 2. It lists the root attributes whose names begin with `NEEDS_GAMUT_`.
-   With none, the file is unmarked.
+   With none, apply section 9 and skip the remaining marker checks.
 3. More than one, or a name of any other form, needs a later version (V1).
 4. A version later than those the reader implements needs a later version
    (V1).
-5. A version up to the latest it implements that the table above does not
-   list, 3.0 included, is invalid (X2). The marker's own value must be valid
-   (X4, X10).
+5. A marker for 3.0 is invalid (X2). So is a marker for any unlisted
+   version no later than the latest one the reader implements. The
+   marker's own value must be valid (X4, X10).
 6. It reads the file by the rules of the version named.
 
 A reader reports from a file that needs a later version only its format,
@@ -232,9 +232,9 @@ the format.
 
 ## 2. In-memory model and validation
 
-One validation decides a study. The library applies it before every write
-and after every read, so a file that reads is one the writer could have
-written. A marked file can also be checked as it is read (section 4.1).
+The same study rules apply to reading and writing. This library checks
+a study before writing it. A reader may check a marked file in steps
+as it reads it (section 4.1).
 
 ### 2.1 Names
 
@@ -245,10 +245,10 @@ for layout), and is not `row`. The other root names that section reserves,
 such as `mesh`, are legal here. A legal name never holds `/`, which joins
 lists of names in one attribute (section 3).
 
-**3.1** Frames share this namespace. So does the name of a vector whose
+Frames share this namespace. So does the name of a vector whose
 components name a frame (section 2.5.5): no object has it.
 
-### 2.1.1 Long names (3.1)
+### 2.1.1 Long names
 
 A support, axis, quantity, constant, row or mesh label, correspondence or
 frame can carry a long name for people, such as `L/D` or `Max. stress (von
@@ -258,7 +258,7 @@ Declarations and references always use names, never long names. A
 reason plane and the other parts of an object carry none. An operation has
 its `repr` instead (section 7.4).
 
-### 2.1.2 Descriptions (3.1)
+### 2.1.2 Descriptions
 
 The same objects can carry a description: UTF-8 text of 1 to 4096 bytes
 without NUL that says what the object is. Units and names leave open what two
@@ -272,14 +272,14 @@ or a standard deviation was taken over.
 A reader shows the text and never interprets it. Two texts are the same when
 their bytes are.
 
-### 2.1.3 The producer's order (3.1)
+### 2.1.3 The producer's order
 
 The same objects can state their place in the order in which the producer
 lists the objects of their collection: supports, axes, quantities with the
 constants among them, correspondences, row labels, mesh labels or frames. The place is
 an int64, zero or more. A reader lists a collection by ascending place. Objects
 of equal place, and after the others those without one, come in byte order of
-their names. In an unmarked file nothing has a place.
+their names.
 
 A writer states a place only where the producer gave the order. A copy keeps
 each place, or its absence. So does a revision. Give each new object the
@@ -310,8 +310,8 @@ to the order.
   compare byte for byte. For example, `m/s` and `m s-1` differ.
 - A node or cell quantity names an existing support. Its fixed axes are
   existing axes, at most 8, none twice. It holds the product of all its
-  extents (rows, sites or cells, fixed axes) as values. Section 5 bounds the
-  product of its nonzero extents.
+  extents (rows, sites or cells, fixed axes) as values. Sections 5.1 and
+  9.3 bound the product of its nonzero extents for each version.
 - A correspondence names two different fixed or moving supports and holds 1 or
   more pairs; every ID exists in its support, and no ID appears twice on
   the same side (the claim is a partial one-to-one map).
@@ -344,7 +344,7 @@ A value is UTF-8 text without NUL, int64 or float64. Empty text is a
 value. Preserve spaces, the exact type and the sign of zero. Section
 2.2 applies to numbers. A text value has at most 65504 − 8⌈(n + 1)/8⌉
 bytes, where n is the byte length of its attribute name
-`gamut_note_<key>`. Section 5 bounds the whole set.
+`gamut_note_<key>`. Sections 5.1 and 9.3 bound the whole set for each version.
 
 ### 2.4 Identity
 
@@ -366,7 +366,7 @@ written to a new file unchanged, and used as a revision's base or batch, a
 query, or a model's layout. A study made empty and built stays changeable
 until it is released.
 
-**3.1** An unchanged copy of a marked file is the same version and keeps its
+An unchanged copy of a marked file is the same version and keeps its
 `version_id` and the identity it has, or has not. In every other case this
 library saves no study without an identity, because such a study could
 not be the query of a prediction. A study without `file_id` gets a random
@@ -376,7 +376,7 @@ that names its study in `computed_from_version_id` gets neither, and nor does
 an unmarked file, since Gamut 3.0 takes no batch or layout that has an
 identity. Another writer can leave them out.
 
-### 2.4.1 Version ids and origin (3.1)
+### 2.4.1 Version ids and origin
 
 Two people can both extend revision 6 and call the result
 revision 7. Version ids tell such files apart. Each is a UUID in its
@@ -390,9 +390,9 @@ and 12 joined by hyphens, not all zero.
   changes a marked file in place gives it a new id.** No reader can tell that
   it did not, and a copy or a repack of the file then keeps the id of the
   content it had. `gamut repack` makes a new id for a file whose storage is not
-  that of section 3.2, because another program saved it. An unmarked file has
-  none. It is no identity in the sense of the paragraphs above: a study without
-  `file_id` has one too.
+  that of section 3.2, because another program saved it. The version id
+  is distinct from the identity of the study. A marked study has a
+  version id even without a `file_id`. An unmarked file has none.
 - `created` is the time at which the version with that id was made, in UTC,
   as `YYYY-MM-DDThh:mm:ssZ`, a date of the Gregorian calendar and a time from
   00:00:00 to 23:59:59. It goes with `version_id`, and an unchanged copy
@@ -490,10 +490,11 @@ axis of length 1 is still an axis.
   another row: the second mode of one design can be the third of another.
 - A coordinate axis has zero or more coordinates, float64 as section 2.2,
   unique (0 and -0 are equal), and units as section 2.2.
-- A label axis has 0 to 256 labels, unique, each 1 to 64 bytes and a legal
-  name as section 2.1 (it may begin `gamut_` or be `row`: a label names no
-  object). It has no units. **3.1** A category table can hold the labels
-  instead, without these limits on their number and spelling (section 2.5.7).
+- A label axis has unique labels and no units. Inline labels number
+  0 to 256. Each is 1 to 64 bytes and a legal name under section 2.1
+  (it may begin `gamut_` or be `row` because a label names no object).
+  A category table can hold the labels instead, with the limits on
+  number and spelling of section 2.5.7.
 
 A quantity's axes are identified by name; it cannot use one axis twice,
 so two occurrences of the same space (a matrix over one component set, for
@@ -502,38 +503,39 @@ axis no quantity uses is allowed.
 
 ### 2.5.1 Inputs
 
-A producer can give a complete row quantity one role. Use `design` for
-what is built, `time` for the time of an observation, and `condition` for everything else
-that was set for the run or that it was found under: how the thing was operated, and how it was computed or
-measured, such as a mesh size, a tolerance or a seed. An input is not by that alone something that a
-model is fitted on. The time is that within a run; a date is a condition or a label. The editions
-of this document for 3.0 said "the operating conditions" and "what varies in the design", and did not
-say where a mesh size, a tolerance or a seed belongs, so files from then can have these as `design` or without a
-role. Time has one value per row. The
-other two roles allow a scalar or an array. **3.1** They also allow a node or cell
-field, such as a heat flux that a solver was given. Constants take no role.
+A producer can give a complete row quantity one input role. Use `design`
+for what is built, `time` for the time of an observation and `condition`
+for everything else that was set for the run or that it was found under.
+This includes how the design was operated, computed or measured, such as
+a mesh size, a tolerance or a seed. Older studies, including those repacked
+from 3.0, can record these under `design` or leave the role out.
+
+An input need not be something a model was fitted on. Time is the time
+within a run, one value per row. A date is a condition or a label.
+The two other input roles allow a scalar, an array or a node or cell
+field, such as a heat flux given to a solver. Constants take no role.
 Declaring a role never selects a row for training.
 
 An input with a role can have a lower and an upper bound in its own units.
 Give both as float64 values meeting section 2.2 with lower ≤ upper, or
 neither. For an array the bounds apply to each entry. They describe the
 producer's domain. A reader returns observations outside that domain
-unchanged. **3.1** A revision can widen them (section 6.1).
+unchanged. A revision can widen them (section 6.1).
 
 In a study without prediction attribution, a quantity with one of these roles is
-an input. **3.1** The producer can also give a row quantity or field the role
+an input. The producer can also give a row quantity or field the role
 `result`: it is an outcome of the observation, computed or measured. A condition
 that was measured, such as the Mach number of a wind tunnel, is an input. A declared
 result has no bounds and no run group.
 
 **A quantity without a role is one whose producer did not say.** It can
-be an input all the same, such as an angle of attack that nobody declared, or a
-field of an unmarked file, which has no role to declare. The rules of this
+be an input all the same, such as an angle of attack that nobody declared.
+The rules of this
 document treat it as they treat a declared result. A contract never binds a
 declared result as an input. A query's declared result can be one (section 8.1). This classification decides only
 which declarations a quantity may carry. A result may have a reason plane
 (section 2.6), a relationship (section 2.5.4) and a precision declaration
-(section 2.5.6). An input has none of these. **3.1** Another quantity can state
+(section 2.5.6). An input has none of these. Another quantity can state
 its uncertainty (section 2.5.4). The classification says
 nothing about how a model uses the quantity.
 
@@ -541,27 +543,27 @@ In a model contract and in a prediction, the operation bindings alone
 decide which quantities are inputs and which are results (sections 7.4
 and 8.3). A field that an operation takes is an input there. A row input
 in a contract or prediction has its role and bounds. A field input has
-both or neither, and in an unmarked file neither.
+both or neither.
 
 ### 2.5.2 Row labels and groups
 
 Each row label has a name, a role and an ordered dictionary. Every row
 has a code, the zero-based position of its entry in the dictionary.
-A dictionary holds 1 to 256 distinct entries with the same name and
-length rules as a label axis. Keep the order, including unused entries.
-An empty study still declares the dictionary. A row label has no units.
-**3.1** A category table can hold the dictionary instead, without these
-limits on the number and spelling of its entries (section 2.5.7).
+Keep the order, including unused entries. An empty study still declares
+the dictionary. A row label has no units. An inline dictionary holds
+1 to 256 distinct entries with the same name and length rules as an
+inline label axis. A category table can hold the dictionary instead,
+with the limits on number and spelling of section 2.5.7.
 
 | Role | What the producer declares |
 |---|---|
 | `group` | Observations that belong together, such as steps in one run |
 | `categorical` | A category such as the solver or operating mode |
-| `design` (**3.1**) | A category that varies in the design, such as a planform |
-| `condition` (**3.1**) | A category that was set for the run, such as the turbulence model |
+| `design` | A category that varies in the design, such as a planform |
+| `condition` | A category that was set for the run, such as the turbulence model |
 | `split` | Membership in a partition such as a training or test set |
 | `status` | The state of an observation, such as converged or failed |
-| `result` (**3.1**) | A category that was found and not set, such as a flow regime |
+| `result` | A category that was found and not set, such as a flow regime |
 
 The role `categorical` does not say whether the category was set or found. The
 roles `design` and `condition` say that it was set, `result` that it was found.
@@ -586,7 +588,7 @@ input without `gamut_run_group` does not say which rows are one run.
 A constant holds exactly one value even in a study with no rows. Its
 rank is zero. It has units and a numeric type, with no support, fixed
 axis, input role, bounds, relation or missing value. Use its typed value
-directly. A request for a row block of a constant is invalid. **3.1** It can be
+directly. A request for a row block of a constant is invalid. It can be
 a component along a direction of a frame (section 2.5.5), such as a coordinate
 of a hinge, and have reference values (section 2.5.8).
 
@@ -599,7 +601,7 @@ distinct and have the same association, support and ordered axis names.
 The target must have no relation of its own. Resolve names against the
 whole study, regardless of declaration order. Use exactly one form.
 
-**3.1** A standard deviation or a quantile may also describe an input
+A standard deviation or a quantile may also describe an input
 of a study, such as a measured Mach number.
 
 - For a standard deviation, set `gamut_statistic` to `std`. Every
@@ -607,8 +609,8 @@ of a study, such as a measured Mach number.
   quantile, set it to `quantile` and supply `gamut_q`, a probability
   strictly between 0 and 1. Only quantiles carry this attribute.
   Both statistics require the same units string as their target.
-  Either may give a `gamut_method` of 1 to 255 UTF-8 bytes with no NUL,
-  CR or LF. **3.1** It has at most 1024 bytes.
+  Either may give a `gamut_method` of 1 to 1024 UTF-8 bytes with no NUL,
+  CR or LF.
   A `std` is one standard deviation. Divide an expanded uncertainty, such as
   one with 95% coverage, by its coverage factor first. It is a difference
   of two values: a conversion of its units applies the absolute value of the factor and
@@ -621,14 +623,14 @@ of a study, such as a measured Mach number.
   held fixed, such as the lift or the angle of attack, so the derivative's
   description (section 2.1.2) has to.
 
-**3.1** Two relationships of one target can say the same of themselves, such
+Two relationships of one target can say the same of themselves, such
 as two standard deviations without a method. The file then does not say how they
 differ, and a reader reports that. A writer should give each its method, and
 this library does not declare a second one that says the same as a first.
 This applies when adding results too (R3). A reader accepts existing files
 with such pairs and reports the first pair it finds.
 
-**3.1** A quantity that describes a component along a direction of a frame (section 2.5.5) is the
+A quantity that describes a component along a direction of a frame (section 2.5.5) is the
 statistic or the derivative of that component, in the direction that the component has. It can
 leave out its component, or state one that is along the same direction of the same frame, with the name of a vector of its
 own or none. A component without a frame is along that of its support, as always. Others are refused (X2), as is a frame where the target is in none. A standard deviation is not
@@ -647,58 +649,54 @@ differentiates values or infers a relationship from a name.
 
 ### 2.5.5 Vector components
 
-A field may declare the vector it belongs to and its direction. For
-example, a solver's `u` and `v` can name the same vector `velocity` and
-the directions `x` and `y`. Each remains an ordinary field. To find a
-component, look up the declaration, independently of field names and
-storage order.
+A component is a quantity with a declared direction. For example, a
+solver's `u` and `v` can name the same vector `velocity` and the directions
+`x` and `y`. An axis with labels `x` and `y` does not declare a vector. Read
+the declarations regardless of column names and storage order.
 
-- Give both `gamut_vector` and `gamut_component`, or omit both. The
-  vector name follows section 2.1. It groups fields within the study
-  and does not refer to another object.
-- Only node and cell fields may be components. In a model contract,
-  bind each component by its quantity name as an input or a result
-  (section 7.4). Use `x`, `y` or `z` for the first, second or third
-  coordinate of the support.
-  The coordinate must exist.
-- Fields of one vector share a support, site or cell association,
-  ordered list of fixed axes and units. Each direction may occur at
-  most once. A vector may have just one component.
-- Each field retains its own numeric type, missing reasons and result
-  relationship. An uncertainty about `v` describes that field. It does
-  not inherit `v`'s vector declaration.
+- Without a `gamut_frame` on the quantity, only a node or cell field
+  can be a component. Give both `gamut_vector` and `gamut_component`, or
+  omit both. The direction must be a coordinate of the support. For a
+  support without named coordinates, use `x`, `y` or `z` for its first,
+  second or third coordinate, respectively.
+- A vector name follows section 2.1. It groups quantities within the
+  study and does not refer to another object. A vector may have just
+  one component. Fields of one vector have the same support and
+  association with sites or cells.
+- Each quantity retains its own numeric type, missing reasons and
+  relationship. An uncertainty about `v` describes that quantity. It
+  does not inherit the vector declaration. In a contract, bind each
+  component of a field by its quantity name (section 7.4).
 
-**3.1** This declaration alone says that fields are parts of one spatial
-vector. An axis with the labels `x` and `y` does not.
-
-**3.1** A quantity can name a frame (section 2.11) and with it its component:
+A quantity can name a frame (section 2.11) and with it its component:
 `x`, `y`, `z`, `r` or `theta`, or one of these after a minus sign. Its values
 are the amounts along that direction of that frame, or with `-` along the
 opposite one. Lift in a frame with z down is along `-z`.
 
-- **3.1** With a frame, any quantity can be a component: a constant, a scalar or
+- With a frame, any quantity can be a component: a constant, a scalar or
   an array too. These are never along `r` or `theta`, which have no direction
   without a place (X3).
-- **3.1** With a frame, `gamut_vector` may be absent. The quantity is then one
+- With a frame, `gamut_vector` may be absent. The quantity is then one
   component by itself, such as a drag coefficient along x of the wind frame.
   A frame without a component is refused (X2).
-- **3.1** A field that is a component and names no frame is along a coordinate of
+- A field that is a component and names no frame is along a coordinate of
   its support, and its component is the name of that coordinate. Where the
   support names a frame (section 2.11.1), the names are those of its
   coordinates there, `r` among them, and the field is along that frame.
-- **3.1** The components of one vector are of one kind, constants, per row or fields of one support, with the
-  same axes and units. They name the same frame, or none, and have the
+- The components of one vector are all constants, all row quantities or
+  all fields of one support. They have the same ordered list of fixed
+  axes and the same units. They name the same frame, or none, and have the
   same reference values (section 2.5.8). They are along different axes, where `x`
   and `-x` are the same axis (X2). With `r` and `theta` goes only the cylindrical
   axis of the frame. Three moment coefficients that were divided by
   different lengths are not one vector: each is a component by itself.
-- **3.1** The components of a vector have one order, `r`, `theta`, `x`, `y`, `z`,
+- The components of a vector have one order, `r`, `theta`, `x`, `y`, `z`,
   whatever their signs. A reader that returns the vector as one array uses it.
   Each component is an object of its own, so a file holds no other order.
-- **3.1** The components of a position vector (section 2.9.2) name no frame (X2).
+- The components of a position vector (section 2.9.2) name no frame (X2).
   They are in that of the support.
 
-**3.1** A component of a force, moment, angular velocity or vorticity is that of
+A component of a force, moment, angular velocity or vorticity is that of
 the physical vector along the direction it names. A moment is r × F, by the
 right-hand rule. A quantity whose sign follows another convention names the
 direction in which it is positive, or no frame. A rolling moment that is
@@ -722,7 +720,7 @@ preserve the supplied values, including any extra bits. Inputs and
 constants cannot carry the declaration (X2). Neither can any quantity in a
 model contract (M6) or a prediction (P7).
 
-### 2.5.7 Category tables (3.1)
+### 2.5.7 Category tables
 
 Names such as `k-omega SST`, `Müller` or `L/D` and lists of more
 than 256 entries do not fit the form above. A row label, a mesh label or a
@@ -740,7 +738,7 @@ label uses one form.
 Wherever this document compares dictionaries or axis labels, it compares
 their entries in order, whichever form holds them.
 
-### 2.5.8 Reference values (3.1)
+### 2.5.8 Reference values
 
 A quantity can name what it was made with, such as the area and the dynamic
 pressure that a force was divided by. Each entry has a word and a name.
@@ -780,7 +778,7 @@ quantity's dimensions in the same order, so code k qualifies value k:
 | 2 | failed |
 | 3 | withheld |
 | 4 | missing, cause unspecified |
-| 5 **3.1** | not applicable |
+| 5 | not applicable |
 
 - No plane means that every value the quantity has is present. In a row whose instance has no sites
   it has none (section 2.9). A plane holds at least one
@@ -795,7 +793,7 @@ quantity's dimensions in the same order, so code k qualifies value k:
   refused (X12). Values and reasons that disagree are refused, so neither
   is silently dropped.
 - Any other code, including 255 (netCDF's default fill value for ubyte),
-  is refused (X12). An unmarked file has the codes 0 to 4 alone.
+  is refused (X12).
 - Code 2 says that the value was tried and that no usable one came out. One that came out and was
   discarded as wrong is such a value too. Code 3 says that there is a good value, and that the producer
   does not give it.
@@ -803,7 +801,7 @@ quantity's dimensions in the same order, so code k qualifies value k:
   something to observe. A writer gives it to the places that pad a short history to a common
   length, since the run could have gone on. One row per step avoids them. Where the thing itself is
   gone, such as an element that was deleted, the code is 5.
-- **3.1** Code 5 says that the run has nothing there that could have a value,
+- Code 5 says that the run has nothing there that could have a value,
   such as the hinge moment of a flap on a wing that has none, or the force in a bolt of a design
   without bolts. It is a statement about the run, so it contradicts a value and code 3, which
   says that there is one (R6).
@@ -881,7 +879,7 @@ file instead and can be larger than memory.
 
 1. `gamut_exchange_begin_quantity` checks the name, units, support, axes
    and shape, then returns the number of values required. The limits of
-   section 5 include those values (X11).
+   section 5.1 or 9.3, according to the version, include those values (X11).
 2. `gamut_exchange_write_values` supplies `[first, first + n)` in C order.
    A block may cross row or site boundaries. It starts at the number of
    values already accepted and contains at least one value. Gaps, overlaps
@@ -923,10 +921,10 @@ Four int64 vectors describe the layout of sites.
 
 Both offset vectors start at zero and count sites. Instance `i` contains
 the sites from `geometry[i]` up to but excluding `geometry[i + 1]`.
-Every instance has at least one site. The final geometry offset equals
-the stored site count. Catalogs can contain unused instances. Only a study
-without rows can have an empty catalog. **3.1** An instance can also have no site and say why
-(see *Instances without sites* below).
+The final geometry offset equals the stored site count. An instance
+without sites must say why (see *Instances without sites* below).
+Catalogs can contain unused instances. Only a study without rows can
+have an empty catalog.
 
 Every selector must index the catalog. For row `r`, let `i = selector[r]`.
 The builder derives each row offset from the preceding one. The reader
@@ -976,7 +974,7 @@ Use `gamut_exchange_support_selection` to inspect geometry independently,
 including a support with no fields. For a field, always use the offsets
 returned with its values.
 
-#### Instances without sites (3.1)
+#### Instances without sites
 
 An instance can have no sites, and then no cells. A row that selects it has no geometry on this support,
 as where its mesher failed. An optional array holds one reason code of
@@ -1067,7 +1065,7 @@ offsets. In C, add a group label before calling
 catalog with `gamut_exchange_moving_support`. The fixed and changing
 geometry calls both refuse this kind.
 
-### 2.9.2 Position-field supports (3.1)
+### 2.9.2 Position-field supports
 
 A model can compute a shape, and a measured shape has an uncertainty. A
 position-field support has one ordered set of sites whose positions differ
@@ -1181,7 +1179,7 @@ Use `GAMUT_EXCHANGE_MESH_LABELS` to count and find these labels.
 Supply both to `gamut_exchange_mesh_label_codes`. A category count of
 zero means the label has no dictionary.
 
-### 2.11 Frames (3.1)
+### 2.11 Frames
 
 A frame is a named coordinate frame: an origin and three perpendicular axes, x, y
 and z. **Every frame is right-handed**: z is along x × y by the right-hand rule. A
@@ -1270,7 +1268,7 @@ follow. They are needed when the study is written.
 `gamut_exchange_quantity_frame_component` reads it. No call converts from one
 frame to another.
 
-### 2.11.1 Coordinates of a support (3.1)
+### 2.11.1 Coordinates of a support
 
 A support of any kind can name a frame. It then names its coordinates too, one for each
 that its points have, in stored order (X5): of `x`, `y` and `z`, in this order; or
@@ -1287,7 +1285,7 @@ of a support in this version.
 In C, `gamut_exchange_set_support_frame` gives both and
 `gamut_exchange_support_frame` reads them.
 
-### 2.11.2 Files for 3.0 (3.1)
+### 2.11.2 Files for 3.0
 
 This section is informative. An unmarked file has no frame and no reference value.
 This library leaves them out of a file that it writes for 3.0, and reports it. A
@@ -1302,11 +1300,9 @@ Every other component becomes a plain quantity, and the report names it.
 
 ## 3. HDF5 layout
 
-The file is HDF5 laid out as netCDF-4. A writer keeps to the HDF5 library
-version bounds `H5F_LIBVER_EARLIEST` through `H5F_LIBVER_V110` to keep
-the on-disk structures compatible with HDF5 1.10. A reader need not
-inspect structure versions. A file that its HDF5 cannot open fails X1.
-**3.1** Section 3.2 fixes the structures of a marked file.
+The file is HDF5 laid out as netCDF-4. Section 3.2 specifies the HDF5
+structures, storage and fill values. A file that the reader's HDF5 cannot
+open fails X1.
 
 Each object has one hard link.
 The root of an ordinary study contains only datasets. Its dimensions
@@ -1316,7 +1312,7 @@ that group in a model.
 
 | Object | Type and axes | Attributes |
 |---|---|---|
-| `/` | | `format` = `"gamut/2"`; in a model, `gamut_content` = `"model"` (section 7.1); optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`, `gamut_note_<key>`; in a prediction, the attribution of section 8.3; **3.1** the marker (section 1.2) and `version_id`, optional `created`, `written_with`, `ancestor_version_ids` with `ancestor_row_counts`, `added_version_ids`, `computed_from_version_id`, `derived_from_version_ids` and `trained_on_version_ids` (section 2.4.1) |
+| `/` | | `format` = `"gamut/2"`; in a model, `gamut_content` = `"model"` (section 7.1); optional `file_id`, `revision`, `parent_revision`, `note`, `marking`, `title`, `source`, `license`, `references`, `generalisation_group`, `gamut_note_<key>`; in a prediction, the attribution of section 8.3; the marker (section 1.2) and `version_id`, optional `created`, `written_with`, `ancestor_version_ids` with `ancestor_row_counts`, `added_version_ids`, `computed_from_version_id`, `derived_from_version_ids` and `trained_on_version_ids` (section 2.4.1) |
 | `row` | int64 `[row]`, coordinate variable: the row IDs | |
 | `S` (fixed support) | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"support"` |
 | `gamut_points_S` | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` (of the coordinates) |
@@ -1336,9 +1332,9 @@ that group in a model.
 | `D` | dimension without variable, one per coordinate count in use, as below | |
 | `gamut_end` | dimension without variable, length 2; present when there is a correspondence | |
 | `gamut_pairs_C` | dimension without variable, length = pairs of `C` | |
-| **3.1** `gamut_table_L` (category table of the label or label axis `L`) | fixed-length UTF-8 text `[gamut_entry_L]` | `gamut_kind` = `"table"` |
-| **3.1** `gamut_entry_L` | dimension without variable, length = entries of the table | |
-| **3.1** `F` (frame) | int32, HDF5 scalar. Its value has no meaning: a writer stores 0 and a reader does not read it | `gamut_kind` = `"frame"`; optional `gamut_parent`, `gamut_origin`, `gamut_x_axis`, `gamut_y_axis`, `gamut_z_axis`, `gamut_cylindrical_axis` |
+| `gamut_table_L` (category table of the label or label axis `L`) | fixed-length UTF-8 text `[gamut_entry_L]` | `gamut_kind` = `"table"` |
+| `gamut_entry_L` | dimension without variable, length = entries of the table | |
+| `F` (frame) | int32, HDF5 scalar. Its value has no meaning: a writer stores 0 and a reader does not read it | `gamut_kind` = `"frame"`; optional `gamut_parent`, `gamut_origin`, `gamut_x_axis`, `gamut_y_axis`, `gamut_z_axis`, `gamut_cylindrical_axis` |
 
 For each support, `D` is `gamut_x` (length 1), `gamut_xy` (length 2)
 or `gamut_xyz` (length 3), including when there are no sites. The last
@@ -1346,12 +1342,12 @@ dimension of the points variable names the count. It cannot be replaced
 by any dimension of the same length. Include each of these dimensions
 exactly once if used and omit it otherwise. The names specify the number
 and order of coordinates. They do not prescribe a coordinate frame.
-**3.1** They stay as they are where a support names its coordinates.
+They stay as they are where a support names its coordinates.
 
 Node and cell quantities may also carry the paired text attributes
 `gamut_vector` and `gamut_component` of section 2.5.5.
 
-**3.1** Any quantity can carry the text attributes `gamut_frame` and
+Any quantity can carry the text attributes `gamut_frame` and
 `gamut_component`, with or without `gamut_vector` (section 2.5.5), and for each of
 its reference values the text attribute `gamut_reference_value_<word>`, the
 name (section 2.5.8). Any support `S` can carry the text attributes `gamut_frame`
@@ -1360,13 +1356,13 @@ In `gamut_origin` and the axes of a frame, *same* is the text
 `gamut_same`, which no object can be called. A part that is not stated has no
 attribute, never an empty one (X2).
 
-**3.1** The text attribute `long_name` holds a long name (section
+The text attribute `long_name` holds a long name (section
 2.1.1), where netCDF tools look for one, the text attribute `gamut_description` a description (2.1.2) and the
 int64 attribute `gamut_order` a place (2.1.3). They may stand on `S`, `A`, `L`,
 `Q`, `C` and `F` above and nowhere else.
 For a changing or moving support it stands on `S`.
 
-**3.1** A label or label axis `L` whose categories stand in a table has the
+A label or label axis `L` whose categories stand in a table has the
 text attribute `gamut_table` = `"1"` and no `gamut_labels`, and the
 dataset `gamut_table_L` with its dimension `gamut_entry_L` exists. A table
 that no such attribute declares is unknown content (X2). A mesh label with
@@ -1389,7 +1385,7 @@ when its length equals the row count.
 | `gamut_points_S` | float64 `[gamut_instances_S, S, D]` | `gamut_kind` = `"points"`, `units` |
 | `gamut_selector_S` | int64 `[row]` | `gamut_kind` = `"selector"` |
 
-**3.1** For a position-field support `S`, replace the fixed support and
+For a position-field support `S`, replace the fixed support and
 points with the entries below. The position fields are node quantities as
 above. The dimension `D` exists only where a reference shape or another
 support uses it. The number of directions equals the width of the reference
@@ -1426,7 +1422,7 @@ place of `S`.
 | `gamut_geometry_S` | int64 `[gamut_boundary_S]` | `gamut_kind` = `"geometry"` |
 | `gamut_selector_S` | int64 `[row]` | `gamut_kind` = `"selector"` |
 | `gamut_offsets_S` | int64 `[gamut_row_boundary]` | `gamut_kind` = `"offsets"` |
-| **3.1** `gamut_reason_S` (only when an instance has no sites) | uint8 `[S]` | `gamut_kind` = `"reasons"` |
+| `gamut_reason_S` (only when an instance has no sites) | uint8 `[S]` | `gamut_kind` = `"reasons"` |
 | `Q` | numeric `[gamut_samples_S, A1, ..., Ak]` | as for a node quantity above |
 
 Each changing support defines three dimensions without variables.
@@ -1502,9 +1498,9 @@ use `[gamut_cells_S]` for every support kind.
   declaration and attachments that disagree, even in order alone, are
   refused. A reason plane is decided the same way, against its quantity's
   declaration: the same extents and the same scales in the same order.
-- A dataset `gamut_reason_X` is a reason plane only when `X` is a quantity;
-  one beside any other name or none is unknown (X2). **3.1** Beside a changing support it says why
-  instances have no sites (section 2.9).
+- A dataset `gamut_reason_X` records missing values of quantity `X`
+  (section 2.6) or the reasons instances of changing support `X` have
+  no sites (section 2.9). Any other use is unknown (X2).
 - A list attribute (`gamut_labels`, `gamut_axes`) joins legal names with
   `/`, which no name holds, so it reads back as exactly one list. A label
   axis with no labels has `gamut_labels` = `""`; a quantity without fixed
@@ -1515,31 +1511,22 @@ use `[gamut_cells_S]` for every support kind.
 - A netCDF reader can report a zero-length dimension as unlimited. The
   file is a fixed snapshot even in that case. Updates create a new
   file (section 6).
-- Study value datasets are contiguous, unfiltered, fixed in size and keep their
-  values in the file. The HDF5 fill status (`H5Pfill_value_defined`) is
-  undefined, default or user-defined. In the last case the fill must equal
-  the netCDF default for the dataset's type (sections 2.2, 2.6 and 2.10.1).
-  Any other explicit fill fails X5. A value dataset with one or more
-  elements has its storage allocated (`H5Dget_space_status` gives
-  allocated). Otherwise HDF5 can return fill values for a dataset
-  that was never written. A contiguous dataset is allocated
-  whole, so a region of an allocated one that was never written cannot be
-  told from one written; the reader does not try.
+- Study datasets store their values in the file, with layout and
+  allocation as in section 3.2.
 - Only the root may carry `_NCProperties` (X2), as scalar text in one of
   the encodings above (X4). It describes the producing libraries.
-- In an unmarked file `REFERENCE_LIST` holds pairs of an object reference and an
-  integer, as HDF5 writes it (X6).
-- **3.1** `REFERENCE_LIST` does not occur in a marked file (X2). HDF5 adds
+- A marked file must omit `REFERENCE_LIST` (X2). Section 9.2 covers
+  unmarked files. HDF5 adds
   it when a scale is attached. A writer removes it, or attaches scales by
   writing `DIMENSION_LIST` alone. The list grows with every array on a
   dimension and outgrows the object header. netCDF, xarray and h5py read
   files without it.
-- Only dimension scales carry `CLASS`, `NAME` and optional `REFERENCE_LIST`.
+- Only dimension scales carry `CLASS` and `NAME`.
   `CLASS` holds `DIMENSION_SCALE` and `NAME` holds the scale label. Each
   is a scalar fixed-length ASCII string with NUL termination and exactly
   one stored trailing NUL, as written by `H5DSset_scale` (X6).
-  `REFERENCE_LIST` is the HDF5 reverse index. The reader uses the forward
-  attachments on each variable to decide its axes.
+  The reader uses the forward attachments on each variable to decide
+  its axes.
 - A dataset with dimensions that is not a scale carries the HDF5
   `DIMENSION_LIST` of its attached scales. A missing or wrong attachment,
   a `DIMENSION_LIST` on a scale, or a scale attribute on a constant
@@ -1547,10 +1534,9 @@ use `[gamut_cells_S]` for every support kind.
   `REFERENCE_LIST` on an ordinary variable fails X2.
 - Section 3.1 specifies the dimension indices. Any other attribute,
   member, link kind or `gamut_kind` is unknown and refused.
-- Supports, axes, quantities, correspondences and labels of an unmarked file
-  read back in byte order of their names, those of a marked file as section 2.1.3
-  says. They may stand in the file in any order. A quantity's fixed
-  axes, an axis's positions and a support's sites and cells keep their order.
+- Read collections in the order of section 2.1.3. Objects may stand
+  in the file in any order. A quantity's fixed axes, an axis's positions
+  and a support's sites and cells keep their order.
 
 ### 3.1 Reading a netCDF writer's file
 
@@ -1591,11 +1577,10 @@ The numbers are local to this encoding. A copy may use different numbers
 or omit both attributes. Dimension names, order and associations remain
 the same.
 
-### 3.2 Storage of a marked file (3.1)
+### 3.2 Storage of a marked file
 
-This section replaces the storage rules of section 3 (the
-contiguous layout, the fill values, and the allocation of values) and of the
-arrays inside operator data (section 7.4). Everything else there still holds.
+These rules apply to study data and the arrays inside operator data
+(section 7.4). Section 9 gives the storage rules for unmarked files.
 
 **Structures.** A writer sets both HDF5 version bounds to
 `H5F_LIBVER_V110`. The file then has superblock version 3 and version 2
@@ -1671,15 +1656,14 @@ The references in `DIMENSION_LIST` have no checksum. The comparison with the
 declarations, by object identity (section 3), is what protects them, and
 comes before any value is returned.
 
-`_FillValue` is no attribute of the layout, as in an unmarked file. It is
-allowed as a key of operator data.
+`_FillValue` can be a key of operator data. It is never a layout attribute.
 
 **Dimension numbers.** Where a netCDF writer records dimension numbers
 (section 3.1), entry dimensions of category tables have them too. netCDF
 writes structures older than this section requires, so its files are
 unmarked files, or input for `gamut repack` (section 3.3).
 
-### 3.3 Files from other writers (3.1)
+### 3.3 Files from other writers
 
 This section is informative. netCDF and default h5py cannot store
 the structures of section 3.2. `gamut repack` reads a file that departs from
@@ -1716,12 +1700,14 @@ A refusal carries one of these identifiers (or of sections 6 to 8), the
 path of what it refuses (`quantity/p`, `support/inlet`, `row`) and a
 message. Four rules of `gamut/1` also apply: E1 for a `gamut/1` kind
 (section 1.1) and, for model data (section 7.4), E18, E8 for a key that
-is not a legal name and E26 for groups nested too deep.
+is not a legal name and, in an unmarked file, E26 for groups nested too deep.
 
 A conforming reader accepts every valid file and refuses every invalid
-one. A file that breaks several rules may be refused under any one of
-them. No order of evaluation is defined, and the reported identifier
-names one rule the file breaks. Entries that cite sections 2.7 and 2.8,
+one, subject to version support (V1) and, for marked files, reader
+budgets (V2). When a file breaks several rules, the reader may refuse
+it under any one of them. The reported identifier names a rule the
+file breaks. Unless specified, as in section 1.2, the order of
+evaluation is open. Entries that cite sections 2.7 and 2.8,
 a builder or a caller's string concern library calls, not files.
 
 V1 and V2 do not say that a file is invalid. V1 says that this reader is too
@@ -1731,26 +1717,28 @@ old for it. V2 says that reading takes more than the reader's budget
 | Rule | Refused |
 |---|---|
 | X1 | not HDF5 that the reader's HDF5 opens, an absent or unsupported `format`, or a root with `gamut_draft` (section 1.1) |
-| X2 | a precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field, unknown or unexpected content: attribute, member, group, link, `gamut_kind`, an object reached by more than one link, a missing required object, an object that cannot be read; an invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds, an index axis with labels or units, a label axis without `gamut_labels`, or with units or coordinates; an empty `gamut_axes`; a scalar quantity with `gamut_axes`, or an array quantity without it; a reason plane of no quantity, or not marked `"reasons"`; **3.1** a label axis can have a table in place of `gamut_labels` and never both; the reason array of a changing support is valid |
+| X2 | A precision declaration on an ineligible quantity or a count outside its range, an incomplete or conflicting relationship or component, an invalid or repeated direction, a component on a non-field without a frame, unknown or unexpected content (attribute, member, group, link, `gamut_kind`), an object reached by more than one link, a missing required object or an object that cannot be read. An invalid label or input role, a second status label, a run group on an input other than time, or unpaired bounds. An index axis with labels or units, a label axis with both or neither of `gamut_labels` and a table, or with units or coordinates. An empty `gamut_axes`, a scalar quantity with `gamut_axes`, or an array quantity without it. A reason array belonging to neither a quantity nor a changing support, or without `gamut_kind` set to `"reasons"` |
 | X3 | an invalid method, target or derivative input, a direction outside the coordinate dimensions, or mismatched associations, axes or supports in a relationship or vector; a group reference that does not name a group label, an illegal, reserved, too long or duplicate name; an illegal, empty or too long label; a correspondence on a changing support, a reference to a name that does not exist, including a fixed axis that is not an axis; a quantity using one axis twice |
 | X4 | a dataset or attribute not of its exact type |
-| X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, a resizable or chunked value dataset except an empty dictionary array (section 7.4), a compact, filtered or external value dataset, a nonempty value dataset whose storage is not allocated, a value dataset with another fill value (section 3) |
+| X5 | a wrong rank or extent, a value array or reason plane whose length does not match its axes, a block reaching past its quantity or a quantity finished short (section 2.8), a label axis whose labels and positions differ in number, or storage, allocation or fill values outside section 3.2 (section 9.2 for an unmarked file) |
 | X6 | a missing, extra, mislabeled or wrong dimension scale, including a quantity or its reason plane attached to another support or axis than the quantity declares, or to its declared axes in another order; inconsistent or incomplete netCDF dimension indices |
 | X7 | a negative standard deviation, a quantile probability outside (0, 1), an empty label dictionary or a code outside it, a lower bound greater than the upper bound, negative or duplicate row, instance, local cell or local site IDs; duplicate coordinates of an axis or labels of an axis; index or label axis positions other than 0 to n - 1 in order; correspondence IDs absent from their support or repeated on one side; a correspondence of a support with itself or with no pairs |
 | X8 | a nonfinite number or a netCDF default fill value outside the operator data of section 7.4, except a missing quantity value |
 | X9 | missing or invalid units, different units within one vector, or statistic units different from the target |
 | X10 | metadata outside section 2.3 |
-| X11 | a count above the limits of section 5; a caller's string longer than 65536 bytes |
-| X12 | a reason code outside 0 to 4; a missing value that is not NaN; a reason plane on an integer, on an input or with no missing value; **3.1** code 5 is valid too; a reason code of an instance that has sites, or none of one that has not |
+| X11 | a count above a format limit in section 5.1 (section 9.3 for an unmarked file), or a caller's string longer than 65536 bytes |
+| X12 | a reason code outside 0 to 5, a missing value that is not NaN, a reason plane on an integer, on an input or with no missing value, a nonzero reason code for an instance with sites or a missing or zero reason for one without sites |
 | X13 | invalid geometry offsets, instance selection or row offsets, a moving support without sites or a catalog inconsistent with its group codes (section 2.9) |
-| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field or cell label on a support without cells, or a builder adding cells twice or attaching shared cells to a changing support (section 2.10); **3.1** cells of an instance without sites |
+| X14 | invalid cell counts, offsets, type, number of sites or reference to a site, or a cell field or cell label on a support without cells, or a builder adding cells twice or attaching shared cells to a changing support (section 2.10); cells of an instance without sites |
 | V1 | a file that needs a later version (section 1.2) |
-| V2 | **3.1** a file or a request beyond a reader's budget (section 5.1) |
-| V3 | **3.1** a missing or damaged chunk, or a chunk not stored as section 3.2 says |
+| V2 | a marked file or a request beyond the reader's budget (section 5.1) |
+| V3 | a missing or damaged chunk of a marked file, or a chunk not stored as section 3.2 says |
 
-**3.1** Rules in a marked file read as follows.
+In a marked file, these rules also cover the following cases.
 
-- X2 also covers a marker of an unlisted version, an attribute of section
+- X2 covers a marker for 3.0 or an unlisted version at or below the
+  latest version the reader implements (section 1.2, step 5). Malformed
+  marker names and future versions give V1. X2 also covers an attribute of section
   2.1.1, 2.4.1 or 2.5.7 on an object or in a kind of file that does not have
   it, a missing `version_id`, a table without its declaration or the reverse,
   and `REFERENCE_LIST`.
@@ -1781,24 +1769,23 @@ old for it. V2 says that reading takes more than the reader's budget
   `ancestor_version_ids` and `added_version_ids`, one that names the file itself, one without what
   section 2.4.1 requires beside it, another form of `created`, an empty or too
   long `written_with`, and an empty or too long marker text.
-- X5 covers the storage of section 3.2 in place of that of section 3, the
-  size of a decoded chunk included.
-- V2 takes the place of E26 and of X11 for everything section 5.1 does not
-  limit.
+- X5 covers the size of a decoded chunk (section 3.2).
 - X7 also covers an empty or repeated table entry and a negative `gamut_order`.
-- X11 covers the limits that section 5.1 keeps.
+- For a marked file, exceeding a reader's budget, including its nesting
+  budget, gives V2. A count above the format limits of section 5.1
+  gives X11. The specific checks on storage and text still apply.
 
 ### 4.1 What a reader has checked
 
-Validity is a property of the whole file. A reader of an unmarked file
-checks all of it before it returns anything.
+Validity is a property of the whole file. A reader can check a marked
+file in steps. Identification (section 1.1) returns no content and needs
+none of these steps. Before returning content, the reader completes the
+steps in the table that the content needs. It says that it has not
+validated the whole file.
 
-**3.1** A reader of a marked file can instead check it in steps.
-Identification (section 1.1) returns no content and needs none of them.
-Before it returns anything, it has completed the steps in the table that the
-returned content needs. It says that it has not validated the whole file.
-Its other way is to validate the whole file first, as for an unmarked file.
-This library checks in steps unless the caller asks for the other way.
+A reader can also validate the whole file first. For an unmarked file
+it must do so (section 9.2). For a marked file this library checks in
+steps unless the caller asks for whole-file validation.
 
 | Step | Checked | Rules |
 |---|---|---|
@@ -1845,82 +1832,14 @@ intact chunk of the same array.
 
 ## 5. Limits
 
-These limits are part of the format of an unmarked file. A writer never
-exceeds them. A reader accepts every otherwise valid file within them and
-refuses a file beyond them (X11). Names, units and metadata have the
-lengths of sections 2.1 to 2.3. Section 5.1 covers marked files.
+Section 5.1 gives the limits of a marked file and the budgets of its
+reader. Section 9.3 gives the limits of an unmarked file. A revision
+(section 6) and a prediction (section 8) are each a new file.
 
-This library reads an unmarked file into memory. The limits bound the content
-of the file. Holding the decoded values can take more memory.
+### 5.1 Marked files
 
-| Limit | Value |
-|---|---|
-| rows | 2²⁴ |
-| site IDs per support, summed across instances for changing sites | 2²⁴ |
-| stored cells per support | 2²⁴ |
-| site references per support | 2²⁸ |
-| instances per moving or changing support | 2²⁴ |
-| product of nonzero extents of a moving support’s positions | 2²⁸ |
-| sampled sites per changing support | 2²⁸ |
-| sampled cells per changing support | 2²⁸ |
-| supports, correspondences, axes | 64 each |
-| positions per index or coordinate axis | 2²⁴ |
-| labels per label axis | 256, each 1 to 64 bytes |
-| fixed axes per quantity | 8 |
-| row labels, mesh labels | 64 each |
-| quantities | 1024 |
-| values per array | 2²⁸ |
-| product of an array's nonzero extents (for a quantity rows, sites or cells, and fixed axes) | 2²⁸, even when another extent is 0 |
-| bytes of numeric content, counted as below | 2³¹ |
-| dictionary entries across all operations (section 7.4) | 2¹⁶ |
-| bytes of dictionary keys and values across all operations (section 7.4) | 2³¹ |
-| root links | 4096 |
-| attributes per object excluding keyed public notes and dictionary entries | 16 |
-| keyed public notes at the root | 1024 |
-| bytes of note keys and values together, counting UTF-8 bytes of text (0 for empty text) and 8 per number | 2²² |
-
-A quantity has at most 10 axes. Its nonzero extents are multiplied with a
-check at every step, so no count overflows whatever their number and
-order. An extent of 0 leaves the quantity without values but bounds
-nothing: the same nonzero product is refused wherever the 0 stands. The
-row count is one extent of a dense quantity. For a changing support the
-packed sample count replaces the row and site or cell extents. The bound also
-applies when there are no rows. A builder decides the shape before it reads any value,
-and a revision decides the shape with its added rows before it builds
-anything.
-
-The byte limit counts the numeric content of a study. Count 4 bytes per
-float32 value, 8 per float64 or int64 value and 1 per reason code. Count
-8 bytes per row ID, 8 per site ID, 8 per coordinate of its point, 8 per
-axis position and 16 per pair. The four vectors of section 2.9 count
-8 bytes per entry. On a moving support count site IDs once, every
-coordinate of every instance, 8 bytes per instance ID and 8 per selector.
-Cells count 8 bytes per ID, offset and site reference and 1 byte per type.
-Count 8 bytes per row or mesh label code, including int32 codes. Mesh
-labels count once regardless of row count. On a changing support with
-cells also count 8 bytes per entry in the cell geometry and cell sample
-offsets. Names, category text and metadata strings have separate limits.
-
-The library applies the byte limit before writing a study, before building
-a revision and as a file is read. Peak process memory can be higher because
-the library, HDF5 and the caller each hold buffers of their own. A builder
-keeps a study within the byte limit after every call. Setting the rows or
-adding a support, axis or correspondence checks the caller's counts before
-copying arrays. New rows replace the old ones in the count. The builder
-checks a quantity's shape at declaration and checks the total again when
-adding the quantity to the study (section 2.8). A refusal leaves the study
-unchanged (X11).
-
-An unmarked file has no compression, and its only chunked value datasets are
-empty arrays in an operator dictionary (section 7.4). A dimension without a
-variable can use chunks but holds no data. A revision is a new file
-(section 6), and so is a prediction (section 8). Section 7.4 gives the
-budget for model contracts.
-
-### 5.1 Marked files (3.1)
-
-The table above does not limit a marked file, nor do the numbers of section
-7.4 for operator data. Its format has these limits (X11).
+The following limits apply to a marked file. Section 4 gives the
+rules for counts (X11), storage (including X5) and text.
 
 | Limit | Value |
 |---|---|
@@ -1933,9 +1852,9 @@ The table above does not limit a marked file, nor do the numbers of section
 | decoded bytes of a stored chunk | 2²⁶ |
 | bytes of a table entry or of a description | 4096 |
 | bytes of a long name, of a method or of the marker's text | 1024 |
-| names, units, labels in `gamut_labels`, identities, notes and descriptions | as in sections 2.1 to 2.5 |
+| names, units, inline labels, identities and notes | as in sections 2.1 to 2.5 |
 
-The number of labels in one `gamut_labels`, 256, and the length of each stay.
+One `gamut_labels` holds at most 256 labels of 1 to 64 bytes each.
 A longer list uses a table.
 
 Every sum and product of counts is checked before it is used. The product of
@@ -1945,19 +1864,20 @@ an array's nonzero extents is checked even when another extent is 0.
 entries and the nesting it accepts. A caller can raise these budgets. Beyond
 one the reader reports V2 with what the request needs and what the budget
 is, and never calls the file invalid. Two readers so agree on every file
-they decide. Without the caller doing anything, a reader handles every file
-and request within the values of the table of section 5 and of section 7.4,
-chunks of 2²⁶ bytes and tables of 2²⁴ bytes, as far as the computer's memory
-allows.
+they decide. By default a reader handles every file and request within
+the values of the table in section 9.3 and the operator data limits
+there (counted as in section 7.4), chunks of 2²⁶ bytes and tables of
+2²⁴ bytes, as far as the computer's memory allows. These are minimum
+default budgets. They impose no additional format limits.
 
 ### 5.2 Library behavior
 
 This library writes a new file for every change, with no append
 in place, through a C interface. Of the budgets of section 5.1, a caller can
-set the memory. The nesting that it reads is fixed at the 64 levels of
-section 7.4. Every call that reaches HDF5 holds the
+set the memory. The library reads operator data nested up to 64 levels
+including `data` (section 7.4). Every call that reaches HDF5 holds the
 library's one HDF5 lock, shared with the `gamut_*` calls of `gamut.h`.
-HDF5 itself can hang on a damaged file; as for `gamut/1`, the defense is a
+HDF5 itself can hang on a damaged file. As for `gamut/1`, the defense is a
 process boundary.
 
 ## 6. Revisions
@@ -1965,10 +1885,10 @@ process boundary.
 A revision adds rows to a study by writing a new file
 (`gamut_exchange_create_revision`). It composes a **base** and a **batch**, a
 study of the new rows, into revision `r` of the base's lineage. The format keeps no log of
-revisions: each file names its own revision, its direct parent and **3.1** the
+revisions: each file names its own revision, its direct parent and the
 version ids of section 2.4.1.
 
-**Join remarks (3.1).** This library can return the comparisons it reports
+**Join remarks.** This library can return the comparisons it reports
 for new rows and late results. These remarks belong to one operation.
 They are separate from marking notices and any notice about cleanup after
 publication. The file does not store the remarks. They do not constitute
@@ -1990,11 +1910,11 @@ The other checks still apply. No option permits a contradiction.
 
 - **Distribution marking.** The revision takes the common `marking` of
   the inputs. All must carry the same bytes or all must omit it (R2).
-  **3.1** The caller may instead give the output marking or name one
+  The caller may instead give the output marking or name one
   input whose marking to take. Where markings differ, including when
   only one input has a marking, the caller must choose. Giving both
-  options, naming an unmarked input or choosing a marking that is empty
-  or contains only ASCII whitespace is refused. This rule also applies
+  options, naming an input with no distribution marking or choosing
+  an empty or ASCII-whitespace-only marking is refused. This rule also applies
   to late results (section 6.4) and predictions (section 8.1). The choice
   applies to the whole output. It changes no input declaration.
 - Metadata: the base's `file_id` and note; its keyed notes, with those that the caller states for the revision
@@ -2002,13 +1922,13 @@ The other checks still apply. No option permits a contradiction.
   leaves out or has the same; or those that the caller states for the revision (R2); `revision` = `r`; `parent_revision` = the base's revision. A base
   without `file_id` gets a new random one here, another one in each revision
   made from it, and one without `revision` counts as revision 1. The `file_id` and
-  the revision of the batch are not carried. **3.1** Its `version_id` is, in
+  the revision of the batch are not carried. Its `version_id` is, in
   `added_version_ids` (section 2.4.1).
-  **3.1** A marked revision has its own `version_id`, and
+  A marked revision has its own `version_id`, and
   `ancestor_version_ids` where the base has a `version_id` (section 2.4.1).
 - The revision is marked when its content or storage needs it. Either input
   may be marked or not.
-- **3.1** A quantity has the role `result` in the revision when the base or the batch
+- A quantity has the role `result` in the revision when the base or the batch
   says so and the other has no role for it. In the same way a row label that is `categorical` in one of the
   two agrees with one that is `design`, `condition` or `result` in the other, and
   has that role in the revision. Two roles that contradict each other are refused (R3).
@@ -2019,12 +1939,12 @@ The other checks still apply. No option permits a contradiction.
   base's now covers the batch's rows. It reports the same of the note, `title`, `license` and `references`.
 - Rows: the base's row IDs in their order, then the batch's in theirs.
   IDs are never renumbered, so a row keeps its ID through the lineage.
-- **3.1** Frames with their descriptions, the frame and coordinates of each support, the frame, component
+- Frames with their descriptions, the frame and coordinates of each support, the frame, component
   and vector of each quantity, and its reference values are the same in both,
   absence included (R3). The base says nothing of them for the rows of a batch
   that is silent, or the reverse, and only its producer can. Origins and axes
   that vary by row are quantities, and grow as such.
-- **3.1** Position-field supports stay as in the base, with the same position
+- Position-field supports stay as in the base, with the same position
   vector and the same reference shape, or none in both. The reference shapes
   are compared as fixed points are. The position fields are quantities and
   grow as such.
@@ -2050,7 +1970,7 @@ The other checks still apply. No option permits a contradiction.
   Both inputs must agree on the presence of cells and the group link.
   For each shared instance match cells by local ID and require identical
   types and ordered local site IDs. Keep the base's cell order there and
-  the batch's order in new instances. Recompute the cell boundaries. **3.1** A shared
+  the batch's order in new instances. Recompute the cell boundaries. A shared
   instance has sites in both, or the same reason why it has none. In the second case nothing but the
   ID says that the shape is the same, and where no group names it this library reports that. Where a
   support of one of the two studies has instances and none has a site, and that of the other has sites, the first says nothing of the coordinate count and the
@@ -2069,9 +1989,8 @@ The other checks still apply. No option permits a contradiction.
   those before the catalogs are compared. The revision is marked when the unmarked rules do not allow its
   dictionary. This holds for group labels too. Where a time names the label as its runs
   (section 2.5.1), this library reports the categories that both have rows of, since these are one run then.
-- **3.1** Long names and descriptions are the base's. A batch gives none for
-  an object, or the same one. So is the producer's order. Both studies must declare the same group references,
-  including absence.
+- The revision keeps the base's producer order. Both studies must
+  declare the same group references, including absence.
 - Mesh labels must match in name, association and support, and have a dictionary in both or in
   neither. Match categories as those of row labels. Require the same category, or without a dictionary the same
   code, at each site or cell ID within a shared geometry. Keep the base order and
@@ -2079,12 +1998,14 @@ The other checks still apply. No option permits a contradiction.
   dictionary are int64 in the revision where either input has them so.
 - Each constant retains one value. Require identical units, type and
   value bits, including the sign of zero. For every quantity, require the
-  same input role, and bounds in both or in neither. **3.1** The bounds can
+  same input role, and bounds in both or in neither. The bounds can
   differ where the two ranges meet or overlap. Those of the revision run from the
   lower of the two lower ones to the higher of the two upper ones, and this
-  library reports both ranges even if one contains the other. Two ranges with a gap between them are refused
-  (R3), since nobody declared the gap. Require identical result relationships, including optional attributes. Keep the same vector
-  name and direction on each component in the base and batch. Both
+  library reports both ranges even if one contains the other. Two ranges
+  with a gap between them are refused (R3), since nobody declared the
+  gap. Require identical result relationships, including optional
+  attributes. Keep the same vector name and direction on each component
+  in the base and batch. Both
   sides must agree on the presence and value of `gamut_round_bits` (R3).
 - A quantity has one element type in both. Where one of the two has no value at all, only reasons
   why, and both types are floating-point, the revision has the type of the other.
@@ -2097,7 +2018,7 @@ The other checks still apply. No option permits a contradiction.
   the input without a plane contributes zeros. A quantity complete in both
   inputs has none. The inputs need not agree on which quantities miss
   values.
-- **3.1** By default both studies declare the same quantities. With
+- By default both studies declare the same quantities. With
   `fill_missing_results`, a quantity may be absent from one side if
   the other explicitly declares it as a floating-point `result`. Keep
   its declaration, type and description. For the side without the
@@ -2113,7 +2034,7 @@ The other checks still apply. No option permits a contradiction.
   alike. The union must satisfy all declaration and relationship rules.
   Refuse a second name for the same statistic of the same quantity and
   method (R3). The choice applies only to new rows, never to late results.
-- **3.1** A batch may include a value or shape without all the components of
+- A batch may include a value or shape without all the components of
   an axis, origin or reference value that it depends on (section 6.4).
   This library reports each such reference by name, the number of
   affected batch rows and one example. Count a row once per reference,
@@ -2134,7 +2055,7 @@ What counts as equal depends on what is compared.
 | A value that both hold, inputs and position fields included | Bit for bit | Not compared |
 | Units, names, categories, descriptions | Byte for byte | Byte for byte |
 | Bounds | By number, as this section and section 6.4 say | Not compared |
-| **3.1** What is said of frames, supports in them and reference values | Name for name, absence included, and of a frame its description too | What both say: name for name, and the constants so named by number |
+| What is said of frames, supports in them and reference values | Name for name, absence included, and of a frame its description too | What both say: name for name, and the constants so named by number |
 
 ### 6.2 Rules
 
@@ -2144,9 +2065,9 @@ Each input is first a valid study (section 2), and so is the result.
 |---|---|
 | R1 | `r` not greater than the base's revision; a base with `computed_from_version_id` (section 6.4) |
 | R2 | an unresolved or invalid choice of distribution marking (section 6.1); a batch with a note, a keyed note, a long name or a description other than the base's, which the revision would drop, unless the caller states the keyed note of the revision; a batch with a `title`, `license`, `references` or `source` other than the base's, or without a `source` where the base has one, unless the caller states that of the revision; a batch with `computed_from_version_id` (section 6.4) |
-| R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other (except for missing result columns as section 6.1 allows); a support of another kind, coordinate count (except as section 6.1 allows) or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, sites of a shared instance in one of the two alone, or another reason why it has none, disagreement on cell presence (except as section 6.1 allows); an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs; **3.1** another frame, frame or coordinates of a support, component or reference value, or one in only one of the two |
+| R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other (except for missing result columns as section 6.1 allows); a support of another kind, coordinate count (except as section 6.1 allows) or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, sites of a shared instance in one of the two alone, or another reason why it has none, disagreement on cell presence (except as section 6.1 allows); an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs; another frame, frame or coordinates of a support, component or reference value, or one in only one of the two |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
-| **3.1** R7 | a comparison reported under section 6 when the caller requires a strict join |
+| R7 | a comparison reported under section 6 when the caller requires a strict join |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
 order. Match sites by ID within each fixed or moving support or shared instance
@@ -2157,11 +2078,11 @@ row or site ID within the batch is refused as it is built (X7).
 
 ### 6.3 Publication
 
-Nothing is written unless the inputs compose. The limits of section 5 that
-grow with the union (catalogs, sites, rows, samples, values and bytes)
-are checked
-for an unmarked revision from the two inputs' counts before it is built, and a
-revision over them is refused (X11) without sizing anything for it.
+Nothing is written unless the inputs compose. For an unmarked revision
+the library checks the limits of section 9.3 that grow with the union
+(catalogs, sites, rows, samples, values and bytes). It uses the two inputs'
+counts before building the revision and refuses a revision over those
+limits (X11) before sizing anything for it.
 
 All four operations use the same local publication procedure for a study,
 revision, model or prediction.
@@ -2213,7 +2134,7 @@ library promises nothing beyond it. Neither input changes.
 A prediction (section 8) has no parent and its rows are fixed; neither a
 base nor a batch may be one (P7).
 
-### 6.4 Adding results (3.1)
+### 6.4 Adding results
 
 Results can arrive after the study that they belong to. This operation takes
 a base and a *results file*, another study that holds results for rows of the base. It writes revision `r` of the
@@ -2313,7 +2234,7 @@ So where a results file gives a value that the base lacks in a row of a quantity
 it also gives every value that the base has in that row of the quantity, of the
 other components of its vector, and of whatever describes one of these (section 2.5.4). A quantity that
 describes a value comes with that value. Where that value is missing at a place where the base has something else that
-describes it, it comes with that too (R5). **3.1** The same holds for what a
+describes it, it comes with that too (R5). The same holds for what a
 value depends on for its meaning, both ways and however many steps away: its reference values; the origins and axes of
 its frame, of the frame of its support, and of their parents; what each of these depends on itself; and for a quantity
 that describes another, what that one depends on, and what a quantity depends on by which it is a derivative. A shape that
@@ -2331,7 +2252,7 @@ apply (section 6.1). Repeating a value or shape already in the base
 does not count as supplying it.
 
 A value for a place that already has one is accepted when it has the same
-bits, counted and reported, and refused otherwise (R6). **3.1** The direction of an axis in a row may differ from
+bits, counted and reported, and refused otherwise (R6). The direction of an axis in a row may differ from
 the base's by up to 1e-6 of its length, as rounding makes it. The base's stays, and this library reports that. The version of
 the results file, which has other values, then does not stand in `added_version_ids`. A plane whose codes
 are all 0 in the end is left out. The caller can also change, by category,
@@ -2364,7 +2285,7 @@ different supports, or a mixture of fields, scalars, labels and arrays.
 ### 7.1 Identity
 
 The root declares `gamut_content = "model"`. The required `file_id`
-and `revision` identify the model. **3.1** A marked model has a `version_id`
+and `revision` identify the model. A marked model has a `version_id`
 (section 2.4.1). It may carry `parent_revision`,
 `note`, `marking`, descriptive text and keyed notes as in section 2.3.
 
@@ -2415,7 +2336,7 @@ empty arrays inside `data` are different (below).
 
 A contract can declare
 quantities, fixed axes, fixed supports with or without cells, constants
-and row labels that name a category. **3.1** It can also declare position-field
+and row labels that name a category. It can also declare position-field
 supports (section 2.9.2) and frames, used or not (section 2.11). Each support has at least one site and
 carries a field. A node field suffices: cells need no cell field. Every
 axis is used by a quantity. There are no correspondences,
@@ -2430,28 +2351,27 @@ inputs and which are results (section 2.5.1). Each quantity apart from
 constants is either taken by one or more operations or supplied by
 exactly one. No result can feed an operation in the same contract.
 
-- A row input has a role and both bounds (section 2.5.1). A row quantity
-  without a role can only be a result, and one with a role only an input,
-  so a result never carries bounds or a role, except **3.1** the role `result`. A
-  label input has the role
-  `categorical` or **3.1** `design` or `condition`, and an ordered dictionary. Every such label is taken by an
-  operation. Keep unused categories.
+- A row input has an input role and both bounds (section 2.5.1). A row
+  result has no bounds and either no role or the role `result`. A label
+  input has the role `categorical`, `design` or `condition` and an
+  ordered dictionary. Every such label is taken by an operation.
+  Keep unused categories.
 - A field names its support, its association with sites or cells and any
   ordered axes. Its place in the operation declares whether it is an
-  input or a result. A field result has no bounds, and no role but **3.1** `result`. A field input can
-  have a role with both bounds in a marked file. The same support can
-  carry several fields.
+  input or a result. A field result has no bounds and either no role
+  or the role `result`. A field input has an input role and both bounds
+  or has neither. The same support can carry several fields.
 - Only a result can describe another result (section 2.5.4). An
   operation supplying a derivative must take the input named by
   `gamut_with_respect_to`.
-- **3.1** The position fields of a support are either all results, in a model
+- The position fields of a support are either all results, in a model
   that computes the shape, or all inputs, in a model that takes it. Different
   operations can supply different ones. When they are results, no operation
   takes a field on that support, because its geometry is not known yet. Put
   a field that is known on the undeformed shape on a fixed support of its own.
 - A constant is available with the declarations. It appears in neither
   the input list nor the result bindings.
-- **3.1** The origin and axes of a frame and the reference values name constants or
+- The origin and axes of a frame and the reference values name constants or
   quantities that are inputs or results as all others are. A contract that cannot supply
   an origin or an axis leaves it unsaid.
 
@@ -2460,7 +2380,7 @@ can all be `[0, 3]`. The first and last use site IDs on different
 supports. The middle uses a fixed axis. No mapping between positions
 follows from the extents.
 
-The group has no attributes. It holds 1 to 64 groups (**3.1** one or more),
+The group has no attributes. It holds one or more groups,
 each named for one operation. Operation names have their own namespace. The
 naming rules of section 2.1 still reserve `row` and the prefix `gamut_`.
 Each operation group has one child group, `data`, and the following text
@@ -2488,19 +2408,16 @@ No entry at its top level may use `type`, `inputs` or `repr`. Child groups
 hold nested dictionaries. Each array has its own dimensions in the same
 group. The dimension on zero-based axis *i* of array *A* is `gamut_A_d<i>`.
 For example, a 2 by 2 array `weights` uses `gamut_weights_d0` and
-`gamut_weights_d1` in that order. Neither dimension holds values. In an
-unmarked file a dictionary array is unfiltered. A nonempty array is
-contiguous with fixed extents and fully allocated storage. An empty array
-uses chunked storage. Only its zero extents and their dimension scales are
-unlimited. Neither an array nor its scales can declare a custom fill value.
-Only the array's `DIMENSION_LIST` attribute is present. **3.1** Section 3.2
-gives the storage in a marked file. An empty array is stored as here.
+`gamut_weights_d1` in that order. Neither dimension holds values. Only
+the array's `DIMENSION_LIST` attribute is present. Section 3.2 gives
+the storage rules, including the rule for an empty operator array.
+For unmarked files see section 9.2.
 
 A dictionary key is a name as section 9.3 of `gamut/1` defines it that does
 not begin with `gamut_` (E8), of at most 128 bytes (X3). Any other name can be a
-key, `row` included. An unmarked file has at most 64
-levels including `data`. A marked file nested deeper than the reader's
-budget gives V2. A key occurs only once per dictionary. A scalar key cannot
+key, `row` included. Count `data` as the first level. For a marked file,
+nesting deeper than the reader's budget gives V2 (section 5.1). A key
+occurs only once per dictionary. A scalar key cannot
 be an HDF5 or netCDF layout attribute (`CLASS`, `NAME`, `DIMENSION_LIST`,
 `REFERENCE_LIST`, `DIMENSION_LABELS`, `_Netcdf4Dimid`,
 `_Netcdf4Coordinates`, `_nc3_strict` or `_NCProperties`).
@@ -2511,10 +2428,10 @@ occupies one NUL. A null occupies the five bytes given in section 12 of
 `gamut/1`. A string has at most 65504 − 8⌈(n + 1)/8⌉ bytes, where n is the
 byte length of its key. A string list pads each item with NUL to the stored
 width. This library stores the longest item's byte length, or 1 when every
-item is empty; a reader also accepts a wider list. **3.1** The stored width
-is at most 2²⁶ bytes, since an item fits one chunk (X11).
+item is empty. A reader also accepts a wider list. In a marked file the
+stored width is at most 2²⁶ bytes, since an item fits one chunk (X11).
 
-A stored array has one to eight axes (**3.1** one to 32). The int8 encoding
+A stored array has one to 32 axes. The int8 encoding
 represents a boolean for both scalars and arrays. Any value other than 0 or
 1 fails E18, the `gamut/1` rule for model data the codec cannot represent.
 An operation can also store a uint8 array. Every value from 0 to 255 is a
@@ -2528,9 +2445,9 @@ int32 value −2147483647 is data. Disable automatic masking when reading
 these arrays through netCDF. Only the application can interpret such
 values. The model's declared quantities and bounds still obey X8.
 
-In an unmarked file the product of an array's nonzero extents is at most
-2²⁸, and across all operations together, allow at most 65536 dictionary
-entries and 2³¹ bytes of keys and values (X11), separate from the layout.
+Count dictionary entries and bytes across all operations together,
+separately from the layout, for the budgets of section 5.1 or the
+limits of section 9.3.
 Count one entry for every key at every depth, including a key for an empty
 array or a nested dictionary. Exclude the `data` groups themselves and
 dimension scales.
@@ -2576,11 +2493,11 @@ names another rule.
 - **Identity.** Both sources have a `file_id` and a `revision` (P1). Their
   pairs differ (P1). Two revisions of the same ID qualify. The result's
   `file_id` differs from both source IDs, whatever the revision (P5).
-- **Versions.** **3.1** The prediction records the `version_id` of each
+- **Versions.** The prediction records the `version_id` of each
   source that has one (section 8.3). The sources stay distinct by P1
   whatever their version ids.
 - **Marking.** The request and prediction carry the common marking of the
-  model and query, or none if both omit it. **3.1** The caller may choose
+  model and query, or none if both omit it. The caller may choose
   the output marking when preparing the request, as in section 6.1 (P4).
 - **Rows.** Request at least one row of the query and each row at most
   once (P3). The request keeps the caller's order.
@@ -2590,8 +2507,8 @@ names another rule.
   the same name.
 - **Input quantities.** The query quantity has the contract's association,
   support name, ordered fixed axis names, element type and units. Its
-  vector name, direction and (**3.1**) frame are the contract's, or all are absent from
-  both. It may omit the role. A role it gives equals the
+  vector name, direction and frame are the contract's, or all are absent
+  from both. It may omit the role. A role it gives equals the
   contract's. The role `result` counts as none here: what one model gives another can take.
   Its bounds are its own and are not compared. If the contract gives a field input no role, the
   query may give it any role, and the prediction has the
@@ -2606,7 +2523,7 @@ names another rule.
   `design` and `condition` in the other, and the role `result` in the query with each of
   them: what one model finds another can take.
 - **Supports.** Each support of a field input has the contract's kind in the
-  query, fixed or **3.1** position-field. Its
+  query, fixed or position-field. Its
   coordinate units, width and ordered site IDs equal the contract's. The
   points of a fixed support equal the contract's by numeric equality, without tolerance;
   positive and negative zero are equal, as in section 6.1. A position-field
@@ -2617,7 +2534,7 @@ names another rule.
   exactly when the contract's support has them, with the same cell IDs,
   types, offsets and site IDs in order. This applies even for a field on
   sites.
-- **Frames.** **3.1** Of each frame that both files have, of the frame and the
+- **Frames.** Of each frame that both files have, of the frame and the
   coordinates of each support of an input, and of the reference values of each
   input, what both state is the same: names byte for byte, and of an origin, an axis
   or a reference value the constants so named by number, with the same
@@ -2653,7 +2570,7 @@ names another rule.
   pairing, or a different set of directions for the same named vector,
   is a disagreement. So is using the same vector for different axes
   of the same frame.
-- **Components without a frame.** **3.1** A component that names no frame is compared
+- **Components without a frame.** A component that names no frame is compared
   as one along the frame of its support. Where only one of the two files says which
   frame a support is in, that holds in both, since the points are equal, if its
   coordinates are `x`, `x/y` or `x/y/z`. With others, a component that depends on
@@ -2673,7 +2590,7 @@ generalization group, metadata other than `file_id`, `revision` and
 `marking`, and any prediction attribution. Constants, and the supports and
 axes used only by results, come from the contract.
 
-**3.1** Where the query states another value of a constant than the contract, or the same one along another direction,
+Where the query states another value of a constant than the contract, or the same one along another direction,
 or another support or axis of a result, the answers would be for something else
 than the query says. This library refuses the request (P2), and the caller can ask
 for the contract's. It reports, and on request refuses, what a person
@@ -2711,7 +2628,7 @@ description of each expected result, without values, in the quantity
 order of the contract layout.
 The request owns this snapshot. Both source files may be closed. An
 application that needs the operation data must read them before
-releasing the contract. **3.1** The study has the contract's frames and
+releasing the contract. The study has the contract's frames and
 reference values. It lacks an origin, an axis and a reference value that an
 operation computes. The prediction has them.
 
@@ -2739,15 +2656,18 @@ Neither source changes.
 The prediction has the result identity, requested rows, selected inputs,
 constants, results and the supports and axes they use. All quantities
 follow the contract. There are no missing values or reason planes.
-The prediction has no parent revision. In an unmarked file it has no note, keyed notes,
-`title`, `source`, `license` or `references` either. **3.1** In a marked one the application
-can give them, for example its own name and version in `source`. Its objects have the long names, descriptions and
-places of the contract, and it has the frames and reference values of the contract. A reader can inspect it and write an unchanged copy. A builder
-cannot edit it or use it as either side of a revision.
+The prediction has no parent revision. In a marked prediction the
+application may supply a note, keyed notes, `title`, `source`,
+`license` and `references`, for
+example its own name and version in `source`. Its objects have the long
+names, descriptions and places of the contract, and it has the frames
+and reference values of the contract. A reader can inspect it and write
+an unchanged copy. A builder cannot edit it or use it as either side
+of a revision.
 
 Record both sources with four root attributes. `gamut_model_id` and
 `gamut_query_id` are text. `gamut_model_revision` and `gamut_query_revision`
-are positive int64 values. **3.1** In a marked prediction the text
+are positive int64 values. In a marked prediction the text
 attributes `gamut_model_version_id` and `gamut_query_version_id` name the
 `version_id` of each source that has one. One that is absent is not recorded:
 the source had none, or the prediction was once written for 3.0. Under `/gamut_operators/<name>`, keep each operation's `type`,
@@ -2766,9 +2686,8 @@ hold (P7 unless another rule is named):
 - Each source `file_id` is 1 to 255 bytes of UTF-8 without NUL, and each
   source revision is at least 1. The two source pairs differ (P1).
 - The study has its own `file_id` and `revision`, differing from both
-  source IDs (P5), no parent revision, and at least one row. In an
-  unmarked file it has no note, keyed notes, `title`, `source`, `license` or
-  `references`.
+  source IDs (P5), no parent revision and at least one row. For the
+  metadata allowed on an unmarked prediction, see section 9.1.
 - It declares only what a contract may declare (section 7.4): fixed and
   position-field supports, each with a site and a field; every axis used; row
   labels with a role that a label input can have; a quantity's role other than `result` only
@@ -2798,5 +2717,177 @@ NULL for an ordinary study.
 | P9 | An absent, repeated or unexpected result, or a mismatch in units, type, dimensions, IDs, order or count |
 
 An incomplete set of source attributes is a layout error (X2).
-The limits in section 5 apply to the complete request including its
-expected results (X11).
+Apply the contract's format limits to the complete request, including
+its expected results (X11). Use section 5.1 for a marked contract and
+section 9.3 for an unmarked one. Check the resulting prediction under
+its own file version.
+
+## 9. Unmarked files (version 3.0)
+
+Use section 1.2 to identify the file version before interpreting its
+contents. For a file with no marker, the
+[specification distributed with Gamut 3.0.2](https://github.com/bijective-systems-org/gamut/blob/v3.0.2/formats/gamut2/SPEC.md)
+governs file validity and meaning. This section collects the differences
+from version 3.1. For an unmarked file these rules take precedence over
+the 3.1 rules for reading and writing in sections 1 to 8.
+
+The version of a source file does not select an earlier implementation
+of a join or a prediction request. Apply sections 6 and 8 to the operation
+and validate each input and the output under its own file version.
+
+### 9.1 Declarations and values
+
+- **Identity and metadata.** Ordinary `file_id`, `revision`, `parent_revision`
+  and the metadata of section 2.3 retain their meanings. There are no
+  version ids, origin lists, `created` or `written_with` (section 2.4.1).
+  A prediction still names the model and query by file ID and revision
+  and records the operation bindings. It has no parent revision, note,
+  keyed notes, `title`, `source`, `license` or `references`.
+- **Names and order.** Objects have no `long_name`, `gamut_description`
+  or `gamut_order` (sections 2.1.1 to 2.1.3). An operation in a model
+  can still have its `repr`. Readers list supports, axes, quantities,
+  correspondences, row labels and mesh labels in byte order of their
+  names. The 3.0 edition left the listing order of label collections
+  open. Preserve the declared order of axes, positions, sites, cells
+  and categories.
+- **Units.** Version 3.0 required units but did not specify how to express
+  a mixture of units within one array. Preserve the declaration.
+  `1` means dimensionless. It is never evidence of mixed units.
+- **Categories.** Only inline dictionaries are available. Use the
+  `gamut_labels` rules of sections 2.5 and 2.5.2. A row label has role
+  `group`, `categorical`, `split` or `status`. Only a `categorical`
+  label can be a model input.
+- **Roles.** A quantity can declare an input role only on a row scalar
+  or array. A field has no role or bounds, even when bound as an input
+  by an operation. There is no explicit `result` role. Version 3.0
+  used `design` for what varies in the design and `condition` for the
+  operating conditions. See section 2.5.1 for the ambiguity this leaves
+  for numerical settings.
+- **Relationships.** Statistics and derivatives describe results alone.
+  The method of a statistic, if present, occupies 1 to 255 UTF-8 bytes.
+  There are no reference values (section 2.5.8). The 3.0 file rules
+  do not require a reader to report duplicate relationships.
+- **Components.** Only a node or cell field can declare a component.
+  It gives both `gamut_vector` and `gamut_component`, or neither.
+  The component is `x`, `y` or `z`, without a sign, naming an existing
+  coordinate of the support. There are no frames or named coordinates.
+  The physical sign conventions and the order for returning a vector as
+  an array in section 2.5.5 were not specified in version 3.0.
+- **Geometry.** A support is fixed, moving or changing. Every instance
+  of a changing support has at least one site. A fixed support may be
+  empty. Contracts and predictions have only fixed supports, each
+  with at least one site and a field. For a moving support, use the
+  shape `[gamut_instances_S, S, D]` from the 3.0 layout table. The
+  coordinate count is the last dimension. The reference to the second
+  dimension in the 3.0 text applies only to two-dimensional arrays.
+- **Missing values.** A reason plane belongs only to a quantity. Codes
+  0 to 4 have the meanings of section 2.6. Any other code fails X12.
+
+### 9.2 Storage and validation
+
+A writer keeps to HDF5 version bounds `H5F_LIBVER_EARLIEST` through
+`H5F_LIBVER_V110` for compatibility with HDF5 1.10. A reader need not
+inspect structure versions. The version and layout checks of section 3.2
+do not apply. A file that the reader's HDF5 cannot open fails X1.
+
+- Study value datasets are contiguous, unfiltered, fixed in size and keep their
+  values in the file. The HDF5 fill status (`H5Pfill_value_defined`) is
+  undefined, default or user-defined. In the last case the fill must equal
+  the netCDF default for the dataset's type (sections 2.2, 2.6 and 2.10.1).
+  Any other explicit fill fails X5. A value dataset with one or more
+  elements has its storage allocated (`H5Dget_space_status` gives
+  allocated). Otherwise HDF5 can return fill values for a dataset
+  that was never written. A contiguous dataset is allocated
+  whole, so a region of an allocated one that was never written cannot be
+  told from one written; the reader does not try.
+- Operator arrays are unfiltered and store their values in the file.
+  A nonempty one is contiguous with fixed extents and fully allocated
+  storage. An empty one is chunked.
+  Only its zero extents and their dimension scales are unlimited.
+  Neither the array nor its scales can declare a custom fill value.
+  A dimension without a variable can use chunks but holds no data.
+- A dimension scale may carry `REFERENCE_LIST`, the reverse index of
+  attached variables. Its entries pair an object reference with an
+  integer, as HDF5 writes them (X6). Use the forward attachments to
+  decide the axes.
+
+Validate the whole file before returning any content. The storage
+violations above fail X5, except where another rule is specified.
+The absence of a version marker does not permit an extension to the
+3.0 layout.
+
+### 9.3 Limits
+
+These limits are part of the format of an unmarked file. A writer never
+exceeds them. A reader accepts every otherwise valid file within them and
+refuses a file beyond them (X11). Names, units and metadata have the
+lengths of sections 2.1 to 2.3.
+
+This library reads an unmarked file into memory. The limits bound the content
+of the file. Holding the decoded values can take more memory.
+
+| Limit | Value |
+|---|---|
+| rows | 2²⁴ |
+| site IDs per support, summed across instances for changing sites | 2²⁴ |
+| stored cells per support | 2²⁴ |
+| site references per support | 2²⁸ |
+| instances per moving or changing support | 2²⁴ |
+| product of nonzero extents of a moving support’s positions | 2²⁸ |
+| sampled sites per changing support | 2²⁸ |
+| sampled cells per changing support | 2²⁸ |
+| supports, correspondences, axes | 64 each |
+| positions per index or coordinate axis | 2²⁴ |
+| labels per label axis | 256, each 1 to 64 bytes |
+| fixed axes per quantity | 8 |
+| row labels, mesh labels | 64 each |
+| quantities | 1024 |
+| values per array | 2²⁸ |
+| product of an array's nonzero extents (for a quantity rows, sites or cells, and fixed axes) | 2²⁸, even when another extent is 0 |
+| bytes of numeric content, counted as below | 2³¹ |
+| dictionary entries across all operations (section 7.4) | 2¹⁶ |
+| bytes of dictionary keys and values across all operations (section 7.4) | 2³¹ |
+| root links | 4096 |
+| attributes per object excluding keyed public notes and dictionary entries | 16 |
+| keyed public notes at the root | 1024 |
+| bytes of note keys and values together, counting UTF-8 bytes of text (0 for empty text) and 8 per number | 2²² |
+
+A quantity has at most 10 axes. Its nonzero extents are multiplied with a
+check at every step, so no count overflows whatever their number and
+order. An extent of 0 leaves the quantity without values but bounds
+nothing: the same nonzero product is refused wherever the 0 stands. The
+row count is one extent of a dense quantity. For a changing support the
+packed sample count replaces the row and site or cell extents. The bound also
+applies when there are no rows. A builder decides the shape before it reads any value,
+and a revision decides the shape with its added rows before it builds
+anything.
+
+The byte limit counts the numeric content of a study. Count 4 bytes per
+float32 value, 8 per float64 or int64 value and 1 per reason code. Count
+8 bytes per row ID, 8 per site ID, 8 per coordinate of its point, 8 per
+axis position and 16 per pair. The four vectors of section 2.9 count
+8 bytes per entry. On a moving support count site IDs once, every
+coordinate of every instance, 8 bytes per instance ID and 8 per selector.
+Cells count 8 bytes per ID, offset and site reference and 1 byte per type.
+Count 8 bytes per row or mesh label code, including int32 codes. Mesh
+labels count once regardless of row count. On a changing support with
+cells also count 8 bytes per entry in the cell geometry and cell sample
+offsets. Names, category text and metadata strings have separate limits.
+
+The library applies the byte limit before writing a study, before building
+a revision and as a file is read. Peak process memory can be higher because
+the library, HDF5 and the caller each hold buffers of their own. A builder
+keeps a study within the byte limit after every call. Setting the rows or
+adding a support, axis or correspondence checks the caller's counts before
+copying arrays. New rows replace the old ones in the count. The builder
+checks a quantity's shape at declaration and checks the total again when
+adding the quantity to the study (section 2.8). A refusal leaves the study
+unchanged (X11).
+
+A contract or prediction binds one to 64 operations. A contract's
+dictionaries have at most 64 levels, including `data` (E26). An
+operator array has one to eight dimensions. The product of its nonzero
+extents is at most 2²⁸ (X11). The 2²⁶-byte limit on the stored width
+of a string-list item does not apply. Count dictionary entries and
+bytes, including string padding, as in section 7.4, separately from
+the layout.

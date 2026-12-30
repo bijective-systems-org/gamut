@@ -67,7 +67,7 @@ A **frame** is a named set of right-handed axes. A vector, a coefficient or a
 mesh names the frame that it is given in, and a frame can say how it lies in another one, row by
 row. The library checks that the axes are possible and returns every number as it was
 given. [Frames](../../docs/guide/13-frames.md) has examples, and
-[section 2.11](SPEC.md#211-frames-31) the rules.
+[section 2.11](SPEC.md#211-frames) the rules.
 
 A **result** can name the quantity it describes. For a quantile, record
 the probability. For a derivative, name the input that varies. If a
@@ -1034,7 +1034,7 @@ input names its run group when one was given. The study retains its
 generalization group. Each source dictionary must have its label's
 name. A table with any name other than ASCII letters, digits, `_`, `-`, `.`
 and `+`, such as `k-omega SST`, `a/b` or `-5`, travels as a
-[category table](SPEC.md#257-category-tables-31), which needs version 3.1.
+[category table](SPEC.md#257-category-tables), which needs version 3.1.
 A title, license, source
 description and references can travel with the table.
 
