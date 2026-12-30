@@ -436,9 +436,9 @@ def test_rows_of_a_model_file_are_a_usage_error(tmp_path, capsys):
     assert not (tmp_path / "sub.gamut").exists()
 
 
-def _part(path, row, member, *, units="Pa", marking="Design team", offset=0):
+def _part(path, row, member, *, units="Pa", marking="Design team", offset=0, notes=None):
     # Each job's only member has local category code zero.
-    with gamut.create(path, format="gamut/2", source="solver", portion_marking=marking,
+    with gamut.create(path, format="gamut/2", source="solver", portion_marking=marking, notes=notes,
                       labels={"member": {"role": "group"}},
                       meshes={"wing": {"units": "m", "varies": "points", "group": "member"}},
                       results={"p": {"at": "node", "units": units}}) as study:
@@ -539,18 +539,20 @@ def test_append_preserves_a_source_named_like_session_files(tmp_path, capsys, su
 
 
 @pytest.mark.parametrize("problem, rule", [("row", "R4"), ("units", "R3"), ("member", "R3"),
-                                         ("marking", "R2"), ("unfinished", ""), ("legacy", "E1")])
+                                         ("note", "R2"), ("marking", "R2"), ("unfinished", ""), ("legacy", "E1")])
 def test_append_refuses_the_whole_batch(tmp_path, capsys, problem, rule):
     dst, a, b = (tmp_path / name for name in ("family.gamut", "a.gamut", "b.gamut"))
-    _part(dst, 0, "root")
-    _part(a, 1, "tip", offset=1)
+    notes = {"spacing": "coarse"} if problem == "note" else None
+    _part(dst, 0, "root", notes=notes)
+    _part(a, 1, "tip", offset=1, notes=notes)
     if problem == "legacy":
         with gamut.create(b, format="gamut/1", results={"p": "Pa"}) as study:
             study.add_run({"p": 1.})
     else:
         _part(b, 1 if problem == "row" else 2, "tip" if problem == "member" else "mid",
               offset=2, units="K" if problem == "units" else "Pa",
-              marking=None if problem == "marking" else "Design team")
+              marking=None if problem == "marking" else "Design team",
+              notes={"spacing": "fine"} if notes else None)
     if problem == "unfinished":
         (tmp_path / "b.gamut.unfinished").write_bytes(b"pending")
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
@@ -561,6 +563,10 @@ def test_append_refuses_the_whole_batch(tmp_path, capsys, problem, rule):
     if problem == "marking":
         assert "--marking-from destination" in error["message"] and "--marking-from source:N" in error["message"]
         assert "marking_from" not in error["message"]
+    if problem == "note":
+        assert error["path"] == "keyed_note/spacing"
+        assert '"fine"' in error["message"] and '"coarse"' in error["message"]
+        assert "Python" in error["message"] and "create_revision" in error["message"]
     if problem == "units":
         assert "--fill-missing-results" not in error["message"]
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before

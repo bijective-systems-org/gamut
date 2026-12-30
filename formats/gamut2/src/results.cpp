@@ -1241,6 +1241,12 @@ std::string shown(const NoteValue& value) {
   return internal::format_f64(std::get<double>(value));
 }
 
+// The append command has no option for these texts or notes.
+std::string revision_advice(const std::string& what, const std::string& argument) {
+  return ". Give the " + what + " for the whole revision. In Python, pass " + argument +
+         " to create_revision for new runs or add_results for late results";
+}
+
 bool same_note(const NoteValue& a, const NoteValue& b) {
   const double *x = std::get_if<double>(&a), *y = std::get_if<double>(&b);
   if ((x == nullptr) == (y == nullptr)) return x != nullptr ? equal_bits(*x, *y) : a == b;
@@ -1264,7 +1270,7 @@ void settle_notes(Metadata& next, const Metadata& added, const KeyedNotes& state
     need(stated.count(key) != 0 || (has && same_note(mine->second, value)), "R2",
          "the note \"" + key + "\" of the file that is added says " + shown(value) + ", and " +
              (has ? "that of the study " + shown(mine->second) : std::string("the study has none")) +
-             ". Say what the joined file has, as notes={\"" + key + "\": \"...\"}",
+             revision_advice("note", "notes={\"" + key + "\": \"...\"}"),
          keyed_note_path(key));
   }
   for (const auto& [key, value] : stated) {
@@ -1292,13 +1298,11 @@ void settle_texts(Metadata& next, const Metadata& added, const Texts& stated, st
     // A file that says nothing of where its numbers come from would stand under the study's own words.
     need(key != std::string("source") || !(next.*slot) || added.*slot, "R2",
          "the study says that its numbers come from " + shown(next.*slot) + ", and the file added to it does not say where its "
-             "own come from. The joined file has one source for all its rows, so say what it is, as source=\"...\": the study's "
-             "own text where that is right for them too",
+             "own come from" + revision_advice(key, "source=\"...\""),
          key);
     need(!(added.*slot) || added.*slot == next.*slot, "R2",
          std::string("the ") + key + " of the study is " + shown(next.*slot) + " and that of the file added to it " +
-             shown(added.*slot) + ". The joined file has one for all its rows, so say what it is, as " + key + "=\"" +
-             (key == std::string("source") ? "solver A for runs 1 to 40, solver B for 41 to 60" : "...") + "\"",
+             shown(added.*slot) + revision_advice(key, std::string(key) + "=\"...\""),
          key);
     if (next.*slot && !(added.*slot)) stands.push_back(std::string("the ") + key);
   }
@@ -1348,8 +1352,7 @@ Metadata with_batch(Metadata next, const Study& added, const Stated& stated,
   if (next.note && !added.metadata.note) stands.push_back("the note " + shown(next.note));
   if (told != nullptr && !stands.empty()) {
     told->compare("the file that is added does not have " + listed(stands) + ", so the study's now " +
-                    (stands.size() == 1 ? "covers" : "cover") + " what it adds too" +
-                    (stands.size() == 1 && next.note && !added.metadata.note ? "" : "; title=\"...\", notes={...} and so on change them"));
+                    (stands.size() == 1 ? "covers" : "cover") + " what it adds too");
   }
   // The file that the new rows or results came in, then the versions it grew
   // from and the files that went into it, before those the base has.

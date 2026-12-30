@@ -150,8 +150,8 @@ def test_what_is_not_applicable(tmp_path):
 def test_notes_and_sources_of_joined_files(tmp_path):
     base = study(tmp_path / "a", {0: ({"cl": 1.0}, {})}, notes={"grid": 3, "solver": "v1"}, source="A")
     more = study(tmp_path / "b", {1: ({"cl": 1.0}, {})}, notes={"grid": 3.0, "solver": "v2"})
-    said = refused('so say what it is, as source="..."', base.create_revision, more, 2, tmp_path / "c")
-    said = refused('as notes={"solver": "..."}', base.create_revision, more, 2, tmp_path / "c", source="A")
+    said = refused('In Python, pass source="..." to create_revision', base.create_revision, more, 2, tmp_path / "c")
+    said = refused('In Python, pass notes={"solver": "..."} to create_revision', base.create_revision, more, 2, tmp_path / "c", source="A")
     assert "grid" not in said                                            # 3 and 3.0 are one number
     base.create_revision(more, 2, tmp_path / "c", source="A", notes={"solver": "v2 from run 1"})
     other = study(tmp_path / "d", {1: ({"cl": 1.0}, {})}, notes={"grid": 3.5, "solver": "v1"}, source="A")
