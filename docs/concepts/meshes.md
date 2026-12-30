@@ -51,13 +51,12 @@ can also name a shape by a number, `shape_id`.
 In a `gamut/1` file the attribute `per` of the mesh records this: `fixed`,
 `group:<label>` or `run`.
 
-That node k is the same point in every run is the producer's claim: a
-solver run on one mesh, a fixed-topology mesher, or a morphing tool such
-as TopoLink establishes it. The file records it structurally, by storing
-the node count and connectivity once, and identifies the mesh by a digest
-of them (and of the coordinates, for a point cloud whose coordinates are
-fixed), its `support_id`, so a model and the study it predicts, or two
-studies combined, can be checked to share a mesh.
+The producer establishes that node *k* represents the same feature in
+every run. Matching connectivity alone cannot establish this. A shared
+mesh stores the connectivity once. In `gamut/1`, the `support_id` identifies
+the mesh by a digest of its node count and connectivity, including the
+coordinates for a fixed point cloud. For `gamut/2`, see the
+[checks when joining studies](../guide/09-combining-files.md#parallel-jobs-in-gamut2).
 
 ## Mesh labels
 
@@ -67,6 +66,18 @@ name a table of names, `field` and `wall` for the cylinder above, and
 `values` gives those names. A boundary condition is a cell label on boundary
 faces, with its values as inputs or as fields on those faces.
 
+In `gamut/2`, use one membership label per region when regions overlap.
+Boundary curves can be line cells in the surface mesh. Give a floating-point
+surface result the reason `"not applicable"` on those lines. For an oriented
+surface, state the convention in the mesh description, for example
+“Corners run counterclockwise when viewed from outside.”
+
+A mesh label stays with the stored mesh. If a CAD face ID changes from
+run to run on the same nodes, a complete `int64` field with units `1`
+can hold it. Describe what the IDs mean. A reader sees a numerical
+field without category names or missing reasons. Gamut 3.1 has no
+categorical field that varies by run.
+
 ## Fields
 
 A field lives at the nodes or at the cells, as it was declared. A vector is
@@ -74,8 +85,8 @@ stored as one field per component: `velocity_x`, `velocity_y`, `velocity_z`.
 Declared with `"vector": ["x", "y", "z"]`, it is given and read as one array
 with a column per direction. Where x points is said in the description of the mesh or
 the vector (`gamut/2`) or in a note. For one force per run, `gamut/2` has
-[axes with labels](../guide/11-several-meshes.md#say-where-the-axes-point). A field stores its values at the precision it
-was given, float32 or float64.
+[axes with labels](../guide/11-several-meshes.md#say-where-the-axes-point). A field can hold float32 or float64 values. A
+`gamut/2` field can also hold int64 values.
 
 ## The changing mesh
 

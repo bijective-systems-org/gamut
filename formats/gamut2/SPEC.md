@@ -1194,6 +1194,12 @@ labels. Row group references cannot name mesh labels.
   its netCDF default fill value (respectively -2147483647 and
   -9223372036854775806).
 
+A site or cell field can hold a different identifier in each row. For
+example, store CAD face IDs as a complete int64 field with units `1`
+(section 2.6). In a marked study, explain what the IDs identify in the
+field description. The field has no category dictionary. Its type alone
+cannot distinguish an identifier from a count.
+
 Use `GAMUT_EXCHANGE_MESH_LABELS` to count and find these labels.
 `gamut_exchange_mesh_label` gives the support and dimension role.
 Supply both to `gamut_exchange_mesh_label_codes`. A category count of

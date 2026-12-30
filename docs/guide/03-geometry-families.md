@@ -265,6 +265,32 @@ where the flow stops when there is no circulation, so its pressure
 coefficient is 1 there on every member, and falls by less on the larger
 cylinders as circulation grows.
 
+## When a design has no mesh
+
+Keep the tried design, its inputs and a status such as `mesh failed`.
+In `gamut/2`, choose how to store the geometry before splitting the jobs.
+
+| What the designs share | How to store it |
+|---|---|
+| The same nodes and cells, with one known shape per member | Use `varies="points"` and `group="member"` as above. Every member used by a row needs coordinates. |
+| The same nodes and cells, with some positions missing | Store the positions as fields. Each row has its own coordinates. |
+| No common topology | Use `varies="mesh"` and give [a reason in place of a missing mesh](12-missing-values.md#writing). Node IDs belong to each shape separately. |
+
+For the second case, write by column. Give
+`study.add_mesh("wing", design, units="m", positions="position")`
+a nominal mesh with the shared node and cell IDs. Supply
+[`position` as a vector field](exchange.md#shapes-that-a-model-computes)
+of absolute coordinates. For the failed row, give every coordinate NaN
+with reason `"failed"`. Give each missing floating-point result its own
+reason. Keep any independent measurements.
+
+The nominal mesh is a reference for comparison. It never supplies a
+missing shape. The Python writer needs a mesh with finite points even
+when you omit the reference from the file with `reference=False`.
+If several rows must have the same shape, check their positions by
+member and node ID in the exporting program. Grouping rows alone
+leaves their position fields free to differ.
+
 ## Adding a field to an existing family
 
 A file opened to append takes more runs, and its declarations stay as they

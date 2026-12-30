@@ -24,10 +24,13 @@ give each run a distinct ID and use a group label for the member.
 
 The command writes one new revision and replaces the destination only
 after checking it. The original row IDs stay with their values. Group
-labels match by name, even when the codes differ. A member shared by two
-files must have the same geometry. The files must agree on units, frames
-and reference values. Each source must have at least one new row
-and no repeated IDs. Finish any interrupted writes first.
+labels match by name, even when the codes differ. When a moving or
+changing mesh names `member` as its group, the same member must have
+the same geometry in every job. A row label alone gives no such check,
+even with `--strict`. [Positions stored as fields](03-geometry-families.md#when-a-design-has-no-mesh)
+can differ by row. The files must agree on units, frames and reference
+values. Each source must have at least one new row and no repeated IDs.
+Finish any interrupted writes first.
 
 Check the combined file against the list of jobs. For a group label
 called `member`, `study.values("member")` gives its names in row order.
@@ -39,6 +42,13 @@ keeps the moment and reports the number of affected runs and an example
 row ID. This check covers both new runs and results added later. Use
 `strict=True` to stop before writing. Repeating a measurement already in
 the file does not count as adding it again.
+
+A keyed note such as `mesh_definition` applies to the whole study. Write
+the same value in every job. If a source gives a different value or adds
+a key, the command names the key and stops (R2). If only the destination
+has the key, it keeps the note for all rows and reports the omission.
+Use `--strict` to stop there too. If every job omits a required note,
+only your application can detect that. Use a row label for the job name.
 
 Use [`create_revision`](exchange.md#add-runs) to keep the base at its original
 path or to supply updated notes. To fill in results for existing rows,
