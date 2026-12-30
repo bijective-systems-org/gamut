@@ -1486,9 +1486,31 @@ def test_a_result_of_the_query_under_the_name_of_the_models(tmp_path):
     assert remarks("plain", units="1") == ['only the model gives "cl" the description "Positive up."', note]
     assert remarks("shown", bare, units="1", description="Positive down.") == [
         'only the query gives "cl" the description "Positive down."', note]
-    for name, cl, how in (("units", {"units": "N", "description": "Positive up."}, 'in "N" and not "1"'),
+    for name, cl, how in (("units", {"units": "N", "description": "Positive up."}, 'units "N" in the query and "1" in the model'),
                           ("words", {"units": "1", "description": "Positive down."}, 'with the description "Positive down." and not "Positive up."')):
         assert remarks(name, **cl) == [f'the query and the model describe their results differently: "cl" ({how})', note]
+
+
+def test_query_and_model_units_follow_their_own_component_names(tmp_path):
+    for n, name, units in [(0, "predicted", "N"), (1, "measured", "mN")]:
+        with exchange.new_study() as s:
+            s.set_rows(np.arange(n))
+            s.add_frame("body", "z up")
+            s.add_quantity("flow", "L s-1", np.ones(n), role="condition", lower=0., upper=5.)
+            s.add_quantity(name, units, np.ones(n), role="result")
+            s.set_frame_component(name, "force", "body", "z")
+            if n == 0:
+                op = exchange.Operation("fit", "example/curve", ["flow"], {name: "force"})
+                s.create_contract("curve", 1, [op], tmp_path / "model")
+            else:
+                s.set_text("file_id", "bench")
+                s.set_revision(1)
+                s.create(tmp_path / "query")
+    with exchange.open_contract(tmp_path / "model") as model, exchange.open_study(tmp_path / "query") as study:
+        with model.prepare_request(study, np.array([0]), "answer", 1, strict=True) as request:
+            remark, = request.remarks()
+            assert '"measured" in the query and "predicted" in the model' in remark
+            assert 'units "mN" in the query and "N" in the model' in remark
 
 
 def test_a_measurement_and_a_fit_can_report_different_uncertainties(tmp_path):

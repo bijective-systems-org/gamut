@@ -711,13 +711,21 @@ void say_words(const Study& query, const Study& layout, const Study& inputs, std
   if (!words.second.empty()) beside.push_back(said_by_one("the model", words.second, "check that the query means the same"));
 }
 
+// The comparison gives the query's declaration first, including when a vector component has two names.
+std::string compared_names(const Quantity& got, const Quantity& want) {
+  if (got.name == want.name) return quoted(got.name);
+  return quoted(got.name) + " in the query and " + quoted(want.name) + " in the model";
+}
+
 // What the query declares otherwise of `want` than the model, all that a declaration can say but words
 // that one alone gives; or "".
 std::string said_otherwise(const Study& query, const Quantity& got, const Study& layout, const Quantity& want,
                            Words& words) {
   std::string how;
   const auto differs = [&](const std::string& what) { how += (how.empty() ? "" : ", ") + what; };
-  if (got.units != want.units) differs("in " + quoted(got.units) + " and not " + quoted(want.units));
+  if (got.units != want.units) {
+    differs("units " + quoted(got.units) + " in the query and " + quoted(want.units) + " in the model");
+  }
   if (got.association != want.association || got.support != want.support || got.axes != want.axes) {
     differs(quantity_description(got) + " and not " + quantity_description(want));
   }
@@ -771,8 +779,7 @@ void other_results(const ContractView& model, const Study& query, const std::set
         beside.push_back("only the model gives " + quoted(want.name) + " the " + w.what + " " + shown_text(w.second));
       }
       if (how.empty() && !paired.conflict) continue;
-      const bool other = got->name != want.name;
-      names.push_back(quoted(want.name) + (other ? " and " + quoted(got->name) : "") + " (" +
+      names.push_back(compared_names(*got, want) + " (" +
                       (paired.conflict ? "column names and directions disagree" : how) + ")");
     }
   }
@@ -1067,7 +1074,7 @@ void Request::take_meaning(const ContractView& contract, const Study& query, con
              ": its column name and vector direction identify different components in the query", quantity_path(name));
     if (needed && checked.insert(name).second) {
       const std::string how = said_otherwise(query, *theirs, layout, model, words);
-      if (!how.empty()) others.push_back(quoted(name) + " (" + how + ")");
+      if (!how.empty()) others.push_back(compared_names(*theirs, model) + " (" + how + ")");
     }
     // The independent observation's declaration is reported by other_results.
     // Only compare numbers with the same units, location and direction.
