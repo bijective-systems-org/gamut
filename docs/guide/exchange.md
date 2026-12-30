@@ -234,12 +234,15 @@ units, dimensions and IDs. Gamut checks every answer against it. It cannot
 tell how the producer trained the model or whether the answers are accurate.
 `print` names the model and the study that the prediction was made from, and
 `describe().model` and `.query` hold their IDs, revisions and versions.
+Inside the `with` block, `shapes.describe().query.get("version_id")` gives
+the query’s version ID or `None` if the file does not record one.
 
 Gamut compares what the query says with what the model says, and tells you what does not agree.
 
 - If it states another value of a constant than the model, such as another
   reference area, the request is refused. Pass `use_model_constants=True` if you
-  want the answers for the model's value.
+  want the answers for the model's value. Even with `strict=True`, Gamut
+  honors this choice and reports the difference. Other strict checks still apply.
 - If an input lies outside the model's bounds, or a long name or a description differs or only the query
   gives it, the request is made and says so on standard error. `request.remarks()` has the
   same sentences, and `strict=True` refuses such a request.

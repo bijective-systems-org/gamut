@@ -445,9 +445,10 @@ and row labels. The objects have the same names and units. Three things may diff
 label can be changed when results are added. The bounds of an input can be
 wider. And where one version misses a value, another can have the value, or another reason why it is
 missing (section 6.4). Results that were added can also have brought frames and constants that
-the version lacks. The lists promise nothing about whether a category was set or found or whether a quantity is
-declared a result. The revision says what its base said, or less (section 6.1), and one of the files
-can have said something else. An operation that changes, removes or renumbers anything else writes
+the version lacks. The lists do not say which file declared a quantity to be
+a result or a category to be an input or a result. A revision that adds rows
+can take such a declaration from either file (section 6.1).
+An operation that changes, removes or renumbers anything else writes
 neither list. So does `gamut repack` for a file that gets a new id: it names the
 id that the file had in `derived_from_version_ids`, and reports that. A corrected
 study can take a later revision of the same `file_id`, name its
@@ -2597,16 +2598,21 @@ generalization group, metadata other than `file_id`, `revision` and
 `marking`, and any prediction attribution. Constants, and the supports and
 axes used only by results, come from the contract.
 
-Where the query states another value of a constant than the contract, or the same one along another direction,
-or another support or axis of a result, the answers would be for something else
-than the query says. This library refuses the request (P2), and the caller can ask
-for the contract's. It reports, and on request refuses, what a person
-should look at: inputs outside the contract's bounds, declared inputs and
+The request is refused (P2) if the query gives a different value or direction
+for a constant, or a different support or axis used only by results. With
+`use_model_constants`, the caller explicitly chooses the contract's declarations
+for these differences. The library reports them, even in strict mode. This
+choice does not override the checks on inputs.
+
+The library reports the following differences and refuses them in strict mode (P2):
+inputs outside the contract's bounds, declared inputs and
 constants of the query that the contract does not know or gives as results, constants of the contract that the query
 does not state, a standard deviation, quantile or derivative that the query gives of an input (even under the name of a model output), reference shapes that differ, long names and
 descriptions that differ or that only the query gives, those of the results' supports and axes included, what
 only one of the two says of a frame, of the frame of a support or of what an input
-was made with, and what the caller asked to pass over. It also reports, and never refuses, the status of the requested rows, inputs
+was made with.
+
+It also reports, and never refuses, the status of the requested rows, inputs
 that are results in the query, since what one model computes another can take, long names and descriptions that only
 the contract gives, its note, and results that the query holds under the
 names of the contract's with other units, another place or other words.

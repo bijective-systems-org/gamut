@@ -169,7 +169,8 @@ The new revision requires Gamut 3.1 or later.
 version 3.1, and stops at the first error. `info` checks what such a study
 declares and other `gamut/2` files whole. Neither command evaluates a model.
 
-- `gamut info FILE --json` reports the file's `format`, `kind`,
+- For the full text of a note shortened in the summary, use
+  `gamut info FILE --json`. It reports the file's `format`, `kind`,
   identity, revision, metadata, meshes (as `supports`), axes and quantities. Inspect
   `metadata.marking` if present. A model contract lists `operations` and,
   when supplied, `trained_on_version_ids`. These name studies. To determine
