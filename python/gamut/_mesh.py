@@ -182,8 +182,8 @@ class Mesh:
                                  "cell; where each cell starts, with the total last; and the points of the cells")
         self.celltypes, self.cell_offsets, self.cell_connectivity = cells
         self._units: dict[str, str] = {}          # of its values, where they came from a study
-        # And of a vector there in a frame: the frame, the directions of its columns and their names.
-        self._along: dict[str, tuple[str, list[str], list[str]]] = {}
+        # For each framed vector: frame, directions, component names and whether it describes another quantity.
+        self._along: dict[str, tuple[str, list[str], list[str], bool]] = {}
         self._from: dict[str, tuple[str | None, list[str]]] = {}     # the frame and directions of any of its values
         self._point_data = _Data(point_data, mesh=self, what="point")
         self._cell_data = _Data(cell_data, mesh=self, what="cell")
@@ -193,6 +193,7 @@ class Mesh:
         self.shape_id: int | None = None
         self.frame: str | None = None
         self.coordinates: list[str] | None = None
+        self.cylindrical_axis: str | None = None
 
     celltypes = _whole("celltypes")
     cell_offsets = _whole("cell_offsets")
@@ -240,6 +241,7 @@ class Mesh:
                    point_ids=None if self._point_ids is None else self._point_ids.copy(),
                    cell_ids=None if self._cell_ids is None else self._cell_ids.copy())
         out.units, out.frame, out.coordinates = self.units, self.frame, self.coordinates
+        out.cylindrical_axis = self.cylindrical_axis
         return out
 
     def copy(self) -> Mesh:
@@ -269,22 +271,22 @@ class Mesh:
         there are no cells. It needs PyVista, which `pip install
         "bijective-gamut[vtk]"` brings.
 
-        The arrays of `point_data` and `cell_data` come with it, a vector as one
-        array. `point_ids` and `cell_ids` are arrays too, and `gamut.Mesh` takes them
-        back as the IDs. A filter that makes new points, such as a slice, gives them IDs that
+        The arrays of `point_data` and `cell_data` come with it. `point_ids` and `cell_ids` are arrays too,
+        and `gamut.Mesh` takes them back as the IDs. A filter that makes new points, such as a slice, gives them IDs that
         mean nothing. The units are
         text in `field_data["units"]`. A missing value is NaN there, and `study.reasons` says why. A field with two or more axes of its own is
         left out with a warning, since VTK has no place for it.
 
         A mesh in a frame has each of its coordinates x, y and z in that column, so an outline in x and z stands
         upright. Where r is one, the points lie in the half-plane where theta is 0: about x, r is y. A
-        vector is one array, an arrow, where all its directions are coordinates of the mesh as stored. Otherwise
-        each component is an array of its own, such as `w_theta`."""
+        vector in that frame becomes an arrow if its directions follow the mesh coordinates or their opposites.
+        Framed statistics and derivatives stay in separate arrays, one per component, as do vectors in other
+        frames or with other directions. A vector without a frame keeps its original columns."""
         try:
             import pyvista as pv
         except ImportError:
             raise ImportError("to_pyvista needs PyVista: pip install \"bijective-gamut[vtk]\"") from None
-        at = _columns(self.coordinates, self.points.shape[1])
+        at = _columns(self.coordinates, self.points.shape[1], self.cylindrical_axis)
         points = np.zeros((self.n_points, 3))
         points[:, at] = self.points
         if self.n_cells:
@@ -320,9 +322,9 @@ class Mesh:
         return out
 
     def _is_arrow(self, name: str) -> bool:
-        """Whether every direction of this vector in a frame is a coordinate of the mesh, or the opposite of one."""
-        frame, directions, _ = self._along[name]
-        return frame == self.frame and {d.lstrip("-") for d in directions} <= set(self.coordinates or ())
+        """A component statistic such as a standard deviation has no arrow to reverse."""
+        frame, directions, _, related = self._along[name]
+        return not related and frame == self.frame and {d.lstrip("-") for d in directions} <= set(self.coordinates or ())
 
     def _arrows(self, data: MutableMapping[str, np.ndarray], at: list[int], left: list[str]) -> Iterator[tuple[str, np.ndarray]]:
         """The arrays that VTK has a place for, a vector in a frame along the columns `at` of the points or as its
@@ -335,20 +337,29 @@ class Mesh:
                 yield name, values
             elif self._is_arrow(name):
                 arrow, directions = np.zeros((len(values), 3), values.dtype), self._along[name][1]
-                arrow[:, [at[self.coordinates.index(d.lstrip("-"))] for d in directions]] = \
-                    np.where([d.startswith("-") for d in directions], -values, values)
+                for direction, column in zip(directions, values.T, strict=True):
+                    if direction.startswith("-"):
+                        if column.dtype == np.int64 and np.any(column == np.iinfo(np.int64).min):
+                            raise GamutError("", f"{name}: reversing {direction} for PyVista would exceed int64. "
+                                                 "Read the components directly from point_data or cell_data.")
+                        column = -column
+                    arrow[:, at[self.coordinates.index(direction.lstrip("-"))]] = column
                 yield name, arrow
             else:
                 yield from zip(self._along[name][2], np.moveaxis(values, -1, 0))
 
 
-def _columns(coordinates: list[str] | None, n: int) -> list[int]:
+def _columns(coordinates: list[str] | None, n: int, cylindrical_axis: str | None) -> list[int]:
     """The column of x, y and z that each coordinate of a point has: its own, and for r that of the axis on which
     theta is 0, the next one after the cylindrical axis."""
     if not coordinates:
         return list(range(n))
-    axis = next(("xyz".index(c) for c in coordinates if c in "xyz"), -1)
-    return ["xyz".index(c) if c in "xyz" else (axis + 1) % 3 for c in coordinates]
+    if "r" not in coordinates:
+        return ["xyz".index(c) for c in coordinates]
+    axis = coordinates[1] if len(coordinates) > 1 else cylindrical_axis
+    if axis not in ("x", "y", "z"):
+        raise GamutError("", "to_pyvista needs the cylindrical_axis (x, y or z) to place a radius")
+    return [("xyz".index(axis) + 1) % 3 if c == "r" else "xyz".index(c) for c in coordinates]
 
 
 def _taken(what: str, data: dict[str, Any]) -> Any:

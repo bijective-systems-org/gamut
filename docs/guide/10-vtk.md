@@ -43,7 +43,11 @@ UnstructuredGrid with 528 cells and the arrays cp, point_ids
   slice, gives them IDs that mean nothing. Read IDs from the study.
 - A point cloud becomes a `PolyData`. PyVista gives each point a vertex cell
   for display. The study still has no cells on that mesh.
-- A vector is one array with a column per direction.
+- A vector without a frame is one array with a column per direction.
+  In the mesh frame, `to_pyvista()` draws an arrow along the mesh coordinates,
+  reversing signs for directions such as `-z`. It keeps statistics and derivatives
+  in separate arrays, one per component. It does the same for other directions
+  or frames. For a radial mesh it displays the section at zero azimuth.
 - Voxels and pixels are stored as hexahedra and quadrilaterals.
 - For a mesh that moves or changes from run to run, declare how it `varies`
   ([one mesh](02-one-mesh.md)).

@@ -425,6 +425,8 @@ class OpenStudy:
         out.name = name or self.names("meshes")[0]
         facts = self._facts(out.name)
         out.units, out.frame, out.coordinates = facts["units"], facts["frame"], facts["coordinates"]
+        if out.frame and out.coordinates and "r" in out.coordinates:
+            out.cylindrical_axis = self._facts(out.frame)["cylindrical_axis"]
         out.shape_id = shape.value if has_shape.value else None
         if which == _OF_ROW:
             on = {where: _lib.strings_out("gamut_study_mesh_data", core, b(out.name), b(where))
@@ -442,8 +444,11 @@ class OpenStudy:
             out.cell_data = _Data(mesh=out, what="cell", names=on["cell"], read=read)
             described = {field: self._facts(field) for names in on.values() for field in names}
             out._units = {field: d["units"] for field, d in described.items() if d["units"]}
-            out._along = {field: (d["frame"], d["directions"], d["components"]) for field, d in described.items()
-                          if d.get("directions") and d["frame"]}
+            for field, d in described.items():
+                if d.get("directions") and d["frame"]:
+                    # A vector reports only relations common to all its components.
+                    related = d["relation"] is not None or any(self._facts(c)["relation"] is not None for c in d["components"])
+                    out._along[field] = (d["frame"], d["directions"], d["components"], related)
             out._from = {field: (d.get("frame"), d.get("directions") or [d["component"]]) for field, d in described.items()
                          if d.get("directions") or d.get("component")}
         return out

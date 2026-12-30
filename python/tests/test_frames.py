@@ -1176,6 +1176,79 @@ def test_gamut_info(tmp_path, capsys):
     assert cli.main(["validate", str(path)]) == 0
 
 
+@pytest.mark.parametrize("axis, column", [("x", 1), ("y", 2), ("z", 0)])
+def test_pyvista_places_a_radius_alone_at_zero_azimuth(tmp_path, axis, column):
+    pytest.importorskip("pyvista")
+    path = tmp_path / "section"
+    with exchange.new_study() as s:
+        s.set_rows(np.array([3]))
+        s.add_frame("duct", cylindrical_axis=axis)
+        s.add_support("probes", "m", np.array([0, 1]), np.array([[0.], [2.]]))
+        s.set_support_frame("probes", "duct", ["r"])
+        s.create(path)
+    with gamut.open(path) as study:
+        mesh = study.mesh("probes", row=0)
+    points = np.zeros((2, 3))
+    points[1, column] = 2.
+    for view in (mesh, mesh.outline(), mesh.copy()):
+        np.testing.assert_equal(view.to_pyvista().points, points)
+    np.testing.assert_equal(mesh.points, [[0.], [2.]])
+
+
+def test_pyvista_displays_a_force_and_keeps_its_uncertainty_by_component(tmp_path):
+    pytest.importorskip("pyvista")
+    path = tmp_path / "force"
+    along = {"units": "N", "vector": ["x", "y", "-z"], "frame": "body", "mesh": "wall", "at": "node"}
+    with gamut.create(path, frames={"body": "x aft, z up"},
+                      meshes={"wall": {"units": "m", "frame": "body", "coordinates": ["x", "y", "z"]}},
+                      results={"load": along, "spread": {**along, "of": "load", "statistic": "std"}}) as s:
+        s.add_run({"load": [[1., 2., 3.]], "spread": [[.1, .2, .3]]}, mesh=gamut.Mesh([[0., 0., 0.]]))
+    with gamut.open(path) as study:
+        grid = study.mesh("wall", row=0).to_pyvista()
+        names = study.describe("spread").components
+    np.testing.assert_equal(grid.point_data["load"], [[1., 2., -3.]])
+    assert "spread" not in grid.point_data
+    for name, value in zip(names, [.1, .2, .3], strict=True):
+        np.testing.assert_equal(grid.point_data[name], [value])
+        assert f"{name} N" in grid.field_data["units"]
+
+
+def test_pyvista_uses_component_relations_even_when_their_methods_differ(tmp_path):
+    pytest.importorskip("pyvista")
+    path = tmp_path / "methods"
+    with exchange.new_study() as s:
+        s.set_rows(np.array([3]))
+        s.add_frame("body")
+        s.add_support("wall", "m", np.array([0]), np.array([[0., 0., 0.]]))
+        s.set_support_frame("wall", "body", ["x", "y", "z"])
+        for suffix, direction in [("x", "x"), ("z", "-z")]:
+            for field in ("load", "spread"):
+                s.add_quantity(field + suffix, "N", np.array([[.1]]), support="wall")
+                s.set_frame_component(field + suffix, field, "body", direction)
+            s.set_relation("spread" + suffix, "load" + suffix, statistic="std", method="test" + suffix)
+        s.create(path)
+    with gamut.open(path) as study:
+        assert "relation" not in study.describe("spread")
+        grid = study.mesh("wall", row=0).to_pyvista()
+    np.testing.assert_equal(grid.point_data["spreadz"], [.1])
+
+
+def test_pyvista_only_reverses_components_that_fit(tmp_path):
+    pytest.importorskip("pyvista")
+    path = tmp_path / "counts"
+    low = np.iinfo(np.int64).min
+    with gamut.create(path, frames={"body": "z up"},
+                      meshes={"wall": {"units": "m", "frame": "body", "coordinates": ["x", "z"]}},
+                      results={"shift": {"units": "1", "dtype": "int64", "vector": ["x", "-z"],
+                                         "frame": "body", "mesh": "wall", "at": "node"}}) as s:
+        for pair in ([low, 1], [1, low]):
+            s.add_run({"shift": [pair]}, mesh=gamut.Mesh([[0., 0.]]))
+    with gamut.open(path) as study:
+        np.testing.assert_equal(study.mesh("wall", row=0).to_pyvista().point_data["shift"], [[low, 0, -1]])
+        with pytest.raises(gamut.GamutError, match="shift.*-z.*int64"):
+            study.mesh("wall", row=1).to_pyvista()
+
+
 def test_pyvista_has_each_coordinate_in_its_column(tmp_path):
     pytest.importorskip("pyvista")
     with gamut.open(sections(tmp_path / "s")) as study:
