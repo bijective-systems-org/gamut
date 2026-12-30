@@ -13,7 +13,7 @@ end
 end
 
 % f is refused with a message that has these words, and names no other language.
-function refused(ok, words, f)
+function [id, own] = refused(ok, words, f)
 said = '';
 id = '';
 try
@@ -571,11 +571,15 @@ function opening(tmp, ok)
 path = fullfile(tmp, 'single.gamut');
 refused(ok, 'threads', @() gamut.open(path, 'threads', 2));
 refused(ok, 'for reading', @() gamut.open(path, 'mode', 'a', 'check', 'all'));
-for f = {@() gamut.append(fullfile(tmp, 'shared1.gamut'), path), @() gamut.extract(path, fullfile(tmp, 'x.gamut'), 1)}
-    try f{1}(); id = ''; catch err, id = err.identifier; end
-    ok(strcmp(id, 'gamut:E1'), 'a call for gamut/1 has its rule for a file of gamut/2');
-    refused(ok, 'createRevision', f{1});
-end
+one = fullfile(tmp, 'shared1.gamut');
+id = refused(ok, 'studies of the same format', @() gamut.append(one, path));
+ok(strcmp(id, 'gamut:E1'), 'appending studies of different formats has rule E1');
+dst = fullfile(tmp, 'x.gamut');
+[id, advice] = refused(ok, 'cannot write selected rows to a new gamut/2 study', @() gamut.extract(path, dst, 1));
+ok(strcmp(id, 'gamut:E1'), 'extracting rows from a gamut/2 study has rule E1');
+ok(contains(advice, 'gamut get with --rows') && ~contains(advice, {'createRevision', 'repack'}), ...
+    'the advice exports selected values without adding or copying all rows');
+ok(~isfile(dst), 'a refused extraction leaves no file');
 % A scalar and a length-one axis both appear as 1-by-1 numbers to MATLAB.
 more = fullfile(tmp, 'resumed.gamut');
 study = gamut.create(more, format="gamut/2", axes=struct('sample', 1), ...
@@ -591,7 +595,7 @@ study.close();
 study = gamut.open(more);
 ok(isequal(study.values('y'), [1; 2]), 'a singleton axis survives reopening');
 study.close();
-refused(ok, 'gamut/1', @() gamut.open(fullfile(tmp, 'shared1.gamut'), 'check', 'all'));
+refused(ok, 'gamut/1', @() gamut.open(one, 'check', 'all'));
 refused(ok, '"some"', @() gamut.open(path, 'check', 'some'));
 refused(ok, 'gamut.open(path) opens a file', @() gamut.OpenStudy(path));
 study = gamut.open(path);
