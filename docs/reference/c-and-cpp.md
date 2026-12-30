@@ -51,8 +51,8 @@ does not find a 2.x core by that name.
 | `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)`, or `study.row_ids(ids)`, then `study.add_mesh`, `add_quantity`, `add_label` |
 | `study.add_frame("wind", parent="body", ...)` | `study.add_frame("wind", {{"parent", "body"}, ...})` |
 | `gamut.open(path, "a")`, then `add_run` | `auto study = gamut::add_to_study(path)`, then `study.add_run` |
-| `gamut.open(path)` | `gamut::open_study(path)` |
-| `gamut.open(path, check="all")` | `gamut::open_study(path, options)`, a `gamut::exchange::Options` whose `check` is `"all"` |
+| `gamut.open(path)`, either format | `gamut::open_study(path)` |
+| `gamut.open(path, check="all")`, for `gamut/2` | `gamut::open_study(path, options)`, a `gamut::exchange::Options` whose `check` is `"all"` |
 | `print(study)` | `std::cout << study`, or `study.summary()` |
 | `study.names("results")`, `study.describe("cl").units` | the same |
 | `study.describe("cl_std").relation.of` | `study.describe("cl_std").relation->of`; `relation` is a `std::optional` |

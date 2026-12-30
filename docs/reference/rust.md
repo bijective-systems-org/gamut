@@ -37,8 +37,8 @@ The module `gamut::study` reads and writes studies of both formats.
 | `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)?` or `study.set_row_ids(&ids)?`, then `add_mesh`, `add_meshes`, `add_quantity`, `add_label`. `add_quantity_from` takes parts |
 | `study.add_frame("wind", parent="body", ...)` | `study.add_frame("wind", &[("parent", "body".into()), ...])?` |
 | `gamut.open(path, "a")`, then `add_run` | `add_to(path)?`, then `study.add_run` |
-| `gamut.open(path)` | `open(path)?` |
-| `gamut.open(path, check="all")` | `open_with(path, &Options::new().check_all())?` |
+| `gamut.open(path)`, either format | `open(path)?` |
+| `gamut.open(path, check="all")`, for `gamut/2` | `open_with(path, &Options::new().check_all())?` |
 | `print(study)` | `println!("{study}")` |
 | `study.names("results")`, `study.describe("cl").units` | `study.names("results")?`, `study.describe("cl")?.units`, an `Option` |
 | `study.describe("wind").axes["z"]` | `study.describe("wind")?.frame_axes["z"]` |
