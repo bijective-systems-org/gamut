@@ -1488,7 +1488,7 @@ def test_a_result_of_the_query_under_the_name_of_the_models(tmp_path):
         'only the query gives "cl" the description "Positive down."', note]
     for name, cl, how in (("units", {"units": "N", "description": "Positive up."}, 'in "N" and not "1"'),
                           ("words", {"units": "1", "description": "Positive down."}, 'with the description "Positive down." and not "Positive up."')):
-        assert remarks(name, **cl) == [f'the query has results under the names of the model\'s that are something else there: "cl" ({how})', note]
+        assert remarks(name, **cl) == [f'the query and the model describe their results differently: "cl" ({how})', note]
 
 
 def test_a_measurement_and_a_fit_can_report_different_uncertainties(tmp_path):

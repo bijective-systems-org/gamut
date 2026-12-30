@@ -747,7 +747,6 @@ void other_results(const ContractView& model, const Study& query, const std::set
                    std::vector<std::string>& beside) {
   std::vector<std::string> names;
   std::set<std::string> vectors;
-  bool renamed = false;
   for (const auto& op : model.operations) {
     for (const auto& given : op.second.outputs) {
       const Quantity& want = *model.layout.find_quantity(given.first);
@@ -759,7 +758,6 @@ void other_results(const ContractView& model, const Study& query, const std::set
         if (!theirs.empty() && mine != theirs) {
           names.push_back(quoted(vector) + " has directions " + listed({theirs.begin(), theirs.end()}) +
                           " in the query and " + listed({mine.begin(), mine.end()}) + " in the model");
-          renamed = true;
         }
       }
       if (got == nullptr || got->association == Association::Constant) continue;   // unknown() tells of that
@@ -774,15 +772,12 @@ void other_results(const ContractView& model, const Study& query, const std::set
       }
       if (how.empty() && !paired.conflict) continue;
       const bool other = got->name != want.name;
-      renamed = renamed || other || paired.conflict;
       names.push_back(quoted(want.name) + (other ? " and " + quoted(got->name) : "") + " (" +
                       (paired.conflict ? "column names and directions disagree" : how) + ")");
     }
   }
   if (names.empty()) return;
-  beside.push_back((renamed ? "the query and the model describe their results differently: "
-                            : "the query has results under the names of the model's that are something else there: ") +
-                   listed(names));
+  beside.push_back("the query and the model describe their results differently: " + listed(names));
 }
 
 // How many of the requested rows each status of the query's has, empty
