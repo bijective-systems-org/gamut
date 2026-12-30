@@ -959,8 +959,10 @@ point. A late value comes with everything of its run that it depends on: its axe
 a mesh the place of that mesh. A late pressure comes with the coefficients that were divided by it.
 
 A [model](exchange.md#ask-a-model-for-a-prediction) can have frames. A query that states other axes, or describes
-a frame in other words, is refused. What only one of the two says is told, or refused with `strict=True`, and so is a
-frame that neither describes. Where axes follow from the inputs, as
+a frame in other words, is refused. For a shared frame, Gamut reports what only one
+file states. It also follows the parents of each shared frame to the root
+and reports a root that neither file describes. Both checks
+stop a request with `strict=True`. Where axes follow from the inputs, as
 wind axes do from the angle of attack, let the model compute them.
 
 If the query also supplies the wind axes, Gamut compares them with the

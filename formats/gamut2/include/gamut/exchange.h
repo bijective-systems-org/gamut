@@ -163,7 +163,8 @@ GAMUT_API const char* gamut_exchange_format(void);
  *              value and brings the study into memory
  * memory       the bytes that values read from a file may take together,
  *              by default half the computer's memory or 3 GiB, whichever
- *              is greater. A file of version 3.0 has limits of its own instead
+ *              is greater.  Caller buffers are outside that budget.
+ *              A file of version 3.0 has limits of its own instead
  * title, license, references, source: where two studies are joined, the text of the
  *              joined file.  Needed where the added study has another than the
  *              study it is added to; other calls refuse them
@@ -375,8 +376,9 @@ GAMUT_API int gamut_exchange_set_cells(
  * write no output unless the request is valid and every requested output
  * fits.
  *
- * gamut_exchange_add_changing_support adds one once the rows are set.  Its
- * catalog: n_instances unique nonnegative instance IDs in catalog order;
+ * gamut_exchange_add_changing_support adds one once the rows are set.
+ * This call supplies no reasons for missing instances.  The catalog has
+ * n_instances unique nonnegative instance IDs in catalog order;
  * n_geometry = n_instances + 1 offsets, 0 first, strictly increasing to
  * n_sites, instance k holding the sites [geometry[k], geometry[k + 1]), at
  * least one. Concatenate site_ids and points (dimensions x n_sites values)
@@ -552,14 +554,16 @@ GAMUT_API int gamut_exchange_add_cell_quantity(
 GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, const char* units,
                                           int dtype, const void* value, gamut_error* err);
 /* --- Relations -----------------------------------------------------------------
- * A result may declare which other result it describes (gamut/1 section 6):
- * its uncertainty or its partial derivative with respect to a scalar input.
+ * A result may describe another quantity (gamut/2 section 2.5.4) by its
+ * uncertainty or its partial derivative with respect to a scalar input.
  * The library checks the declaration and the sign of a present standard
  * deviation. It never infers a relation from names or computes the result.
  *
- * of names the result described: a scalar, array, node or cell quantity of
- * the study, not a constant, an input or itself a relation, with the same
- * association, support (if any) and ordered fixed axes (X3).
+ * of names a scalar, array, node or cell quantity with the same association,
+ * support (if any) and ordered fixed axes (X3).  It cannot be a constant or
+ * a relation.  A statistic in a marked study can describe an input.  A
+ * derivative describes a result.  In contracts and predictions both
+ * quantities must be bound as results.
  * Exactly one of statistic and with_respect_to is given (X2):
  * - statistic "std" or "quantile" (X2) is an uncertainty, in the units of
  *   of (X9).  A present standard deviation is nonnegative (X7).
@@ -578,11 +582,10 @@ GAMUT_API int gamut_exchange_add_constant(gamut_exchange* s, const char* name, c
  * method and with_respect_to NULL with has_q 0 clears it; a part given as
  * "" is refused (X2), never taken for NULL.  It is decided whole against
  * the study, including relations that name this quantity, and a refusal
- * leaves the study as it was.  Declaring an input role on a described
- * result, or removing the role of a derivative's with_respect_to, is
- * refused the same way (gamut_exchange_declare_input).  It is a builder,
- * refusing what the builders refuse. A revision requires the same
- * relation in base and batch (R3).
+ * leaves the study as it was.  Where a derivative is declared,
+ * gamut_exchange_declare_input refuses to make its target an input or
+ * remove the input role of its with_respect_to.  A revision requires
+ * the same relation in base and batch (R3).
  *
  * gamut_exchange_quantity_relation describes the relation of quantity
  * `index`: *present is 1 when it has one, when of, statistic, method and
@@ -1037,7 +1040,10 @@ GAMUT_API int gamut_exchange_add_results(const gamut_exchange* base,
  * to a new file at to, as this library stores it: to restore a file that
  * netCDF, xarray, h5py or h5repack saved, to compress a file of version 3.0,
  * or with the option for_reader to write one for a reader that still has it.
- * The content is the same; the new file has a version id of its own.
+ * Copying a conforming marked file keeps its version id, even with different
+ * compression.  A marked copy of an unmarked file or one recovered from
+ * other storage gets a new id.  A copy for 3.0 has no version id.  Check
+ * the notice for declarations that the copy leaves out (section 2.4.1).
  *
  * Another program's file may use any storage and form of text that section
  * 3.3 lists.  Where nothing in it shows whether every value of an array was
@@ -1452,9 +1458,11 @@ GAMUT_API void gamut_exchange_contract_release(gamut_exchange_contract* c);
  * cells, and the same points on a fixed one; on the same axes, with the same positions in
  * order.  A component is along the same direction of the same frame.  What both say of
  * a frame, or of what an input was made with, is the same (P2), and what only one of them
- * says is a remark.  A row label has the same categories in order.  Nothing is
- * realigned or converted, and nothing else of query is used, results and
- * their namesakes included.  The whole of query is checked first.  It has a file_id and revision, and the
+ * says is a remark.  Match a row label by category name.  Each requested
+ * row needs a category in the contract and uses its code there.  Sites,
+ * cells and axis positions stay in order.  Query results can be inputs,
+ * but never supply the answers.  The whole query is checked first.
+ * It has a file_id and revision, and the
  * pair is not the contract's (P1). When markings differ, choose the
  * prediction's marking in the options (P4).
  * Each row is a row of query, requested once, at least one (P3), with every

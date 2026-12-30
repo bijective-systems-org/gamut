@@ -134,4 +134,5 @@ place for is refused, for example one with a run without a mesh, the reason
 Gamut 3.0 can add runs to such a copy and cannot add the copy to another study. Join
 studies in 3.1 and make the copy afterwards.
 
-Every 3.x release reads all `gamut/2` files of the versions before it.
+Every Gamut 3.x release reads the `gamut/2` versions published up to
+that release, starting with 3.0.

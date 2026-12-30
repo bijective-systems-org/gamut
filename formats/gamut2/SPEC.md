@@ -17,8 +17,8 @@ introduced in 3.1 write `gamut/2` by default. The earlier study calls
 keep their original format. Opening a `gamut/1` file leaves it unchanged.
 
 **Definitions taken from `gamut/1`.** Where this document cites `gamut/1`,
-it means the [SPEC.md](../../SPEC.md) distributed with this document in the
-Gamut 3.0.0 release. It uses that edition's name characters (section 9.3,
+it means the [edition of SPEC.md in Gamut 3.0.0](https://github.com/bijective-systems-org/gamut/blob/7a4302dd977d25b466764755ae85910d801cc466/SPEC.md).
+It uses that edition's name characters (section 9.3,
 without its reserved root names), model data codec (section 12), units
 grammar (section 13), cell types (section 15) and rules E1, E8, E18 and E26
 (section 16). Later editions of that document do not change `gamut/2`.
@@ -28,10 +28,11 @@ reader and writer follows them. They are sections 1 to 5, section 7, section
 8.3 and rules P1, P5 and P7 as section 8.3 applies them, with section 9
 governing unmarked files. Paragraphs on library calls are informative.
 A reader also follows section 4.1, which says
-what must have been checked before it returns a value. Sections 6.1, 6.2,
-6.4, 8.1 and 8.2 and the other P rules define the revision and prediction
-operations. They bind any implementation of those operations and add no
-condition for a file to be valid. Paragraphs that name C calls or describe
+what must have been checked before it returns a value. The join rules
+at the start of section 6, sections 6.1, 6.2, 6.4, 8.1 and 8.2 and the
+other P rules define the revision and prediction operations. They bind
+any implementation of those operations and add no condition for a file
+to be valid. Paragraphs that name C calls or describe
 builders, and section 6.3, describe this library and are informative.
 
 ## 1. What a file holds
@@ -137,6 +138,8 @@ It cannot establish that a file is valid or that a model can run.
 
 Later releases may tighten the R and P checks on revision and prediction
 operations without changing the meaning or validity of an existing file.
+This permission does not extend to P1, P5 and P7 when section 8.3 applies
+them to a prediction file.
 
 `gamut/2` grows by numbered versions. A version has the number of the Gamut
 release that introduced it. `format` stays `"gamut/2"` in all of them.
@@ -305,11 +308,14 @@ to the order.
   `0x1.ep+122` and int64 may never contain -9223372036854775806.
   A missing float is NaN with a reason (section 2.6).
 - Units: 1 to 255 bytes, parsing by the units grammar of `gamut/1`
-  section 13 (`1` for dimensionless). A quantity along an axis whose entries have different
-  units, such as a list of design variables, has the units `mixed` and never `1`. Wherever units must agree, they
-  compare byte for byte. For example, `m/s` and `m s-1` differ.
-  Two occurrences of `mixed` compare equal but give no units for individual
-  entries. Use separate quantities when a reader must check those units.
+  section 13 (`1` for dimensionless). Wherever units must agree, compare
+  them byte for byte. For example, `m/s` and `m s-1` differ. Use separate
+  quantities when a reader must check the units of individual entries.
+  When writing an array whose entries have different units, such as
+  design variables of length and angle, give it the units `mixed`, never
+  `1`. Describe which units go with which entries. For a reader, `mixed`
+  is an ordinary name in the grammar. The name alone establishes neither
+  a mixture nor the units of any entry (section 9.1).
 - A node or cell quantity names an existing support. Its fixed axes are
   existing axes, at most 8, none twice. It holds the product of all its
   extents (rows, sites or cells, fixed axes) as values. Sections 5.1 and
@@ -323,7 +329,8 @@ to the order.
 - `file_id`: 1 to 255 bytes of UTF-8.
 - `revision`: int64 >= 1; needs `file_id`.
 - `parent_revision`: int64, 1 <= parent < revision; needs `revision`. It
-  names a revision of the same `file_id`.
+  names a revision of the same `file_id`. A base without a `file_id`
+  can acquire one for this operation (section 6.1).
 - `title`, `source`, `license`, `references`: optional descriptive text
   supplied by the producer. Each present value holds 1 to 65496 bytes of
   UTF-8, or up to 65488 bytes for `references`. The longer attribute
@@ -386,9 +393,10 @@ canonical form: 32 lower-case hexadecimal digits in groups of 8, 4, 4, 4
 and 12 joined by hyphens, not all zero.
 
 - `version_id` stands in every marked file. A writer makes a new random one
-  (version 4 of RFC 9562) for every study, model or prediction it builds. A
-  file whose content is another's, unchanged, keeps it, with other compression
-  too. So results computed from a copy belong to the original. **A program that
+  (version 4 of RFC 9562) for each new version of a study, model or
+  prediction. An unchanged copy keeps it, including a copy with different
+  compression. Saving an unchanged study builder again also keeps it.
+  Results computed from a copy belong to the original. **A program that
   changes a marked file in place gives it a new id.** No reader can tell that
   it did not, and a copy or a repack of the file then keeps the id of the
   content it had. `gamut repack` makes a new id for a file whose storage is not
@@ -433,8 +441,9 @@ and 12 joined by hyphens, not all zero.
   at several Mach numbers that took its shapes from a study with one row per shape. Others
   are a corrected study and one that another program saved. It
   promises nothing about rows, so results for the one file
-  fit the other only where a caller states it (section 6.4). A revision has those of its base,
-  then those of the batch (section 6.1), and drops what exceeds 1024.
+  fit the other only where a caller states it (section 6.4). A revision
+  keeps the base's list, followed by the batch's ids that are absent
+  from the base, in batch order. Keep the first 1024.
 - `gamut_model_version_id` and `gamut_query_version_id` stand only in a
   prediction (section 8.3), each when that source has a `version_id`.
 
@@ -699,11 +708,17 @@ opposite one. Lift in a frame with z down is along `-z`.
 - The components of a position vector (section 2.9.2) name no frame (X2).
   They are in that of the support.
 
-A component of a force, moment, angular velocity or vorticity is that of
-the physical vector along the direction it names. A moment is r × F, by the
-right-hand rule. A quantity whose sign follows another convention names the
-direction in which it is positive, or no frame. A rolling moment that is
-positive with the starboard wing down, for example, is along `-x` of a frame with x aft.
+When a quantity or its support places a component in a frame, the component
+of a force, moment, angular velocity or vorticity is that of the physical
+vector along the direction it names. A moment is r × F, by the right-hand
+rule. Give the direction in which the quantity is positive. For example,
+a rolling moment positive with the starboard wing down is along `-x` in
+a frame with x aft.
+
+Without a frame, a field component identifies a coordinate of its support.
+It makes no claim about the handedness of the axes or the sign convention
+for a moment. Repacking an unmarked file does not supply a frame or a sign
+convention.
 
 An absent direction says nothing about its value. A missing reading
 of a declared component follows section 2.6. The format performs no
@@ -738,8 +753,10 @@ label uses one form.
 - A row or mesh label has at least one entry. A label axis with no
   positions has no table. It uses the empty list of the other form.
 
-Wherever this document compares dictionaries or axis labels, it compares
-their entries in order, whichever form holds them.
+The position of a dictionary entry determines its code, whichever form
+holds the dictionary. Compare label axes in order. When joining studies
+or preparing a model request, match categories by name and translate
+codes as sections 6 and 8 specify.
 
 ### 2.5.8 Reference values
 
@@ -1215,8 +1232,11 @@ support that names no frame is in none, and so is a quantity, unless section 2.5
 
 **Coordinates.** Let `o` be the origin and `X`, `Y`, `Z` the axes of frame F, all
 written in its parent P. A point with the coordinates (a, b, c) in F has in P the
-coordinates `o + a X + b Y + c Z`, all lengths in one unit. A direction or a free
-vector with the components (a, b, c) in F has in P the components
+coordinates `o + a X + b Y + c Z`. The position and the origin can use
+different length units. The application converts them to a common unit
+before adding them, at each step along the chain. If it cannot establish
+the conversion, it cannot compute the translated point. A direction or
+a free vector with the components (a, b, c) in F has in P the components
 `a X + b Y + c Z`. Stored axes stand for exactly
 perpendicular ones of length 1. Where they were rounded, a conversion is no better than their rounding, and
 going to F by the products with its axes and by solving for (a, b, c) can differ by as much. Two frames are related in a row where the origin, with all
@@ -1388,8 +1408,8 @@ when its length equals the row count.
 
 | Name | Type and dimensions | Attributes |
 |---|---|---|
-| `S` | int64 `[S]`, site IDs | `gamut_kind` = `"moving"`, optional `gamut_group` |
-| `gamut_instances_S` | int64 `[gamut_instances_S]`, instance IDs | `gamut_kind` = `"instances"` |
+| `S` | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"moving"`, optional `gamut_group` |
+| `gamut_instances_S` | int64 `[gamut_instances_S]`, coordinate variable: the instance IDs | `gamut_kind` = `"instances"` |
 | `gamut_points_S` | float64 `[gamut_instances_S, S, D]` | `gamut_kind` = `"points"`, `units` |
 | `gamut_selector_S` | int64 `[row]` | `gamut_kind` = `"selector"` |
 
@@ -1401,7 +1421,7 @@ shape (X5).
 
 | Name | Type and dimensions | Attributes |
 |---|---|---|
-| `S` | int64 `[S]`, site IDs | `gamut_kind` = `"position_fields"`, `gamut_position_vector` = the vector's name, `gamut_coordinates` = `"x"`, `"x/y"` or `"x/y/z"`, or beside `gamut_frame` the names of its coordinates |
+| `S` | int64 `[S]`, coordinate variable: the site IDs | `gamut_kind` = `"position_fields"`, `gamut_position_vector` = the vector's name, `gamut_coordinates` = `"x"`, `"x/y"` or `"x/y/z"`, or beside `gamut_frame` the names of its coordinates |
 | `gamut_reference_S` (only with a reference shape) | float64 `[S, D]` | `gamut_kind` = `"points"`, `units` |
 
 For any support `S` with cells, include all six entries below.
@@ -1710,9 +1730,11 @@ message. Four rules of `gamut/1` also apply: E1 for a `gamut/1` kind
 (section 1.1) and, for model data (section 7.4), E18, E8 for a key that
 is not a legal name and, in an unmarked file, E26 for groups nested too deep.
 
-A conforming reader accepts every valid file and refuses every invalid
-one, subject to version support (V1) and, for marked files, reader
-budgets (V2). When a file breaks several rules, the reader may refuse
+When validating the whole file, a conforming reader accepts every valid
+file and refuses every invalid one, subject to version support (V1),
+reader budgets for marked files (V2) and the exception for detecting
+a newer array layout in section 3.2. Section 4.1 governs reads in steps.
+When a file breaks several rules, the reader may refuse
 it under any one of them. The reported identifier names a rule the
 file breaks. Unless specified, as in section 1.2, the order of
 evaluation is open. Entries that cite sections 2.7 and 2.8,
@@ -1903,10 +1925,21 @@ publication. The file does not store the remarks. They do not constitute
 a complete record of the options the caller gave.
 
 By default a comparison that needs a person's judgment is reported.
-With `strict`, the same comparison stops the join before publication (R7).
-This applies to every source of a multi-file append. Examples include an
-incomplete reference, an unstated convention taken to be the same, a
-changed bound or type and a row match that lacks a cross-check.
+With `strict`, the same comparison stops the join before publication (R7),
+even if the caller does not request a report. This applies to every source
+of a multi-file append. Comparisons include a changed bound or type, taking
+a role from only one study, rows in both studies with the same category
+of a run group and a row match that lacks a cross-check.
+
+An unstated convention can also require a comparison. When the incoming
+data use a shared frame, follow its parents. Report a shared root without
+a description and a shared child with neither a description nor a stated
+axis. For ordinary results common to both files, report an unframed result
+that neither describes. This excludes constants, inputs and quantities
+that describe another quantity. For late results it applies to quantities
+being filled. The library also reports missing reference values for
+undescribed components in a frame that may need them, such as a coefficient.
+
 Reporting the caller's explicit choice to fill absent columns, replace a
 keyed note or confirm a source does not by itself stop a strict join.
 A reminder to check whether a component needs a `moment_center` is
@@ -1929,8 +1962,10 @@ The other checks still apply. No option permits a contradiction.
   added or in the place of a note with the same key; its `source`, which the batch has the same; its `title`, `license` and `references`, which the batch
   leaves out or has the same; or those that the caller states for the revision (R2); `revision` = `r`; `parent_revision` = the base's revision. A base
   without `file_id` gets a new random one here, another one in each revision
-  made from it, and one without `revision` counts as revision 1. The `file_id` and
-  the revision of the batch are not carried. Its `version_id` is, in
+  made from it, and one without `revision` counts as revision 1. The new
+  id applies to the base for this operation. The parent need not have
+  been saved under that id.
+  The `file_id` and the revision of the batch are not carried. Its `version_id` is, in
   `added_version_ids` (section 2.4.1).
   A marked revision has its own `version_id`, and
   `ancestor_version_ids` where the base has a `version_id` (section 2.4.1).
@@ -2075,7 +2110,7 @@ Each input is first a valid study (section 2), and so is the result.
 | R2 | an unresolved or invalid choice of distribution marking (section 6.1); a batch with a note, a keyed note, a long name or a description other than the base's, which the revision would drop, unless the caller states the keyed note of the revision; a batch with a `title`, `license`, `references` or `source` other than the base's, or without a `source` where the base has one, unless the caller states that of the revision; a batch with `computed_from_version_id` (section 6.4) |
 | R3 | conflicting label declarations, another category or mesh code at the same ID, or group references (including group links that differ or appear on only one side for a moving or changing support), a support, axis, quantity, row label, mesh label or correspondence in one input and not the other (except for missing result columns as section 6.1 allows); a support of another kind, coordinate count (except as section 6.1 allows) or units, different site IDs on a fixed or moving support or within a shared instance, different positions on a fixed support or within a shared instance, different cell IDs, types or ordered sequences of site IDs on a fixed or moving support or in a shared instance, sites of a shared instance in one of the two alone, or another reason why it has none, disagreement on cell presence (except as section 6.1 allows); an axis of the other kind, with other units, or with other coordinates or labels, or the same in another order; a quantity with another input declaration (except bounds that differ as section 6.1 allows), precision declaration, element type (except as section 6.1 allows), units, another association, on another support, or with other fixed axes or the same in another order; a correspondence between other supports, in the other direction, or with another set of pairs of site IDs; another frame, frame or coordinates of a support, component or reference value, or one in only one of the two |
 | R4 | a batch with no rows; a batch row ID that is a row of the base |
-| R7 | a comparison reported under section 6 when the caller requires a strict join |
+| R7 | a comparison required under section 6 when the caller requires a strict join |
 
 The batch may list a support's sites, and a correspondence's pairs, in any
 order. Match sites by ID within each fixed or moving support or shared instance
@@ -2281,7 +2316,7 @@ failed.
 | R3 | a disagreement on anything that both files hold |
 | R5 | files not shown to belong together; a row that the base lacks; nothing to add, which is no new quantity or row label, no value of a result that is present, no code that changes and no status that changes; a new quantity that is an input, or a constant that nothing new names as said above; a row that the version it was computed from did not have, where that is an ancestor; part of a row, or of its shape, as said above; missing rows of a new int64 quantity, or of a new changing or moving support |
 | R6 | another value where the base already has one; code 5 in one of the two against a value or code 3 in the other |
-| R7 | a comparison reported under section 6 when the caller requires a strict join |
+| R7 | a comparison required under section 6 when the caller requires a strict join |
 
 ## 7. Models
 
@@ -2548,7 +2583,8 @@ names another rule.
   or a reference value the constants so named by number, with the same
   element type, units, direction and frame. A name that is a constant in the one and varies by row in
   the other is a difference, as are two descriptions of one frame. No option of the request excuses one.
-  What only one of the two states is reported, as is a frame that only one of them describes, or neither.
+  Report what only one file states, including a description that only one
+  gives for a shared frame. The rule for an undescribed root appears below.
   When publishing a prediction, compare the values the model computes
   with those the query gives for the same rows. This applies to what
   an input depends on (section 6.4) and to each shared frame that places
@@ -2579,10 +2615,11 @@ names another rule.
   is a disagreement. So is using the same vector for different axes
   of the same frame.
 - **Components without a frame.** A component that names no frame is compared
-  as one along the frame of its support. Where only one of the two files says which
-  frame a support is in, that holds in both, since the points are equal, if its
-  coordinates are `x`, `x/y` or `x/y/z`. With others, a component that depends on
-  it is refused.
+  as one along the frame of its support. If only one file gives the support
+  a frame and its coordinates are `x`, `x/y` or `x/y/z`, the request assumes
+  the same frame for both. Equal point coordinates alone cannot establish
+  this. Report the assumption and refuse it in strict mode. For other
+  coordinates, refuse a component that depends on this assumption.
 - **Axes.** Each fixed axis of an input has the contract's kind, units and
   number of positions. Coordinates compare by numeric equality, with
   positive and negative zero equal. Labels compare byte for byte, in order.
@@ -2610,7 +2647,9 @@ constants of the query that the contract does not know or gives as results, cons
 does not state, a standard deviation, quantile or derivative that the query gives of an input (even under the name of a model output), reference shapes that differ, long names and
 descriptions that differ or that only the query gives, those of the results' supports and axes included, what
 only one of the two says of a frame, of the frame of a support or of what an input
-was made with.
+was made with. For each frame common to the query and the contract, follow
+the parents to the root. If neither file describes that root, report the
+assumed orientation and refuse it in strict mode (P2).
 
 It also reports, and never refuses, the status of the requested rows, inputs
 that are results in the query, since what one model computes another can take, long names and descriptions that only
@@ -2739,10 +2778,10 @@ its own file version.
 
 Use section 1.2 to identify the file version before interpreting its
 contents. For a file with no marker, the
-[specification distributed with Gamut 3.0.2](https://github.com/bijective-systems-org/gamut/blob/v3.0.2/formats/gamut2/SPEC.md)
-governs file validity and meaning. This section collects the differences
-from version 3.1. For an unmarked file these rules take precedence over
-the 3.1 rules for reading and writing in sections 1 to 8.
+[specification distributed with Gamut 3.0.2](https://github.com/bijective-systems-org/gamut/blob/d18bbd64d56e10b20ee6299cfced52e23b6dbd5f/formats/gamut2/SPEC.md)
+governs file validity and meaning. Where this section expressly clarifies
+that edition, follow the clarification. For an unmarked file these rules
+take precedence over the 3.1 rules for reading and writing in sections 1 to 8.
 
 The version of a source file does not select an earlier implementation
 of a join or a prediction request. Apply sections 6 and 8 to the operation

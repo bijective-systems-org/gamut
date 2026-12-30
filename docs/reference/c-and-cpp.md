@@ -12,7 +12,9 @@ The library every language uses is a C++ core behind a C interface. Its headers:
 The C++ headers are header-only, with exceptions for errors and standard
 containers for data. All are installed with the library
 ([installing](../install.md)). For the study headers use
-`find_package(gamut 3.1 REQUIRED)` and link to `gamut::gamut`.
+`find_package(gamut 3.1 REQUIRED)`. For a program that uses only calls
+available in 3.0, `find_package(gamut 3.0 REQUIRED)` is enough. Link to
+`gamut::gamut` in either case.
 
 An example written in C++ has a C++ tab, quoted from a program in
 `examples/cpp`; the [examples](../guide/README.md) say which are.

@@ -111,6 +111,8 @@ has a table of each call and what it is now. The calls of `gamut.exchange` that
 - `gamut append` says once the runs are in the file which `source`, title, license, references and notes of the
   other file or document it does not take, and whose source the runs now stand under.
 - A label with listed `categories` says when a run brings another one, which is stored as before.
+- When joining runs on a fixed mesh, `create_revision` keeps all the category
+  names of a mesh label, even names that no node or cell uses.
 - A `gamut/1` file whose program was stopped opens with the runs it has and says so. 3.0 refused it.
 - In Rust, `Reason` has one more variant, `NotApplicable`. A `match` that names them all needs it.
 - Adding runs to a `gamut/1` file with `gamut.open(path, "a")` says once when a result is left out, infinity or
@@ -152,8 +154,8 @@ of values, and keeping the promise would have kept those limits.
   `for_reader="3.0"`. The new file has the limits of version 3.0.
 - Gamut 3.1 reads every `gamut/2` file that 3.0 wrote.
 
-What holds from now on: every 3.x release reads the `gamut/2` files of all
-versions before it. Later major releases go on reading each version for at
+Every Gamut 3.x release reads all versions of `gamut/2` published up to
+that release, from 3.0 on. Later major releases go on reading each version for at
 least two years after the last release that writes it. The format grows by
 numbered versions, and a file names the version it needs. The name `gamut/2`
 stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#12-versions)).
