@@ -449,6 +449,21 @@ def _part(path, row, member, *, units="Pa", marking="Design team", offset=0):
         return study.describe()
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_append_explains_an_absent_result_in_either_file(tmp_path, capsys, reverse):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for path, row in ((a, 1), (b, 3)):
+        angle = {"role": "condition", "units": "degree"}
+        with gamut.create(path, inputs={"angle": angle}, results={"lift": "N"} if path == a else {}) as s:
+            s.add_run({"angle": float(row), **({"lift": 9.0} if path == a else {})}, row_id=row)
+    dst, src = (b, a) if reverse else (a, b)
+    code, report, _ = run(capsys, "append", str(dst), str(src), "--json")
+    problem = json.loads(report)["problems"][0]
+    assert code == 2 and problem["rule"] == "R3" and problem["path"] == "quantity/lift"
+    assert ("missing from the base" if reverse else "missing from the batch") in problem["message"]
+    assert "--fill-missing-results" in problem["message"] and "unspecified" in problem["message"]
+
+
 def test_append_fills_only_absent_result_columns_on_request(tmp_path, capsys):
     a, b = tmp_path / "a", tmp_path / "b"
     for path, row, name in ((a, 1, "lift"), (b, 3, "drag")):
@@ -542,6 +557,10 @@ def test_append_refuses_the_whole_batch(tmp_path, capsys, problem, rule):
     assert code == (1 if problem == "legacy" else 2)
     error = json.loads(out)["problems"][0]
     assert error["rule"] == rule and "source 2 of 2" in error["message"]
+    if problem == "marking":
+        assert "--marking-from" in error["message"] and "marking_from" not in error["message"]
+    if problem == "units":
+        assert "--fill-missing-results" not in error["message"]
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
 
 
@@ -555,7 +574,8 @@ def test_append_selects_a_marking_for_all_sources(tmp_path, capsys, option, choi
     _part(b, 2, "mid", offset=2, marking="Later")
     before = dst.read_bytes(), a.read_bytes(), b.read_bytes()
     for selected in ("source", "source:0", "source:1", "source:3", "batch", ""):
-        code, _, _ = run(capsys, "append", str(dst), str(a), str(b), "--marking-from", selected)
+        code, out, err = run(capsys, "append", str(dst), str(a), str(b), "--marking-from", selected)
+        assert "marking_from" not in out + err
         assert code == 2 and (dst.read_bytes(), a.read_bytes(), b.read_bytes()) == before
     code, out, err = run(capsys, "append", str(dst), str(a), str(b), option, choice, "--json")
     assert code == 0 and json.loads(out)["rows"] == 2, err

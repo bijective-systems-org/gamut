@@ -1710,13 +1710,13 @@ std::optional<std::string> MarkingChoice::resolve(const std::string& first, cons
                                                   const std::string& second, const std::optional<std::string>& b,
                                                   const char* rule) const {
   if (!given()) {
-    need(a == b, rule, "the inputs have different markings. Give the output marking or choose a marked input with marking_from",
+    need(a == b, rule, "the inputs have different markings. Give the output marking or choose a marked input",
          "marking");
     return a;
   }
-  need(!(value && from), rule, "give only one of marking and marking_from", "marking");
+  need(!(value && from), rule, "choose just one way to set the marking. Give it directly or select a marked input", "marking");
   if (from) {
-    need(*from == first || *from == second, rule, "set marking_from to " + quoted(first) + " or " + quoted(second), "marking");
+    need(*from == first || *from == second, rule, "take the marking from " + quoted(first) + " or " + quoted(second), "marking");
   }
   const auto& selected = value ? value : (*from == first ? a : b);
   need(selected.has_value(), rule, "the selected file has no marking to take", "marking");

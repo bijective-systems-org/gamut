@@ -875,7 +875,7 @@ std::int64_t append_files_with(const std::string& dst, const std::vector<std::st
     need(!strict, "", "strict takes gamut/2 studies");
     need(!remarks, "", "join remarks take gamut/2 studies");
     need(!choices.fill_missing_results, "", "fill_missing_results takes gamut/2 studies");
-    need(!marking_from, "", "marking_from takes gamut/2 studies. For gamut/1 give the output marking");
+    need(!marking_from, "", "only gamut/2 can take a marking from a named input. For gamut/1 give the output marking");
   }
   for (std::size_t k = 0; k < srcs.size(); ++k) {
     about(k, [&] {
@@ -908,7 +908,7 @@ std::int64_t append_files_with(const std::string& dst, const std::vector<std::st
           for (std::size_t k = 0; k < srcs.size(); ++k) {
             if ((!many && *marking_from == "source") || *marking_from == "source:" + std::to_string(k + 1)) selected = k;
           }
-          need(selected.has_value(), "R2", "set marking_from to destination or to a source in command order, "
+          need(selected.has_value(), "R2", "take the marking from destination or a source in command order, "
                "such as source:1 for the first source", "marking");
           // Use the same open file for the marking and the rows, even
           // when the selected file is the last of several sources.

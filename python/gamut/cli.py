@@ -1248,7 +1248,12 @@ def cmd_append(args: argparse.Namespace) -> int:
             # A refusal to combine valid studies is a usage error.
             if e.rule and e.rule not in ("R1", "R2", "R3", "R4", "R7", "P7"):
                 raise
-            raise _Usage(e.rule, e.message, e.path) from None
+            message = e.message
+            if e.rule == "R2" and e.path == "marking":
+                message += " (--marking or --marking-from)"
+            elif e.rule == "R3" and message.endswith("choose to fill missing results"):
+                message += " (--fill-missing-results)"
+            raise _Usage(e.rule, message, e.path) from None
         origin = args.document if len(sources) == 1 else _counted(len(sources), "file") + (
             f" ({empty} without runs)" if empty else "")      # a job that stopped early leaves such a file
         result = {"appended": args.file, "rows": n}

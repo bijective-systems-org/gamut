@@ -31,20 +31,29 @@ void need(bool ok, const char* rule, const std::string& message, const std::stri
   if (!ok) throw Error(rule, message, path);
 }
 
+bool can_fill(const Quantity& q) {
+  return q.result && q.role.empty() && q.association != Association::Constant && q.values.dtype() != DType::Int64;
+}
+
 // Every member of one collection of the base is in the batch, and no other.
 template <class T>
 void same_names(const std::vector<T>& base, const std::vector<T>& batch,
-                std::string (*path_of)(const std::string&), const std::string& kind) {
+                std::string (*path_of)(const std::string&)) {
+  const auto missing = [&](const T& x, const char* side) {
+    const auto path = path_of(x.name);
+    std::string message = path + " is missing from the " + side;
+    if constexpr (std::is_same_v<T, Quantity>) {
+      if (can_fill(x)) {
+        message += ". To record these gaps as unspecified, choose to fill missing results";
+      }
+    }
+    throw Error("R3", message, path);
+  };
   for (const T& x : base) {
-    if (named(batch, x.name) != nullptr) continue;
-    throw Error("R3", path_of(x.name) + " is missing from the batch; it holds every " + kind +
-                          " of the base",
-                path_of(x.name));
+    if (!named(batch, x.name)) missing(x, "batch");
   }
   for (const T& x : batch) {
-    if (named(base, x.name) != nullptr) continue;
-    throw Error("R3", path_of(x.name) + " of the batch is not a " + kind + " of the base",
-                path_of(x.name));
+    if (!named(base, x.name)) missing(x, "base");
   }
 }
 
@@ -84,7 +93,7 @@ void fill_results(Study& target, const Study& other, const char* side, JoinRemar
   for (const Quantity& q : other.quantities) {
     if (target.find_quantity(q.name)) continue;
     const auto path = quantity_path(q.name);
-    need(q.result && q.role.empty() && q.association != Association::Constant && q.values.dtype() != DType::Int64,
+    need(can_fill(q),
          "R3", path + " is missing from the " + side + ". Only declared floating-point results can be filled", path);
     if (!q.component.vector.empty()) {
       // The two files cannot contribute different directions or names
@@ -326,13 +335,13 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
   check_annotation(base, batch);
   check_new_rows(base, batch);
 
-  same_names(base.supports, batch.supports, support_path, "support");
-  same_names(base.axes, batch.axes, axis_path, "axis");
+  same_names(base.supports, batch.supports, support_path);
+  same_names(base.axes, batch.axes, axis_path);
   same_frames(base.frames, batch.frames);   // first, since their parts are quantities that nobody named
-  if (!stated.fill_missing_results) same_names(base.quantities, batch.quantities, quantity_path, "quantity");
-  same_names(base.correspondences, batch.correspondences, correspondence_path, "correspondence");
-  same_names(base.labels, batch.labels, label_path, "row label");
-  same_names(base.mesh_labels, batch.mesh_labels, mesh_label_path, "mesh label");
+  if (!stated.fill_missing_results) same_names(base.quantities, batch.quantities, quantity_path);
+  same_names(base.correspondences, batch.correspondences, correspondence_path);
+  same_names(base.labels, batch.labels, label_path);
+  same_names(base.mesh_labels, batch.mesh_labels, mesh_label_path);
   for (const Support& s : base.supports) {
     same_placement(s, *batch.find_support(s.name));
   }

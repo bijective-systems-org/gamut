@@ -68,6 +68,7 @@ for k = 1:2
 end
 refused(ok, 'nonblank', @() gamut.append(paths{:}, 'Marking', ''));
 refused(ok, 'marking', @() gamut.append(paths{:}, 'MarkingFrom', ""));
+refused(ok, 'fill missing results', @() gamut.append(paths{:}, 'MarkingFrom', 'source'));
 [n, lines] = gamut.append(paths{:}, 'MarkingFrom', 'source', 'FillMissingResults', true, 'Strict', true);
 ok(n == 1, 'take the source marking');
 ok(numel(lines) == 2 && contains(lines{1}, 'drag') && contains(lines{2}, 'lift'), 'report both absent columns');
