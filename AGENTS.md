@@ -96,7 +96,7 @@ arrays faithfully. The core checks what those arrays mean in a file.
   another major version. The Rust C binding `bijective-gamut-sys` follows
   the core version. The safe crate `bijective-gamut` has its own version.
   Both come from the same Gamut tag. The Julia and Rust install
-  instructions name the 3.0.2 release tag.
+  instructions name the 3.1.0 release tag.
 - **Documentation is tested.** Guide and README code blocks are lines of the
   examples and output blocks what they print; benchmark numbers come from
   `bench/results/`.

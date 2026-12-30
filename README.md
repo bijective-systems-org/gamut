@@ -161,9 +161,9 @@ another approach is faster.
 |---|---|
 | Python 3.11 or later | `pip install bijective-gamut` |
 | MATLAB R2023b or later | open `Gamut.mltbx` from the [latest release](https://github.com/bijective-systems-org/gamut/releases/latest) |
-| Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.0.2")`, with `GAMUT_LIBRARY` set to the 3.0.2 library file |
-| C++ and C | Extract the `gamut-core-3.0.2` archive for your platform from the [release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.0.2), or build and install with CMake. Link `gamut::gamut`. For the study headers `gamut/study.hpp` (C++17) or `gamut/study.h` (C), use a core from 3.1 or later and `find_package(gamut 3.1 REQUIRED)` |
-| Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.2" }`, with `GAMUT_LIB_DIR` set to the 3.0.2 archive's `lib/` directory |
+| Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.1.0")`, with `GAMUT_LIBRARY` set to the 3.1.0 library file |
+| C++ and C | Extract the `gamut-core-3.1.0` archive for your platform from the [release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.1.0), or build and install with CMake. Link `gamut::gamut`. For the study headers `gamut/study.hpp` (C++17) or `gamut/study.h` (C), use a core from 3.1 or later and `find_package(gamut 3.1 REQUIRED)` |
+| Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.1.0" }`, with `GAMUT_LIB_DIR` set to the 3.1.0 archive's `lib/` directory |
 
 In Python, install `bijective-gamut`, then `import gamut`; the PyPI project
 named `gamut` is a different package. [Installing](https://bijective-systems-org.github.io/gamut/install.html) has

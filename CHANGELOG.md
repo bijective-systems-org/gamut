@@ -1,6 +1,6 @@
 # Changelog
 
-## 3.1.0 (unreleased)
+## 3.1.0 (2026-12-30)
 
 One set of calls now writes and reads studies of both formats. `gamut/2` files
 are compressed, carry checksums and can hold a study
@@ -163,7 +163,7 @@ completed study without edits leaves it unchanged.
 
 - Gamut 3.0 refuses a file marked `NEEDS_GAMUT_3.1_OR_LATER`. It usually
   names the marker. If an earlier check fails, it reports that problem
-  instead. For example, 3.0 accepts at most 1,024 keyed notes.
+  instead. For example, 3.0 accepts at most 1024 keyed notes.
 - To send a file to someone with Gamut 3.0, run
   `gamut repack FILE -o NEW --for-reader 3.0`, or `exchange.repack` with
   `for_reader="3.0"`. The new file has the limits of version 3.0.
@@ -391,7 +391,7 @@ if you did one of the following.
 - Permissions that you change during an append are kept, except on Windows.
 - A file that has label codes outside their table takes no runs with new names. A
   new name would have become the name of such a code.
-- A mesh of 2^30 nodes or more can be written.
+- A mesh of 2³⁰ nodes or more can be written.
 
 ### Error messages and checks
 

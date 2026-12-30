@@ -131,7 +131,7 @@ takes `f64` values either way.
 `Cargo.toml` beside `bijective-gamut`, from the same tag:
 
 ```toml
-bijective-gamut-sys = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.2" }
+bijective-gamut-sys = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.1.0" }
 ```
 
 `close` finishes a file and says why when it cannot (a shared mesh never

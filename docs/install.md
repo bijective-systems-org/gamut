@@ -24,7 +24,7 @@ never meets another HDF5 in the same process: h5py's, MATLAB's or a
 solver's. The minimum versions for Gamut 3 are Python 3.11, NumPy
 1.26, MATLAB R2023b and Julia 1.10.
 
-**Gamut 3.0.2.** Use each language binding with a core from the same
+**Gamut 3.1.0.** Use each language binding with a core from the same
 release. The core library is
 named for its major version (`libgamut3.so`, `libgamut3.dylib`,
 `gamut3.dll`), so software built for Gamut 2 does not find it by name.
@@ -32,7 +32,7 @@ If Python or Julia finds a core of another major version, the error
 names the file to replace.
 
 `GAMUT_LIBRARY` overrides the core that the Python package carries, also
-after an upgrade. If it is set, point it at the 3.0.2 library or unset
+after an upgrade. If it is set, point it at the 3.1.0 library or unset
 it. `import gamut` warns when the core it loads is older than the package.
 
 Gamut 3.1 writes `gamut/2` by default with the new study calls and
@@ -88,10 +88,10 @@ Gamut file, for they store text and missing values their own way, and
 arrays with `gamut.create`.
 
 **From a checkout.** On platforms without a wheel, or to build the core
-yourself, from the 3.0.2 release:
+yourself, from the 3.1.0 release:
 
 ```bash
-git clone --branch v3.0.2 https://github.com/bijective-systems-org/gamut.git
+git clone --branch v3.1.0 https://github.com/bijective-systems-org/gamut.git
 cd gamut
 pip install .
 ```
@@ -113,13 +113,13 @@ Unset `GAMUT_LIBRARY` before testing. It overrides the bundled core
 even in a new environment.
 
 ```bash
-python -m venv gamut-3.0.2
-source gamut-3.0.2/bin/activate    # gamut-3.0.2\Scripts\activate on Windows
-python -m pip install bijective-gamut==3.0.2
+python -m venv gamut-3.1.0
+source gamut-3.1.0/bin/activate    # gamut-3.1.0\Scripts\activate on Windows
+python -m pip install bijective-gamut==3.1.0
 python -I -c "import importlib.metadata as m, gamut; from gamut import exchange; print(m.version('bijective-gamut'), gamut.__version__, gamut.FORMAT, exchange.FORMAT)"
 ```
 
-Expect `3.0.2 3.0.2 gamut/1 gamut/2`. The first two values identify the
+Expect `3.1.0 3.1.0 gamut/1 gamut/2`. The first two values identify the
 Python package and its core. The last two identify the two formats the
 library supports ([Python reference](reference/python.md)).
 
@@ -183,11 +183,11 @@ addpath(fullfile(pwd, '..', 'formats', 'gamut2', 'matlab'))
 /// tab | Julia
 
 Julia 1.10 or later. Add the package, `GamutFile`, from the release
-tag and use the 3.0.2 core with it.
+tag and use the 3.1.0 core with it.
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.0.2")
+Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.1.0")
 ENV["GAMUT_LIBRARY"] = "/path/to/libgamut3.dylib"   # libgamut3.so on Linux, gamut3.dll on Windows
 using GamutFile
 GamutFile.version()
@@ -213,8 +213,8 @@ with `GamutFile.register_model_type`
 
 /// tab | C++
 
-**Prebuilt core.** Download the `gamut-core-3.0.2` archive for your
-platform from [the release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.0.2)
+**Prebuilt core.** Download the `gamut-core-3.1.0` archive for your
+platform from [the release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.1.0)
 and extract it. Use the folder containing `include` and `lib` as
 `PREFIX` in [First file](first-file.md). On Windows this folder also
 contains `bin` with the DLL. You need a C++17 compiler to build the example.
@@ -223,7 +223,7 @@ contains `bin` with the DLL. You need a C++17 compiler to build the example.
 a C++17 compiler and HDF5 1.14 or later. Start outside the checkout.
 
 ```bash
-git clone --depth 1 --branch v3.0.2 https://github.com/bijective-systems-org/gamut.git
+git clone --depth 1 --branch v3.1.0 https://github.com/bijective-systems-org/gamut.git
 cd gamut
 cmake -S . -B build -DHDF5_ROOT=/path/to/hdf5 -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build build --config Release
@@ -232,7 +232,7 @@ cmake --install build --config Release --prefix /path/to/gamut-core
 
 Installing it puts the library, the C++ header `include/gamut/gamut.hpp`
 (C++17), the C header `include/gamut/gamut.h` and a CMake package in the
-prefix. Use headers and a core from the same build. The 3.0.2 library
+prefix. Use headers and a core from the same build. The 3.1.0 library
 is named `gamut3` (`libgamut3.so`, `libgamut3.dylib`,
 `gamut3.dll`). The CMake version check accepts only 3.x, so a project
 that asks for Gamut 2 does not find it. The 2.3.2 core is named
@@ -262,15 +262,16 @@ same `gamut::gamut` ([C++ and C reference](reference/c-and-cpp.md)).
 
 /// tab | Rust
 
-Rust 1.70 or later. Add the crate from the release tag and link it to
-the 3.0.2 core. For Gamut 3.1, see
-[the Rust API changes](reference/rust.md#upgrading-from-gamut-30).
+Rust 1.70 or later. The Gamut 3.1.0 tag includes `bijective-gamut` 4.0.0
+and `bijective-gamut-sys` 3.1.0. Link to the 3.1.0 core.
+If you used Gamut 3.0, check
+[which matches need a fallback](reference/rust.md#upgrading-from-gamut-30).
 
 ```toml
 [dependencies]
-bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.2" }
+bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.1.0" }
 # Only for the C calls the first does not cover, `gamut_sys` in code:
-bijective-gamut-sys = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.2" }
+bijective-gamut-sys = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.1.0" }
 ```
 
 ```bash
