@@ -229,6 +229,14 @@ Prediction 'shapes.gamut' (gamut/2)
 highest point of the unloaded wing: 0.0 m
 ```
 
+While the contract is open, `layout = gamut.OpenStudy(model.layout())`
+gives you the same inspection calls as `gamut.open`. Use
+`layout.names("inputs")` and `layout.names("results")` to see which
+columns the operations take and supply. A field can be an input without
+a role or bounds. A categorical input also appears in `names("labels")`.
+When `describe` reports a result, the operation itself may be the only
+place the file says so.
+
 `request.expected()` lists the results that the model gives, each with its
 units, dimensions and IDs. Gamut checks every answer against it. It cannot
 tell how the producer trained the model or whether the answers are accurate.
