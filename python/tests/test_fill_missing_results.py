@@ -105,6 +105,7 @@ def test_strict_checks_the_last_source_and_keeps_per_call_remarks(tmp_path):
     with pytest.raises(gamut.GamutError, match="source 2 of 2") as e:
         gamut.append(a, [b, c], strict=True, remarks=lines)
     assert e.value.rule == "R7" and lines == []
+    assert f'base "{a}" with earlier batches, batch "{c}"' in e.value.message
     assert [p.read_bytes() for p in (a, b, c)] == before
     assert gamut.append(a, b, strict=True, remarks=lines) == 1
     assert not lines

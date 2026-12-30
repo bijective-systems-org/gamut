@@ -1255,7 +1255,8 @@ def cmd_append(args: argparse.Namespace) -> int:
                 raise
             message = e.message
             if e.rule == "R2" and e.path == "marking":
-                message += " (--marking or --marking-from)"
+                selector = "source" if len(sources) == 1 else "source:N with N starting at 1"
+                message += f" (--marking TEXT, --marking-from destination or --marking-from {selector})"
             elif e.rule == "R3" and message.endswith("choose to fill missing results"):
                 message += " (--fill-missing-results)"
             raise _Usage(e.rule, message, e.path) from None

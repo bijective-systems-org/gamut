@@ -475,6 +475,7 @@ def test_append_fills_only_absent_result_columns_on_request(tmp_path, capsys):
     assert code == 0 and json.loads(report)["rows"] == 1
     lines = json.loads(report)["remarks"]
     assert len(lines) == 2 and 'base lacks "drag"' in lines[0] and 'batch lacks "lift"' in lines[1]
+    assert all(f'base "{a}", batch "{b}"' in line for line in lines)
     with gamut.open(a) as study:
         assert study.reasons("lift").tolist() == ["", "unspecified"]
         assert study.reasons("drag").tolist() == ["unspecified", ""]
@@ -558,7 +559,8 @@ def test_append_refuses_the_whole_batch(tmp_path, capsys, problem, rule):
     error = json.loads(out)["problems"][0]
     assert error["rule"] == rule and "source 2 of 2" in error["message"]
     if problem == "marking":
-        assert "--marking-from" in error["message"] and "marking_from" not in error["message"]
+        assert "--marking-from destination" in error["message"] and "--marking-from source:N" in error["message"]
+        assert "marking_from" not in error["message"]
     if problem == "units":
         assert "--fill-missing-results" not in error["message"]
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
@@ -573,6 +575,10 @@ def test_append_selects_a_marking_for_all_sources(tmp_path, capsys, option, choi
     _part(a, 1, "tip", offset=1, marking=None)
     _part(b, 2, "mid", offset=2, marking="Later")
     before = dst.read_bytes(), a.read_bytes(), b.read_bytes()
+    code, out, _ = run(capsys, "append", str(dst), str(b), "--json")
+    message = json.loads(out)["problems"][0]["message"]
+    assert code == 2 and "--marking-from source" in message and "source:N" not in message
+    assert dst.read_bytes() == before[0] and b.read_bytes() == before[2]
     for selected in ("source", "source:0", "source:1", "source:3", "batch", ""):
         code, out, err = run(capsys, "append", str(dst), str(a), str(b), "--marking-from", selected)
         assert "marking_from" not in out + err

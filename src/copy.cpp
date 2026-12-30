@@ -857,10 +857,10 @@ std::int64_t append_files_with(const std::string& dst, const std::vector<std::st
   need(!srcs.empty(), "", "no source file is given; append takes one or more");
   // With several sources, an error names the one it is about.
   const bool many = srcs.size() > 1;
-  const auto prefix = [&](std::size_t k) {
-    return (many ? "source " + std::to_string(k + 1) + " of " + std::to_string(srcs.size()) + ", " : "") +
-           "\"" + srcs[k] + "\": ";
+  const auto source_number = [&](std::size_t k) {
+    return many ? "source " + std::to_string(k + 1) + " of " + std::to_string(srcs.size()) + ", " : "";
   };
+  const auto prefix = [&](std::size_t k) { return source_number(k) + "\"" + srcs[k] + "\": "; };
   auto about = [&](std::size_t k, auto&& step) {
     try {
       step();
@@ -925,7 +925,9 @@ std::int64_t append_files_with(const std::string& dst, const std::vector<std::st
       ex::JoinRemarks told;
       for (std::size_t k = 0; k < srcs.size(); ++k) {
         about(k, [&] {
-          told.source(prefix(k));
+          // A comparison can concern either side. After the first join the base also holds earlier batches.
+          told.source(source_number(k) + "base \"" + dst + "\"" + (k ? " with earlier batches" : "") +
+                      ", batch \"" + srcs[k] + "\": ");
           ex::Study batch = selected == k ? std::move(*held) : for_revision(srcs[k]);
           study = ex::compose_revision(study, batch, revision, ex::kLatest, &told, stated);
           revision.reset();
