@@ -436,13 +436,13 @@ Study compose_revision(const Study& of, const Study& added, std::optional<std::i
     if (s.changing()) extend_support(s, in, plans.at(s.name));
     if (s.moving()) extend_moving(s, in, plans.at(s.name));
   }
-  // A changing support's mesh labels follow its catalog, so they grow with
-  // it; every other keeps the base's codes alone.
+  // Only a changing support can add codes. Even a fixed mesh can bring
+  // categories that neither study uses. Alignment put the base's names first.
   for (MeshLabel& l : next.mesh_labels) {
     const Support& in = *batch.find_support(l.support);
-    if (!in.changing()) continue;
-    append_mesh_codes(l, batch.find_mesh_label(l.name)->codes, in, plans.at(l.support));
-    l.categories = batch.find_mesh_label(l.name)->categories;   // the base's, then new ones
+    const MeshLabel& label = *batch.find_mesh_label(l.name);
+    if (in.changing()) append_mesh_codes(l, label.codes, in, plans.at(l.support));
+    l.categories = label.categories;
   }
   // The batch's codes, each already a position in the one dictionary both
   // share, after the base's; counted with the rows above.

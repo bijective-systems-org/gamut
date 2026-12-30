@@ -249,6 +249,22 @@ def test_equal_checksums_are_not_equal_values(tmp_path):
     assert refused(base.create_revision, batch, 2, tmp_path / "r.gamut") == "R3"
 
 
+def test_a_fixed_mesh_keeps_unused_categories_from_both_studies(tmp_path):
+    paths = [tmp_path / "first", tmp_path / "second"]
+    for row, (path, names) in enumerate(zip(paths, (["wall"], ["outlet", "wall"]))):
+        with small([row], path.name) as s:
+            s.add_support("wing", "m", np.array([14], I64), np.array([[0.0, 1.0]]))
+            s.add_mesh_label("zone", "wing", "sites", np.array([names.index("wall")], np.int32), names)
+            s.create(path)
+    for first, expected in enumerate((["wall", "outlet"], ["outlet", "wall"])):
+        output = tmp_path / f"joined-{first}"
+        with gamut.open(paths[first]) as a, gamut.open(paths[1 - first]) as b:
+            a.create_revision(b, 2, output)
+        with gamut.open(output) as study:
+            assert study.describe("zone").categories == expected
+            assert study.values("zone").tolist() == ["wall"]
+
+
 def test_an_old_study_grows_past_its_limits(tmp_path):
     def labelled(rows, names):
         s = exchange.new_study()
