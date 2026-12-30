@@ -4,7 +4,8 @@
     gamut validate FILE [--json]
     gamut build DOC.json -o FILE [--json]       gamut build --example
     gamut append FILE SOURCE... [--marking TEXT] [--json]
-    gamut get FILE NAME... [--where EXPR] [--rows SEL] [--zone LABEL=NAME] -o OUT [--json]
+    gamut get FILE NAME... [--rows SEL | --row-ids IDS] [--reasons]
+              [--where EXPR] [--zone LABEL=NAME] -o OUT [--json]
     gamut repack FILE -o OUT [--complete NAME]... [--for-reader 3.0] [--compression N] [--json]
 
 Readable text by default; `--json` prints one document of the shape given
@@ -17,7 +18,8 @@ otherwise (E27) among them.
 
 `info` and `validate` also read gamut/2 studies, predictions and model
 contracts. `repack` writes one again. `append` joins studies of the same
-format. Documents, `build` and `get` take gamut/1 only.
+format. `get` writes values from a study of either format or a prediction.
+Documents, `build`, `get --where`, `get --zone` and smaller study files take gamut/1 only.
 `validate` and `repack` check the whole gamut/2 file and stop at
 its first error. For a study or prediction of version 3.1, `info` checks
 the declarations and reads what the summary needs, including group codes.
@@ -1526,12 +1528,71 @@ def _select(f: Any, where: str) -> np.ndarray:
 
 
 def _savez(path: str, arrays: dict[str, np.ndarray]) -> None:
-    """np.savez with any names: its own keyword `file` cannot clash with one."""
+    """Write by name, even when a name is a keyword of np.savez."""
     import zipfile
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
         for name, value in arrays.items():
             with z.open(name + ".npy", "w", force_zip64=True) as fh:
                 np.lib.format.write_array(fh, np.asanyarray(value), allow_pickle=False)
+
+
+def _exchange_rows(f: OpenStudy, args: argparse.Namespace) -> tuple[Any, np.ndarray]:
+    """Positions for the read and exact IDs for the output, in the same order."""
+    if args.row_ids is not None:
+        try:
+            fields = args.row_ids.split(",")
+            if not all(_whole(x) for x in fields):
+                raise ValueError
+            ids = np.array([int(x) for x in fields], dtype=np.int64)
+        except (ValueError, OverflowError):
+            raise _Usage("", f"--row-ids takes int64 IDs separated by commas, not {args.row_ids!r}") from None
+        positions, _ = f._chosen_rows(None, ids)
+        return positions, ids
+
+    rows = _rows_arg(args.rows)
+    ids = f.row_ids
+    if rows is None:
+        return None, ids
+    if isinstance(rows, slice):
+        rows = np.arange(*rows.indices(len(ids)), dtype=np.int64)
+    elif rows[0] < 0 or any(a >= b for a, b in zip(rows, rows[1:])):
+        raise _Usage("", "--rows takes increasing positions counted from 0")
+    elif rows[-1] >= len(ids):
+        raise _Usage("", f"--rows: no row at position {rows[-1]} among {len(ids)} rows")
+    return rows, ids[rows]
+
+
+def _gather_exchange(args: argparse.Namespace, ext: str) -> tuple[dict[str, np.ndarray], dict[str, str],
+                                                                  np.ndarray, set[str]]:
+    """Read named values of a gamut/2 study or prediction through the shared study reader."""
+    if args.where is not None or args.zone is not None:
+        raise _Usage("", "--where and --zone take gamut/1 files; choose gamut/2 runs with --rows or --row-ids")
+    with exchange.open_study(args.file) as study, OpenStudy(study) as f:
+        rows, ids = _exchange_rows(f, args)
+        read = f.reasons if args.reasons else f.values
+        meshes = set(f.names("meshes"))
+        mesh_labels = set(f.names("mesh_labels")) if ext == ".csv" else set()
+        data: dict[str, np.ndarray] = {}
+        units: dict[str, str] = {}
+        for name in args.names:
+            if name == "row":
+                if args.reasons:
+                    raise _Usage("", "row IDs have no missing values; name what to read reasons for. "
+                                     "CSV and .npz already include the row IDs")
+                data[name], units[name] = ids, ""
+                continue
+            desc = f.describe(name)
+            if name in meshes:
+                if args.reasons and desc.get("positions"):
+                    raise _Usage("", f"use the position vector {desc.positions} for the reasons of {name}")
+                if not args.reasons or desc.get("varies") != "mesh":
+                    raise _Usage("", f"{name} is a mesh. Give a field on it, or a changing mesh with --reasons")
+            elif ext == ".csv" and (name in mesh_labels or not desc.get("at")):
+                # An axis can have as many positions as there are runs.
+                raise _Usage("", f"{name} has no row dimension; write it to .npy or .npz")
+            data[name] = np.asarray(read(name, rows=rows))
+            units[name] = "" if args.reasons else desc.get("units", "")
+    return data, units, ids, set()
 
 
 def _gather(args: argparse.Namespace) -> tuple[dict[str, np.ndarray], dict[str, str], np.ndarray,
@@ -1626,7 +1687,7 @@ def _write(path: str, ext: str, data: dict[str, np.ndarray], ids: np.ndarray) ->
                 (name, arr), = data.items()
                 w.writerow(["row"] + [f"{name}[{j}]" for j in range(arr.shape[1])])
                 for i, r in enumerate(arr):
-                    w.writerow([int(ids[i])] + [str(x) if arr.dtype.kind in "iu" else repr(float(x))
+                    w.writerow([int(ids[i])] + [repr(float(x)) if arr.dtype.kind == "f" else str(x)
                                                 for x in r])
             else:
                 w.writerow(["row"] + list(data))
@@ -1730,15 +1791,28 @@ def _replace(tmp: str, target: str, out: str) -> None:
 
 def cmd_get(args: argparse.Namespace) -> int:
     """--json: {"wrote": OUT, "names": [...], "rows": n, "shape": {name: [...]},
-    "units": {name: units}}"""
+    "units": {name: units}}. With --reasons the report adds "reasons": true."""
     out = args.output
     ext = os.path.splitext(out)[1].lower()
+    opener = _exchange_opener(args.file)
+    if opener is exchange.open_contract:
+        raise _Usage("", f"{args.file} is a model contract, with no rows; give a study or prediction")
+    if opener is None and (args.row_ids is not None or args.reasons):
+        # None also defers to this reader for a missing file or an invalid gamut/1 header.
+        with open_file(args.file):
+            if args.row_ids is not None:
+                raise _Usage("", "--row-ids takes gamut/2 files; choose gamut/1 runs with --rows")
+            raise _Usage("", "--reasons takes gamut/2 files; gamut/1 stores no reasons")
     if ext == ".gamut":
+        if opener is not None:
+            raise _Usage("", "a smaller study file takes gamut/1 only; write gamut/2 values to .csv, .npy or .npz")
         return _get_study(args)
     if not args.names:
+        if opener is not None:
+            raise _Usage("", "name what to write; gamut info shows the names")
         raise _Usage("", "name what to write (or write a smaller study file: -o NAME.gamut)")
     try:
-        data, units, ids, on_mesh = _gather(args)
+        data, units, ids, on_mesh = _gather(args) if opener is None else _gather_exchange(args, ext)
     except GamutError as e:
         # A refusal without a rule is the arguments' (exit 2); one with a rule the file's.
         if e.rule or isinstance(e, _Usage):
@@ -1746,14 +1820,23 @@ def cmd_get(args: argparse.Namespace) -> int:
         raise _Usage("", e.message, e.path) from None
     if ext in (".npy", ".npz") and not out.endswith(ext):
         out += ext                                # the name NumPy writes, whatever case was given
-    if ext in (".csv", ".npy", ".npz") and os.path.exists(out) and not args.force:
-        raise _Usage("", f"{out} exists; give --force to replace it")   # as .gamut is never replaced
+    if ext in (".csv", ".npy", ".npz") and os.path.exists(out):
+        if not args.force:
+            raise _Usage("", f"{out} exists; give --force to replace it")   # as .gamut is never replaced
+        if os.path.samefile(out, args.file):
+            raise _Usage("", f"{out} is the input file; choose another output")
     # The output's shape is checked before it is created.
     if ext not in (".csv", ".npy", ".npz"):
+        if opener is not None:
+            raise _Usage("", f"for gamut/2, OUT ends in .csv, .npy or .npz (got {ext or 'nothing'})")
         raise _Usage("", "OUT ends in .csv, .npy or .npz, or in .gamut for a smaller study file "
                          f"(got {ext or 'nothing'})")
-    if ext == ".csv" and len(data) != 1 and any(v.ndim > 1 for v in data.values()):
-        name = next(k for k, v in data.items() if v.ndim > 1)
+    # The first column of a CSV already carries the row IDs.
+    write = data
+    if opener is not None and ext == ".csv" and "row" in data:
+        write = {k: v for k, v in data.items() if k != "row"}
+    if ext == ".csv" and len(write) != 1 and any(v.ndim > 1 for v in write.values()):
+        name = next(k for k, v in write.items() if v.ndim > 1)
         raise _Usage("", f"{name} has many values per row, a column each, so it goes to CSV alone; "
                          "write each name to a CSV of its own, or all to one .npz")
     if ext == ".csv" and any(v.ndim == 0 for v in data.values()):
@@ -1762,6 +1845,12 @@ def cmd_get(args: argparse.Namespace) -> int:
                          "write it to .npz or .npy")
     if ext == ".npy" and len(data) != 1:
         raise _Usage("", "a .npy holds one array; use .npz for several")
+    if ext == ".npz":
+        # Some NumPy readers look up the ZIP member before the array name.
+        for name in ("row", *data):
+            if name + ".npy" in data:
+                raise _Usage("", f"NumPy can confuse {name}.npy with {name} in the same archive. "
+                                 f"Write {name}.npy to a separate .npy file")
     for name, v in data.items():
         if ext == ".csv" and v.ndim > 2:
             raise _Usage("", f"{name} has {v.ndim} axes, more than a CSV's rows and columns; "
@@ -1781,7 +1870,7 @@ def cmd_get(args: argparse.Namespace) -> int:
                                    suffix=".part")
         with _removed_if_stopped(args, tmp):
             os.close(fd)
-            _write(tmp, ext, data, ids)
+            _write(tmp, ext, write, ids)
             if os.name != "nt":                   # mkstemp's own mode shuts out every other user
                 with contextlib.suppress(OSError):    # a mount that keeps no modes
                     os.chmod(tmp, _mode(target))
@@ -1795,13 +1884,22 @@ def cmd_get(args: argparse.Namespace) -> int:
             os.remove(tmp)
     doc = {"wrote": out, "names": list(data), "rows": int(len(ids)),
            "shape": {k: list(v.shape) for k, v in data.items()}, "units": units}
+    if args.reasons:
+        doc["reasons"] = True
     _emit(args, doc, f"wrote {out}: " + ", ".join(
-        f"{k} {'x'.join(map(str, v.shape))} [{units[k]}]" for k, v in data.items()))
+        f"{k} {'x'.join(map(str, v.shape))} [{'reasons' if args.reasons else units[k]}]" for k, v in data.items()))
     _note_if_empty(args, len(ids))
     return 0
 
 
 # --- entry ------------------------------------------------------------------------------------
+
+
+class _RowSelection(argparse.Action):
+    def __call__(self, parser: Any, namespace: argparse.Namespace, values: Any, option_string: Any = None) -> None:
+        if getattr(namespace, self.dest, None) is not None:
+            raise _Usage("", f"give {option_string} once, with a comma-separated list")
+        setattr(namespace, self.dest, values)
 
 
 class _Parser(argparse.ArgumentParser):
@@ -1872,14 +1970,22 @@ def main(argv: list[str] | None = None) -> int:
                                           "one source, or source:N counting sources from 1")
     p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_append)
-    p = sub.add_parser("get", help="write selected data to a file")
-    p.add_argument("file", help="the gamut/1 study file to read")
+    p = sub.add_parser("get", help="write selected data to a file", description=(
+        "Write values from a study or prediction. A missing floating-point value is NaN. For gamut/2, "
+        "use --reasons to see why. Read a field on a changing mesh one row at a time. "
+        "Use gamut info to find names and gamut validate to check every value."))
+    p.add_argument("file", help="a gamut/1 or gamut/2 study, or a gamut/2 prediction")
     p.add_argument("names", nargs="*", help="what to write; none for a smaller study file")
-    p.add_argument("--where", help='the runs that meet a condition: "status == converged"')
-    p.add_argument("--rows", help="a:b or i,j,k")
-    p.add_argument("--zone", help="LABEL=NAME: the nodes or cells of one zone")
+    p.add_argument("--where", help='gamut/1: the runs that meet a condition: "status == converged"')
+    which = p.add_mutually_exclusive_group()
+    which.add_argument("--rows", action=_RowSelection, help="positions from 0: a:b or increasing i,j,k")
+    which.add_argument("--row-ids", action=_RowSelection, metavar="IDS",
+                       help="gamut/2: row IDs in the given order, e.g. 31,7")
+    p.add_argument("--reasons", action="store_true", help="gamut/2: write reasons in place of values, "
+                   "empty where present; use a changing mesh's name for its reasons")
+    p.add_argument("--zone", help="gamut/1: LABEL=NAME, the nodes or cells of one zone")
     p.add_argument("-o", "--output", required=True,
-                   help="the file to write: .csv, .npy or .npz, or .gamut for a smaller study file")
+                   help="the file to write: .csv, .npy or .npz, or .gamut for a smaller gamut/1 study")
     p.add_argument("--force", action="store_true",
                    help="replace an existing .csv, .npy or .npz output (a .gamut one is never replaced)")
     p.add_argument("--json", action="store_true", help=as_json)
@@ -1927,8 +2033,7 @@ def main(argv: list[str] | None = None) -> int:
             print(_text(f"error: {message}"), file=sys.stderr)
         return 2
     except MemoryError as e:
-        message = f"not enough memory ({e})" + ("; choose fewer runs with --rows or --where, or part of the "
-                                                "mesh with --zone" if "get" in given[:2] else "")
+        message = f"not enough memory ({e})" + ("; choose fewer runs with --rows" if "get" in given[:2] else "")
         print(_problems_json([("", "", message)]) if _Parser.wants_json else f"error: {message}",
               file=sys.stdout if _Parser.wants_json else sys.stderr)
         return 1

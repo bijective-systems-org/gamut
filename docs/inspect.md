@@ -40,14 +40,22 @@ $ gamut validate first.gamut
 gamut/2: no errors
 ```
 
-Use the same Python calls for either format. Pair each result with the
-row ID stored in the study. The IDs can differ from the row positions.
+Use [`gamut get`](reference/command-line.md#taking-data-out) with either
+format. The first column holds the run IDs, which can differ from row
+positions. The command reports the unit in brackets.
+
+```console
+$ gamut get first.gamut cl -o lift.csv
+wrote lift.csv: cl 3 [1]
+```
+
+Here is the same export in Python.
 
 ```python
 import csv
 import gamut
 
-with gamut.open("first.gamut") as study, open("lift.csv", "x", newline="") as output:
+with gamut.open("first.gamut") as study, open("lift-python.csv", "x", newline="") as output:
     table = csv.writer(output)
     table.writerow(["row", "cl"])
     table.writerows(zip(study.row_ids, study.values("cl")))
@@ -55,8 +63,7 @@ with gamut.open("first.gamut") as study, open("lift.csv", "x", newline="") as ou
 
 In `lift.csv`, the three lift coefficients are 0, 0.22 and 0.44.
 For a different table, substitute its path and a result name from its
-report. Read the unit before using the numbers. For a `gamut/1` file,
-the command line also offers `gamut get FILE cl -o lift.csv`.
+report. Read the unit before using the numbers.
 
 ## Read a gamut/2 report
 

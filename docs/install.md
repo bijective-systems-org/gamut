@@ -51,7 +51,8 @@ Models and predictions of `gamut/2` have an interface of their own, which each
 tab below names ([models, predictions and revisions](guide/exchange.md)).
 With the Python package, [inspect and validate](inspect.md) either format
 from the command line. [`gamut append`](guide/09-combining-files.md#join-runs-from-parallel-jobs)
-joins studies of the same format. `build` and `get` use `gamut/1`.
+joins studies of the same format. [`gamut get`](reference/command-line.md#taking-data-out)
+exports values from either format. `gamut build` creates a `gamut/1` study.
 
 /// tab | Python
 

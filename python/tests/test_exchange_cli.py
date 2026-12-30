@@ -1,4 +1,4 @@
-"""gamut info and gamut validate on both formats: what a gamut/2 file
+"""gamut info, get and validate on both formats: what a gamut/2 file
 declares, the one error its reader stops at, and the gamut/1 output, notices
 and diagnoses as they were."""
 
@@ -610,11 +610,171 @@ def test_gamut1_reports_and_notices_are_unchanged(tmp_path, capsys):
     assert (code, err) == (0, "")
 
 
-def test_other_commands_refuse_gamut2_and_help_says_what_is_checked(tmp_path, capsys):
-    path, out_file = write_study(tmp_path / "s.nc"), tmp_path / "angle.csv"
-    code, out, _ = run(capsys, "get", path, "angle", "-o", out_file, "--json")
-    assert code == 1 and json.loads(out)["problems"][0]["rule"] == "E1" and not out_file.exists()
-    for command, says in (("validate", "the first error in a gamut/2 file"),
+def test_get_keeps_the_rows_units_and_array_types(tmp_path, capsys):
+    path = write_study(tmp_path / "s.nc")
+    before = path.read_bytes()
+    gamut.set_marking_notice(True)
+    csv = tmp_path / "cases.csv"
+    code, out, err = run(capsys, "get", path, "case", "angle", "--row-ids", f"{LARGE},7",
+                         "-o", csv, "--json")
+    assert code == 0 and err.count(BLOCK) == 1 and MARKING in err
+    assert json.loads(out) == {"wrote": str(csv), "names": ["case", "angle"], "rows": 2,
+                               "shape": {"case": [2], "angle": [2]}, "units": {"case": "", "angle": "degree"}}
+    assert csv.read_text().splitlines() == ["row,case,angle", f"{LARGE},B,2.0", "7,A,1.0"]
+    out_file = tmp_path / "fields.npz"
+    code, out, err = run(capsys, "--no-marking-notice", "get", path, "row", "pressure", "spectrum",
+                         "--rows", "1:2", "-o", out_file, "--json")
+    assert (code, err) == (0, "")
+    assert json.loads(out)["units"] == {"row": "", "pressure": "Pa", "spectrum": "Pa"}
+    with np.load(out_file) as got:
+        assert got["row"].tolist() == [LARGE]
+        assert got["spectrum"].dtype == np.float32 and got["spectrum"].tolist() == [[6, 7]]
+        assert got["pressure"].tolist() == [[101300.0]]
+    assert run(capsys, "get", path, "count", "zone", "frequency", "-o", out_file, "--force")[0] == 0
+    with np.load(out_file) as got:
+        assert got["count"].dtype == np.int64 and got["count"].shape == () and got["count"].item() == LARGE
+        assert got["zone"].tolist() == ["wall"] and got["frequency"].tolist() == [10, 20]
+    assert path.read_bytes() == before
+
+
+def test_get_keeps_numpy_member_names_unambiguous(tmp_path, capsys):
+    path, archive = tmp_path / "study", tmp_path / "output.npz"
+    with exchange.new_study() as s:
+        s.set_rows(ids(11, 12))
+        for name, start in (("row.npy", 40.), ("x", 50.), ("x.npy", 60.)):
+            s.add_typed_quantity(name, "1", np.array([start, start + 1]))
+        s.create(path)
+    assert run(capsys, "get", path, "x.npy", "-o", archive)[0] == 0
+    with np.load(archive) as saved:
+        assert saved["row"].tolist() == [11, 12] and saved["x.npy"].tolist() == [60., 61.]
+    before = archive.read_bytes()
+    for names in (["row.npy"], ["x.npy", "x"]):
+        code, out, _ = run(capsys, "get", path, *names, "--force", "-o", archive, "--json")
+        assert code == 2 and names[0] in json.loads(out)["problems"][0]["message"]
+        assert archive.read_bytes() == before
+    single = tmp_path / "result.npy"
+    assert run(capsys, "get", path, "row.npy", "-o", single)[0] == 0
+    assert np.load(single).tolist() == [40., 41.]
+
+
+def test_get_matches_a_prediction_and_its_query_without_an_evaluator(tmp_path, capsys):
+    study = write_study(tmp_path / "study")
+    contract = write_contract(tmp_path / "contract")
+    prediction = write_prediction(tmp_path / "prediction", study, contract)
+    out_file = tmp_path / "lift.csv"
+    code, out, _ = run(capsys, "get", prediction, "angle", "lift", "--row-ids", LARGE, "-o", out_file)
+    assert code == 0 and "angle 1 [degree], lift 1 [N]" in out
+    assert out_file.read_text().splitlines() == ["row,angle,lift", f"{LARGE},2.0,0.5"]
+    earlier = tmp_path / "earlier"
+    exchange.repack(study, earlier, for_reader="3.0")
+    angle = tmp_path / "angle.npy"
+    assert run(capsys, "get", earlier, "angle", "--row-ids", LARGE, "-o", angle)[0] == 0
+    assert np.load(angle).tolist() == [2.0]
+    code, out, _ = run(capsys, "get", contract, "lift", "-o", out_file, "--json", "--force")
+    assert code == 2 and "model" in json.loads(out)["problems"][0]["message"]
+    assert out_file.read_text().splitlines()[-1] == f"{LARGE},2.0,0.5"
+
+
+def test_get_reasons_on_different_meshes(tmp_path, capsys):
+    path, out_file = tmp_path / "jobs", tmp_path / "values.npz"
+    with exchange.new_study() as s:
+        s.set_rows(ids(71, 3))
+        s.add_changing_support("pipe", "m", ids(0, 1), ids(0, 2, 5), ids(1, 2, 1, 2, 3),
+                               np.array([[0.0], [2.0], [0.0], [1.0], [2.0]]), ids(1, 0))
+        s.add_typed_quantity("pressure", "Pa", np.array([0., np.nan, np.nan, 3., 4.]), support="pipe",
+                             reasons=np.array([0, 5, 3, 0, 0], dtype=np.uint8))
+        s.add_support("wall", "m", ids(8, 9), np.array([[1.], [2.]]))
+        s.add_quantity("temp", "K", np.array([[280., 290.], [300., 310.]]), "wall")
+        s.create(path)
+    code, out, _ = run(capsys, "get", path, "pressure", "temp", "-o", out_file, "--json")
+    assert code == 2 and "one row" in json.loads(out)["problems"][0]["message"] and not out_file.exists()
+    assert run(capsys, "get", path, "pressure", "temp", "--rows", "0", "-o", out_file)[0] == 0
+    with np.load(out_file) as got:
+        assert got["row"].tolist() == [71] and got["temp"].tolist() == [[280., 290.]]
+        np.testing.assert_equal(got["pressure"], [[0., np.nan, np.nan]])
+    csv = tmp_path / "why.csv"
+    code, out, _ = run(capsys, "get", path, "pressure", "--row-ids", 71, "--reasons", "-o", csv, "--json")
+    assert code == 0 and json.loads(out)["units"] == {"pressure": ""} and json.loads(out)["reasons"]
+    assert csv.read_text().splitlines() == ["row,pressure[0],pressure[1],pressure[2]", "71,,not applicable,withheld"]
+
+
+def test_get_refuses_unsupported_or_invalid_requests_without_replacing_a_file(tmp_path, capsys):
+    path = write_study(tmp_path / "source.csv")
+    before = path.read_bytes()
+    for flags, part in ((["--where", "angle == 1"], "--where"),
+                        (["--zone", "zone=wall"], "--zone"),
+                        (["--rows", "2"], "row"), (["--rows", "-1"], "row"),
+                        (["--rows", "1,0"], "row"), (["--row-ids", 2**63], "--row-ids"),
+                        (["--row-ids", "7_0"], "--row-ids"), (["--row-ids", "7.1"], "--row-ids"),
+                        (["--row-ids", LARGE - 1], str(LARGE - 1)),
+                        (["--row-ids", 88, "--row-ids", 7], "--row-ids"),
+                        (["--rows", "0", "--rows", "1"], "--rows"),
+                        (["--row-ids", 7, "--rows", "0"], "--row-ids")):
+        code, out, _ = run(capsys, "get", path, "angle", *flags, "-o", tmp_path / "x.csv", "--json")
+        assert code == 2 and part in json.loads(out)["problems"][0]["message"], (flags, out)
+    assert not (tmp_path / "x.csv").exists()
+    for name in ("count", "zone", "frequency", "unknown", "wing", "probes"):
+        code, out, _ = run(capsys, "get", path, name, "-o", tmp_path / "x.csv", "--json")
+        assert code == 2 and name in json.loads(out)["problems"][0]["message"]
+    assert not (tmp_path / "x.csv").exists()
+    code, out, _ = run(capsys, "get", path, "-o", tmp_path / "small.gamut", "--json")
+    assert code == 2 and "gamut/1" in json.loads(out)["problems"][0]["message"]
+    assert not (tmp_path / "small.gamut").exists()
+    assert run(capsys, "get", path, "angle", "-o", path, "--force")[0] == 2
+    assert path.read_bytes() == before
+
+
+def test_get_respects_exact_ids_slices_and_empty_selections(tmp_path, capsys):
+    path = write_study(tmp_path / "study.nc")
+    csv = tmp_path / "selected.csv"
+    for selection, rows in ((["--row-ids", f"{LARGE},7,{LARGE}"], [f"{LARGE},2.0", "7,1.0", f"{LARGE},2.0"]),
+                            (["--rows=-1:"], [f"{LARGE},2.0"]), (["--rows", "0:0"], [])):
+        code, out, _ = run(capsys, "get", path, "row", "angle", *selection, "-o", csv, "--force", "--json")
+        assert code == 0 and json.loads(out)["rows"] == len(rows)
+        assert csv.read_text().splitlines() == ["row,angle", *rows]
+    with h5py.File(path, "r+", libver=("v110", "v110")) as f:
+        f["case"][1] = 3
+    code, out, _ = run(capsys, "get", path, "case", "-o", csv, "--force", "--json")
+    assert code == 1 and json.loads(out)["problems"][0]["rule"] == "X7"
+    assert csv.read_text().splitlines() == ["row,angle"]
+
+
+def test_get_reasons_for_a_missing_mesh(tmp_path, capsys):
+    path, csv = tmp_path / "study", tmp_path / "why.csv"
+    with gamut.create(path, meshes={"wall": {"units": "m", "varies": "mesh"}},
+                      results={"temp": {"units": "K", "at": "node"}}) as s:
+        s.add_run({}, mesh="failed", row_id=17)
+    code, out, _ = run(capsys, "get", path, "wall", "--reasons", "-o", csv)
+    assert code == 0 and out == f"wrote {csv}: wall 1 [reasons]\n"
+    assert csv.read_text().splitlines() == ["row,wall", "17,failed"]
+    code, _, err = run(capsys, "get", path, "row", "--reasons", "--force", "-o", csv)
+    assert code == 2 and "row IDs" in err
+    assert csv.read_text().splitlines() == ["row,wall", "17,failed"]
+
+
+def test_get_position_reasons_belong_to_the_vector(tmp_path, capsys):
+    path, out_file = tmp_path / "study", tmp_path / "why.npy"
+    with gamut.create(path, n_rows=1) as s:
+        s.add_mesh("wall", gamut.Mesh([[0., 0.], [1., 0.]]), units="m", positions="position")
+        s.add_quantity("position", "m", np.full((1, 2, 2), np.nan), mesh="wall", vector=["x", "y"],
+                       role="result", reasons=np.full((1, 2, 2), "failed"))
+    code, _, err = run(capsys, "get", path, "wall", "--reasons", "-o", out_file)
+    assert code == 2 and "position" in err and not out_file.exists()
+    assert run(capsys, "get", path, "position", "--reasons", "-o", out_file)[0] == 0
+    np.testing.assert_array_equal(np.load(out_file), np.full((1, 2, 2), "failed"))
+
+
+def test_gamut2_get_options_are_not_ignored_on_gamut1(tmp_path, capsys):
+    path, out = write_gamut1(tmp_path / "study"), tmp_path / "v.csv"
+    for flags in (["--row-ids", 1], ["--reasons"]):
+        code, _, err = run(capsys, "get", path, "cl", *flags, "-o", out)
+        assert code == 2 and flags[0] in err and not out.exists()
+        code, message, _ = run(capsys, "get", tmp_path / "missing", "cl", *flags, "-o", out, "--json")
+        assert code == 1 and json.loads(message)["problems"][0]["rule"] == "E1"
+
+
+def test_help_says_what_is_checked(capsys):
+    for command, says in (("get", "--reasons"), ("validate", "the first error in a gamut/2 file"),
                           ("info", "check declarations and the data needed for the summary, including group codes.")):
         with pytest.raises(SystemExit) as stop:
             cli.main([command, "--help"])

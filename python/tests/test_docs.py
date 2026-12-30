@@ -145,7 +145,7 @@ def test_inspect_page(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     text = (ROOT / "docs/inspect.md").read_text(encoding="utf-8")
     steps = sessions(text)
-    assert len(steps) == 4
+    assert len(steps) == 5
     for command, lines in steps:
         assert cli.main(command.split()[1:]) == 0
         actual = capsys.readouterr().out.splitlines()
@@ -153,6 +153,7 @@ def test_inspect_page(tmp_path, monkeypatch, capsys):
     program, = blocks(text, "python")
     exec(program, {})
     assert (tmp_path / "lift.csv").read_text().splitlines() == ["row,cl", "0,0.0", "1,0.22", "2,0.44"]
+    assert (tmp_path / "lift-python.csv").read_bytes() == (tmp_path / "lift.csv").read_bytes()
 
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")

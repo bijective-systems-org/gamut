@@ -16,6 +16,9 @@ See [What changed for existing programs](#what-changed-for-existing-programs).
 
 ### One set of calls for both formats
 
+- `gamut get` exports values from `gamut/2` studies and predictions to
+  CSV or NumPy. Select runs by their stored IDs with `--row-ids` or by
+  position with `--rows`. Use `--reasons` to see why values are missing.
 - `gamut append` joins `gamut/2` studies in one revision. Each job must
   use distinct row IDs. A repeated ID stops the whole join. Use
   `--fill-missing-results` to combine runs with different floating-point

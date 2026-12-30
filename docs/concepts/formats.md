@@ -44,7 +44,7 @@ Both formats let you add runs later. For a long sweep, see
 | Choose runs by a condition written as text | [`select`](../reference/selecting.md) | no; use a NumPy condition |
 | Models | [evaluated by one call](../guide/07-models.md) | take and give [fields and shapes](../guide/exchange.md#ask-a-model-for-a-prediction), through a request |
 | Derivatives with respect to node positions | yes | no |
-| Command line beyond `info` and `validate` | `get`, `build`, `append`, VTK import and export | [`append`](../guide/09-combining-files.md#join-runs-from-parallel-jobs), `repack` |
+| Command line beyond `info` and `validate` | `get`, `build`, `append`, VTK import and export | [`get`](../reference/command-line.md#taking-data-out), [`append`](../guide/09-combining-files.md#join-runs-from-parallel-jobs), `repack` |
 | Opens in | every version of Gamut | Gamut 3.1 and later; a [copy for 3.0](#files-for-gamut-30) can be made |
 
 Changing the format later means writing the study again. Reading it run by
