@@ -1,6 +1,6 @@
 # Studies larger than memory
 
-A study of 2000 runs on a mesh of 12 million nodes holds 100 GB of one
+A study of 2000 runs on a mesh of 12.5 million nodes holds 100 GB of one
 `float32` field. A `gamut/2` study of this size is written a column at a time,
 each field in parts, and read a part at a time. The same calls work for a
 small study, so a script can be tried on a few runs first.
