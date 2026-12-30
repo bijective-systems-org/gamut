@@ -308,6 +308,8 @@ to the order.
   section 13 (`1` for dimensionless). A quantity along an axis whose entries have different
   units, such as a list of design variables, has the units `mixed` and never `1`. Wherever units must agree, they
   compare byte for byte. For example, `m/s` and `m s-1` differ.
+  Two occurrences of `mixed` compare equal but give no units for individual
+  entries. Use separate quantities when a reader must check those units.
 - A node or cell quantity names an existing support. Its fixed axes are
   existing axes, at most 8, none twice. It holds the product of all its
   extents (rows, sites or cells, fixed axes) as values. Sections 5.1 and
@@ -1226,7 +1228,8 @@ such as a displacement or a center of gravity, the file does not say which it is
 to it unless its user says so.
 
 The origin and the axes of a row hold for everything in that row. Where a value of
-one is missing (section 2.6), the row does not state it. Axes that differ from
+one is missing (section 2.6), the row does not state that origin or axis as
+a whole. The other entries remain available as stored. Axes that differ from
 place to place on a mesh, or within a row that holds a history, are no frame
 of this version. A component along them names no frame.
 
@@ -1238,8 +1241,9 @@ differs from 0 by at most 0.002. The limit is the float64 number nearest to
 `X · (Y × Z)` is positive.
 
 Where two axes are stated the third follows: `X = Y × Z`, `Y = Z × X`,
-`Z = X × Y`. A reader can use it and says that it was calculated. A writer does
-not add it. A frame without a parent has no numbers to check. A
+`Z = X × Y`. A reader can use this calculated axis and says how it was
+obtained. If the third axis is incomplete, the calculation gives the whole
+axis. It does not fill gaps among the stored entries. A writer does not add it. A frame without a parent has no numbers to check. A
 description that tells of left-handed axes does not change what the frame is.
 Components that were measured along such axes can be given with a minus sign for the
 axis that is turned around, or without a frame.
@@ -1249,10 +1253,11 @@ axis that is turned around, or without a frame.
 growing toward the one after. About x it is 0 on y and grows toward z, about y 0
 on z and toward x, about z 0 on x and toward y. The directions `r` and `theta` at
 a place are those in which r and theta grow there, each of length 1, so a velocity along theta is in m/s and not
-in rad/s. They are known where the
-support is in this frame or in one related to it in that row, and not on the
-cylindrical axis itself. For a cell the file does not say at which point of the
-cell they are taken.
+in rad/s. To express these directions in x, y and z, a reader needs the
+azimuth of the point in this frame. It may follow from coordinates in a
+related frame. Radius and axial position alone give no azimuth. On the
+cylindrical axis itself the directions are undefined. For a cell the file
+does not say at which point of the cell they are taken.
 
 **What a frame does not say.** It says along which axes components are given, and
 not relative to what a motion is measured. The velocity relative to a blade and
@@ -1280,7 +1285,9 @@ frame, `x`, `x/y` or `x/y/z`.
 The points, the reference shape of a position-field support included, are positions
 in that frame. When a frame moves, the stored points do not change, and a reader
 returns them as stored. An `r` below 0 is refused (X7). `theta` is not a coordinate
-of a support in this version.
+of a support in this version. An omitted coordinate is unspecified. Drawing a
+section at zero azimuth or placing an omitted coordinate at zero is a display
+choice. A radial coordinate alone makes no claim of rotational symmetry.
 
 In C, `gamut_exchange_set_support_frame` gives both and
 `gamut_exchange_support_frame` reads them.

@@ -457,7 +457,9 @@ wing.close()?;
 
 - `"axes"` names a vector for each axis that you know. `drag_direction` is declared by
   that, and every run then gives it: three numbers, x, y and z in `body`.
-- Two axes are enough, because the third follows from them.
+- Two complete axes determine the third by a cross product. If one entry of
+  the third is missing, calculate the whole direction and label it as calculated.
+  Keep the original readings separate.
 - `"same"` says that the origin, or an axis, is that of the parent.
 
 A reader can now check the coefficient:
@@ -900,7 +902,9 @@ turn them into the frame of the aircraft: the origin, plus each coordinate times
   `to_pyvista()` then puts them in those columns.
 - **Around an axis**, the directions are `"r"` and `"theta"`. The frame says which axis with
   `"cylindrical_axis": "x"`. The columns of a vector are always in the order r, theta, x, y, z.
-  An axisymmetric mesh has the coordinates `["r", "x"]`, in that order.
+  A section along x can have coordinates `["r", "x"]`, in that order, or just
+  `["r"]` for a line of radii. Neither gives the azimuth or guarantees symmetry.
+  `to_pyvista()` shows the section at zero azimuth, so r lies along y in this example.
 - **Yaw, pitch and roll** are turned into directions first. With x forward, y to starboard and z down
   in `body`, and north, east and down in its parent, the axes of `body` after yaw ψ, then pitch θ, then roll φ are:
 
