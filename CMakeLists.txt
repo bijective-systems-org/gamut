@@ -148,6 +148,11 @@ if(GAMUT_BUILD_TESTS)
                          ${GAMUT_FP_FLAGS} ${GAMUT_SANITIZER_FLAGS})
   target_link_libraries(core_writer_reader_tests PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_C_LIBRARIES}
                         ZLIB::ZLIB Threads::Threads)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The append test replaces a file just after reading it. Keep the real
+    # read, including the sanitizer's checks, under either large-file ABI.
+    target_link_options(core_writer_reader_tests PRIVATE "LINKER:--wrap=pread,--wrap=pread64")
+  endif()
   add_test(NAME core_writer_reader_tests COMMAND core_writer_reader_tests
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
   # The C++ interface, linked to the shared library as a program using it is.

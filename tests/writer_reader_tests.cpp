@@ -1804,14 +1804,12 @@ void test_private_values_stored_outside() {
   std::remove(path.c_str());
 }
 
-// A run-table column grows with each run, so appending refuses one that
-// cannot grow (E25) before writing anything.
 // What is left beside a file by its append sessions: the lock file and
 // the copies.
-std::vector<std::string> beside(const std::string& path) {
+std::vector<std::string> beside(const std::string& path, const std::string& suffix = ".appending") {
   std::vector<std::string> out;
   const std::filesystem::path p = std::filesystem::absolute(path);
-  const std::string prefix = p.filename().string() + ".appending";
+  const std::string prefix = p.filename().string() + suffix;
   for (const auto& e : std::filesystem::directory_iterator(p.parent_path())) {
     const std::string name = e.path().filename().string();
     if (name.compare(0, prefix.size(), prefix) == 0) out.push_back(name);
@@ -1819,6 +1817,8 @@ std::vector<std::string> beside(const std::string& path) {
   return out;
 }
 
+// A run-table column grows with each run, so appending refuses one that
+// cannot grow (E25) before writing anything.
 void test_append_needs_growable_columns() {
   const std::string path = "wr_fixed.gamut";
   {
@@ -2528,6 +2528,72 @@ void failing_appends(long& countdown, long step) {
   }
   std::remove(base.c_str());
   std::remove(path.c_str());
+}
+
+// A changed timestamp makes close compare the bytes. Replace the file
+// after the read starts: the open descriptor still yields the old bytes.
+struct Replacement {
+  FileState original;
+  const char* from;
+  const char* to;
+  bool done = false;
+  static thread_local Replacement* pending;
+  ~Replacement() { pending = nullptr; }
+};
+
+thread_local Replacement* Replacement::pending = nullptr;
+
+ssize_t after_read(int fd, ssize_t n) {
+  auto* r = Replacement::pending;
+  // The session may read a clone first.
+  if (n > 0 && r && state_of(fd).same_file(r->original)) {
+    Replacement::pending = nullptr;
+    r->done = std::rename(r->from, r->to) == 0;
+  }
+  return n;
+}
+
+extern "C" ssize_t __real_pread(int, void*, size_t, off_t);
+extern "C" ssize_t __real_pread64(int, void*, size_t, off64_t);
+extern "C" ssize_t __wrap_pread(int fd, void* data, size_t size, off_t at) {
+  return after_read(fd, __real_pread(fd, data, size, at));
+}
+extern "C" ssize_t __wrap_pread64(int fd, void* data, size_t size, off64_t at) {
+  return after_read(fd, __real_pread64(fd, data, size, at));
+}
+
+void test_replaced_during_comparison() {
+  namespace fs = std::filesystem;
+  char dir[] = "wr_compare_XXXXXX";
+  const char* made = mkdtemp(dir);
+  CHECK(made != nullptr);
+  if (!made) return;
+  const std::string path = std::string(dir) + "/study.gamut", other = path + ".new";
+  xy_table(path, {1, 2});
+  xy_table(other, {7});
+  const std::string theirs = file_bytes(other);
+  auto w = Writer::open_append(path);
+  add_xy(*w, 3);
+  fs::last_write_time(path, fs::last_write_time(path) + std::chrono::seconds(2));
+  std::string said;
+  {
+    Replacement replacement{{}, other.c_str(), path.c_str()};
+    CHECK(state_of(path, replacement.original).empty());
+    Replacement::pending = &replacement;
+    said = refusal([&] { w->close(); });
+    CHECK(replacement.done);
+  }
+  CHECK(said.find("replaced or changed") != std::string::npos);
+  CHECK(file_bytes(path) == theirs && beside(path).empty());
+  const auto kept = beside(path, ".appended-");
+  CHECK(kept.size() == 1);
+  if (kept.size() == 1) {
+    CHECK(said.find(kept.front()) != std::string::npos);
+    const auto r = Reader::open((fs::path(dir) / kept.front()).string());
+    CHECK(read_f64(*r, "x", Selection::all()) == std::vector<double>({1, 2, 3}));
+    CHECK(read_f64(*r, "y", Selection::all()) == std::vector<double>({2, 4, 6}));
+  }
+  if (!std::getenv("GAMUT_KEEP")) fs::remove_all(dir);
 }
 
 void test_append_without_memory() { failing_appends(g_failing_allocation, 401); }
@@ -4246,6 +4312,7 @@ int main(int argc, char** argv) {
       {"another_file", test_giving_up_leaves_another_file},
 #endif
 #if defined(__linux__)
+      {"replaced_during_comparison", test_replaced_during_comparison},
       {"without_memory", test_append_without_memory},
       {"failing_write", test_append_with_a_failing_write},
 #endif
