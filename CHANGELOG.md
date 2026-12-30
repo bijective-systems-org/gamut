@@ -10,8 +10,9 @@ write `gamut/2` by default. Use `format="gamut/1"` for an older reader.
 The earlier calls still write their original format. Opening an existing
 file leaves its format unchanged.
 
-Calls released in 3.0 keep working through 3.x. Where they did something that a program
-can hardly want, they now say so; the list is under "What changed for existing programs".
+Calls released in 3.0 remain available through 3.x. Some programs need changes.
+For example, a batch that omits the study's source can now stop a revision.
+See [What changed for existing programs](#what-changed-for-existing-programs).
 
 ### One set of calls for both formats
 
@@ -100,7 +101,7 @@ of `exchange.open_study` they take the IDs alone and refuse a position.
 has a table of each call and what it is now. The calls of `gamut.exchange` that
 3.0 had still take IDs.
 
-What changed for existing programs:
+### What changed for existing programs
 
 - `create_revision` refuses a batch without a `source` where the study has one, since its runs would stand
   under a source that nobody stated for them. Give the source of the new file with the call, as
@@ -143,8 +144,9 @@ The specification in Gamut 3.0.0 to 3.0.2 promised that for two years every
 withdraws that promise.** Version 3.0 could not compress and stopped at 2 GiB
 of values, and keeping the promise would have kept those limits.
 
-- Gamut 3.0 refuses a `gamut/2` file that Gamut 3.1 writes, and names the
-  attribute `NEEDS_GAMUT_3.1_OR_LATER`. It never reads part of one.
+- Gamut 3.0 refuses a file marked `NEEDS_GAMUT_3.1_OR_LATER`. It usually
+  names the marker. If an earlier check fails, it reports that problem
+  instead. For example, 3.0 accepts at most 1,024 keyed notes.
 - To send a file to someone with Gamut 3.0, run
   `gamut repack FILE -o NEW --for-reader 3.0`, or `exchange.repack` with
   `for_reader="3.0"`. The new file has the limits of version 3.0.

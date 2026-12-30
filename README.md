@@ -170,9 +170,12 @@ agents a plain-text overview.
 ## Moving to Gamut 3
 
 The [migration notes](https://github.com/bijective-systems-org/gamut/blob/main/CHANGELOG.md) cover changes to the model interface
-and the removal of unit conversion. Calls of 3.0 keep working in 3.1, and
-[Earlier calls](https://bijective-systems-org.github.io/gamut/reference/earlier-calls.html)
-says what each is now. For an existing file, the native
+and the removal of unit conversion. Gamut 3.1 reads files written by 3.0.
+Before updating a program, check [what changed for existing programs](https://github.com/bijective-systems-org/gamut/blob/main/CHANGELOG.md#what-changed-for-existing-programs).
+See [Earlier calls](https://bijective-systems-org.github.io/gamut/reference/earlier-calls.html)
+to match each call to its counterpart in the new study interface.
+
+For an existing file, the native
 [`exchange_migrate` tool](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md) reports what
 can be represented before writing a separate file. Keep the original.
 

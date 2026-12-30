@@ -3,8 +3,9 @@ function s = openStudy(path, varargin)
 %   openStudy(path) leaves the values in the file, open until the study is
 %   released, and checks each before it is returned; the study's method
 %   validate checks the rest. openStudy(path, 'check', 'all') checks the
-%   whole file first and reads it into memory. 'memory' bounds the bytes that
-%   values may take together, half of the computer's memory unless given.
+%   whole file first and reads it into memory. For a marked file, 'memory'
+%   sets the budget for reading values in bytes. The default is half
+%   the computer's memory or 3 GiB, whichever is greater.
 gamut_mex('notices');   % a marking is shown through this gateway
 s = gamutexchange.Study(gamutexchange_mex('open_study', path, struct(varargin{:})));
 gamut_mex('notices');

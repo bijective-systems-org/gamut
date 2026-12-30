@@ -112,10 +112,14 @@ A study of `gamut/1` also has [the calls of earlier versions](../reference/earli
 
 ## Files for Gamut 3.0
 
-Gamut 3.0 does not open the `gamut/2` files that Gamut 3.1 writes. Its error names the
-attribute `NEEDS_GAMUT_3.1_OR_LATER`, which says what they need. For someone with 3.0,
-make a second file from the one you have, on the command line or with
-`exchange.repack(source, path, for_reader="3.0")` in Python:
+Gamut 3.0 refuses a `gamut/2` file marked `NEEDS_GAMUT_3.1_OR_LATER`.
+The error usually names the marker. An older limit can stop the reader
+first. For example, a study with 1,025 keyed notes gives the error
+`too many keyed notes` in Gamut 3.0. A copy for 3.0 can hold at most
+1,024 notes, so `repack` refuses that study.
+
+For someone using 3.0, make a separate copy on the command line or use
+`exchange.repack(source, path, for_reader="3.0")` in Python.
 
 ```bash
 gamut repack study.gamut -o study-3.0.gamut --for-reader 3.0
@@ -125,7 +129,7 @@ The new file is not compressed. Gamut lists what it left out, such as
 descriptions and which quantities are results. A study that version 3.0 has no
 place for is refused, for example one with a run without a mesh, the reason
 `"not applicable"`, a category with a space in its name, or more than 2 GiB of values
-([limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits)).
+([limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#93-limits)).
 
 Gamut 3.0 can add runs to such a copy and cannot add the copy to another study. Join
 studies in 3.1 and make the copy afterwards.

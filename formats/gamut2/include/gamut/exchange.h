@@ -36,7 +36,7 @@
  * fit fails.  An output pointer may be NULL to skip that output.  Input
  * strings are UTF-8 and NUL-terminated within the format's limits.
  *
- * A handle is an in-memory study.  One made by gamut_exchange_new is built
+ * A handle represents a study.  One made by gamut_exchange_new is built
  * with the builders.  One read by gamut_exchange_open is its file as it was
  * then: once the file's size or times show a change, every read of values is
  * refused.  It is read-only: the builders refuse it, so it cannot be edited and
@@ -154,7 +154,7 @@ GAMUT_API const char* gamut_exchange_format(void);
  * for_reader   for gamut_exchange_repack alone: "3.0", for a receiver that still
  *              has Gamut 3.0, or "3.1", the latest and the default.  A file for 3.0
  *              has no compression or checksums and the size limits of SPEC.md
- *              section 5, and what it cannot hold is refused or left out with a remark
+ *              section 9.3, and what it cannot hold is refused or left out with a remark
  * compression  "0" to "9": the gzip level of a new file, "4" by default and
  *              "0" for none
  * check        "as_read", the default: opening checks what the file declares,
@@ -162,8 +162,8 @@ GAMUT_API const char* gamut_exchange_format(void);
  *              section 4.1); or "all": opening checks every rule for every
  *              value and brings the study into memory
  * memory       the bytes that values read from a file may take together,
- *              half of the computer's memory by default.  A file of version
- *              3.0 has limits of its own instead
+ *              by default half the computer's memory or 3 GiB, whichever
+ *              is greater. A file of version 3.0 has limits of its own instead
  * title, license, references, source: where two studies are joined, the text of the
  *              joined file.  Needed where the added study has another than the
  *              study it is added to; other calls refuse them

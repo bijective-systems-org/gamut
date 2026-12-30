@@ -345,6 +345,8 @@ from the native package to check what a `gamut/2` file could represent.
 receipt for `restore`. The earlier `gamut-draft/2` files require a fresh
 export from their producer.
 
-Code written for `gamut.exchange` of 3.0 keeps working.
+If your program uses `gamut.exchange` from 3.0, check how it adds runs.
+When a study names a source and the batch omits it, `create_revision`
+now requires you to state the source of the revision.
 [Moving to the new calls](../reference/earlier-calls.md#from-gamutexchange-of-30)
-says what each call is now, and what to watch for.
+also explains how to select the same rows in both interfaces.

@@ -1,10 +1,12 @@
 # Earlier calls
 
-Before 3.1, each format had calls of its own. All calls that were released keep
-working through 3.x, without a warning. New programs use the calls of
-[the guide](../guide/README.md), which serve both formats. This page is for
-moving existing code to them, and lists what only the earlier calls can do.
-It uses the Python names. The other languages spell the same calls their way.
+Before 3.1, each format had calls of its own. Those calls remain available
+through 3.x. Even if you keep them, check
+[what changed for existing programs](https://github.com/bijective-systems-org/gamut/blob/main/CHANGELOG.md#what-changed-for-existing-programs).
+
+The [guide](../guide/README.md) uses the study calls that serve both formats.
+The tables below show how to move existing code to them and what only the
+earlier calls can do. They use Python names.
 
 ## From gamut.exchange of 3.0
 

@@ -1296,9 +1296,10 @@ def open(path: str, mode: str = "r", threads: int = 1, *, check: str | None = No
 
     For gamut/1, `threads` decompresses large field reads in that many threads.
     For gamut/2, `check="all"` checks every value of the file first, where
-    otherwise each is checked before it is returned, and `memory` bounds the
-    bytes that values may take together, half of the computer's memory unless
-    given. An option that the file's format does not have is refused."""
+    otherwise each is checked before it is returned. For a marked file,
+    `memory` sets the budget for reading values in bytes. The default is
+    half the computer's memory or 3 GiB, whichever is greater.
+    An option that the file's format does not have is refused."""
     handle = ctypes.c_void_p()
     if mode == "r":
         try:

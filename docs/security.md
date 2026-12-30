@@ -114,15 +114,17 @@ than the file has when they are compressed. To check label codes and missing res
 67 million); in a larger array it checks the structure only, and reports
 the array as unchecked (W11).
 
-The limits of `gamut/2` are part of the format, in
-[section 5 of its specification](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits).
-A file of version 3.0 beyond them is refused (X11). They allow 2³¹ bytes of
-numeric content in a study, and such a file is always read whole. A file of
-version 3.1 has no such limits. Instead the reader takes at most half of the
-computer's memory for the values of a file, and at least 3 GB, unless the
-`memory` option says otherwise. Reading a whole array beyond that is refused
-(V2) before memory is taken for it. A block is as large as the program asks for,
-and is not counted.
+A `gamut/2` study of version 3.0 holds at most 2 GiB of numeric content.
+The reader loads the whole study and refuses a file beyond the
+[3.0 limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#93-limits)
+(X11). Version 3.1 has [its own limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#51-marked-files)
+and allows larger studies.
+
+For a marked file the default budget for reading values is half the
+computer's memory or 3 GiB, whichever is greater. Use `memory` to set a
+different budget. A request for a whole array beyond the budget fails
+(V2) before the reader allocates the array. When reading a block, the
+caller's output array is outside that budget.
 
 ## What it does not protect against
 

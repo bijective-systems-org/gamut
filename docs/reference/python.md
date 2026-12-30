@@ -76,7 +76,7 @@ The calls in short:
 
 `gamut.open` returns this class for a `gamut/1` file, and so does the earlier
 form of `gamut.create`. It has the calls of `OpenStudy`. The others are the
-[earlier calls](earlier-calls.md) of `gamut/1`, which keep working through 3.x.
+[earlier calls](earlier-calls.md) of `gamut/1`, which remain available through 3.x.
 
 ::: gamut.Study
 

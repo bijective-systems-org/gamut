@@ -103,7 +103,7 @@ Start with `gamut info FILE` and `gamut validate FILE`, or both with `--json`. T
 
 ## The earlier calls of gamut/1
 
-Code written before 3.1 uses these, and they keep working through 3.x. `create` takes either form, not both. Only this form has `add_runs` (many runs at once) and `round_bits`; `select`, `table`, `related`, `outside`, `get_scalar`, `get_parameter`, `get_field` and `get_points` read `gamut/1` files alone. A file open with `mode="a"` takes `add_run(values, mesh=mesh)` as a new study does, and `add_runs(columns, fields={"p": p})`.
+These calls remain available through 3.x. Check [changes for existing programs](https://github.com/bijective-systems-org/gamut/blob/main/CHANGELOG.md#what-changed-for-existing-programs) before upgrading. `create` takes either form, not both. Only this form has `add_runs` (many runs at once) and `round_bits`; `select`, `table`, `related`, `outside`, `get_scalar`, `get_parameter`, `get_field` and `get_points` read `gamut/1` files alone. A file open with `mode="a"` takes `add_run(values, mesh=mesh)` as a new study does, and `add_runs(columns, fields={"p": p})`.
 
 ```python
 import gamut
