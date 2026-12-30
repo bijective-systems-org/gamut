@@ -7,7 +7,7 @@ import h5py
 import numpy as np
 import pytest
 
-from gamut import exchange
+from gamut import exchange, validate
 from gamut.exchange import ExchangeError
 from test_exchange_stored import study
 
@@ -202,6 +202,8 @@ def damaged(good, tmp_path, name):
 
 def test_damage_in_one_field_leaves_the_others(good, tmp_path):
     path = damaged(good, tmp_path, "speed")
+    finding, = validate(path).errors
+    assert finding.rule == "V3" and "speed" in finding.path
     with pytest.raises(ExchangeError, match="V3.*speed"):
         exchange.open_study(path, check="all")
     s = exchange.open_study(path)

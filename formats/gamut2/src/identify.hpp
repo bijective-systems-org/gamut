@@ -25,9 +25,10 @@ ReaderKind identify(const std::string& path, const ReadOptions& options);
 // Whether the root of the file says that it is gamut/2; false for one that cannot
 // be read. No marking notice.
 bool declares_exchange(const std::string& path);
-// Reads such a file whole and checks every value: the first rule it breaks, if any.
+// Check every value within the reader's budget and return the first rule broken, if any.
 // If valid, a reader advisory may still apply.
-std::optional<Error> first_error(const std::string& path, std::optional<Error>& warning);
+std::optional<Error> first_error(const std::string& path, std::optional<Error>& warning,
+                                 std::uint64_t memory = default_memory());
 
 }  // namespace exchange
 }  // namespace gamut_core

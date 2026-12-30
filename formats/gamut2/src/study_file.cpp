@@ -3374,14 +3374,17 @@ bool declares_exchange(const std::string& path) {
   }
 }
 
-std::optional<Error> first_error(const std::string& path, std::optional<Error>& warning) {
+std::optional<Error> first_error(const std::string& path, std::optional<Error>& warning, std::uint64_t memory) {
   try {
-    if (identify(path) == ReaderKind::Contract) {
-      warning = repeated_statistic(read_contract(path).layout);
+    ReadOptions options;
+    options.memory = memory;
+    if (identify(path, options) == ReaderKind::Contract) {
+      warning = repeated_statistic(read_contract(path, options).layout);
     } else {
-      const Study study = read_study(path);
+      // A full check needs every block, but only unmarked studies need them all in memory at once.
+      options.as_read = true;
+      const Study study = read_study(path, options);
       if (study.stored) study.stored->check_all();
-      else validate(study);
       warning = repeated_statistic(study);
     }
   } catch (const Error& e) {

@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,6 +19,7 @@
 #include <hdf5.h>
 
 #include "gamut/exchange.h"
+#include "identify.hpp"
 #include "one_operation.hpp"
 #include "scratch_dir.hpp"
 #include "study.hpp"
@@ -485,6 +487,31 @@ std::string rule_of(Call call) {
   }
 }
 
+// A full check can visit every block even when the values do not fit in memory together.
+void test_validation_budget() {
+  const gamut_test::Writing marked("3.1");
+  const std::string path = file("budget.gamut");
+  gamut_error err;
+  const int64_t row = 1;
+  const char* axis = "sample";
+  const std::vector<double> p(125000, 3.5);
+  Study s = fresh();
+  CHECK(gamut_exchange_set_rows(s.get(), &row, 1, &err) == 0);
+  CHECK(gamut_exchange_add_index_axis(s.get(), axis, count(p.size()), &err) == 0);
+  for (const char* name : {"a", "b", "c", "d"}) {
+    CHECK(gamut_exchange_add_quantity_with_reasons(s.get(), name, "Pa", nullptr, &axis, 1, p.data(), count(p.size()),
+                                                   nullptr, 0, &err) == 0);
+  }
+  CHECK(gamut_exchange_create(s.get(), path.c_str(), &err) == 0);
+  ex::ReadOptions options;
+  options.memory = 2000000;  // Each array fits individually. The four together do not.
+  CHECK(rule_of([&] { ex::read_study(path, options); }) == "V2");
+  std::optional<gamut_core::Error> warning;
+  const auto error = ex::first_error(path, warning, options.memory);
+  if (error) std::fprintf(stderr, "validation: %s\n", error->what());
+  CHECK(!error && !warning);
+}
+
 // One row on two axes of 16384 positions is 2^28 values, within the count,
 // but its 2^31 bytes leave none for the row and the axes. Declaring it, in
 // parts or whole, is refused before anything is reserved for it or any
@@ -705,6 +732,7 @@ int main() {
   test_pending();
   test_declaration();
   test_zero_extent();
+  test_validation_budget();
   test_byte_preflight();
   test_late_plane();
   test_builder_bytes();
