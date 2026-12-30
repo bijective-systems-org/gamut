@@ -416,11 +416,11 @@ std::string direction_of(const Quantity& q) {
 
 // One part of a frame, or of the frame of a support, in the two files.
 void same_part(const std::string& path, const std::string& what, const std::string& base,
-               const std::string& batch, const std::string& source) {
+               const std::string& batch, const std::string& source, bool can_inherit = false) {
   if (base == batch) return;
-  const auto said = [](const std::string& value) {
+  const auto said = [can_inherit](const std::string& value) {
     return value.empty() ? std::string("not stated")
-           : value == kSameAsParent ? std::string("that of the parent") : quoted(value);
+           : can_inherit && value == kSameAsParent ? std::string("that of the parent") : quoted(value);
   };
   throw Error("R3", path + ": " + what + " is " + said(base) + " in the base and " + said(batch) + " in " + source +
                         kSameAgain, path);
@@ -434,9 +434,9 @@ void same_frame(const Frame& base, const Frame& batch, const std::string& source
   same_part(path, "its long name", base.shown.name, batch.shown.name, source);
   same_part(path, "its description", base.shown.description, batch.shown.description, source);
   same_part(path, "its parent", base.parent, batch.parent, source);
-  same_part(path, "its origin", base.origin, batch.origin, source);
+  same_part(path, "its origin", base.origin, batch.origin, source, true);
   for (std::size_t k = 0; k < base.axes.size(); ++k) {
-    same_part(path, std::string("its ") + kComponentAxes[k] + " axis", base.axes[k], batch.axes[k], source);
+    same_part(path, std::string("its ") + kComponentAxes[k] + " axis", base.axes[k], batch.axes[k], source, true);
   }
   same_part(path, "its cylindrical axis", base.cylindrical_axis, batch.cylindrical_axis, source);
 }

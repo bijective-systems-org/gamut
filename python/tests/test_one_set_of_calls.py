@@ -1531,10 +1531,12 @@ def test_a_join_identifies_the_conflicting_methods(tmp_path):
     assert '"Instrument calibration" in the batch' in str(error.value)
 
 
-@pytest.mark.parametrize("declaration", ["method", "frame"])
-def test_late_results_preserve_the_producers_words_in_a_refusal(tmp_path, declaration):
+@pytest.mark.parametrize("declaration, original", [("method", "from the batch mean"),
+                                                    ("frame", "from the batch mean"),
+                                                    ("frame", "gamut_same")])
+def test_late_results_preserve_the_producers_words_in_a_refusal(tmp_path, declaration, original):
     with exchange.new_study() as base, exchange.new_study() as late:
-        for s, words in ((base, "from the batch mean"), (late, "from the results mean")):
+        for s, words in ((base, original), (late, "from the results mean")):
             s.set_rows(np.array([1]))
             s.add_quantity("p", "Pa", [1.])
             if declaration == "method":
@@ -1546,7 +1548,7 @@ def test_late_results_preserve_the_producers_words_in_a_refusal(tmp_path, declar
         with pytest.raises(gamut.GamutError) as error:
             base.add_results(late, 2, tmp_path / "combined", assume_same_study=True)
         assert error.value.rule == "R3"
-        assert '"from the batch mean" in the base' in str(error.value)
+        assert f'"{original}" in the base' in str(error.value)
         assert '"from the results mean" in the results' in str(error.value)
         assert not (tmp_path / "combined").exists()
 
