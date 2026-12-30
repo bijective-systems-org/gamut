@@ -622,6 +622,13 @@ Dict describe_file(const gamut_study& s) {
   // Where it comes from.
   d["parent_revision"] = m.parent_revision ? count(*m.parent_revision) : Value::null();
   d["ancestor_version_ids"] = strings_value(m.ancestors);
+  d["ancestor_row_counts"] = Value::null();
+  if (!m.ancestor_rows.empty()) {
+    std::vector<unsigned char> bytes(m.ancestor_rows.size() * sizeof(std::int64_t));
+    std::memcpy(bytes.data(), m.ancestor_rows.data(), bytes.size());
+    d["ancestor_row_counts"] =
+        Value::numbers(DType::Int64, {static_cast<std::int64_t>(m.ancestor_rows.size())}, std::move(bytes));
+  }
   d["added_version_ids"] = strings_value(m.added);
   put("computed_from_version_id", m.computed_from.value_or(""));
   d["derived_from_version_ids"] = strings_value(m.derived_from);

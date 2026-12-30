@@ -91,7 +91,7 @@ GAMUT_API int gamut_study_names(const gamut_study* s, const char* kind, gamut_st
  * long_name; description.
  * The file: format; kind, "study", "prediction" or, of gamut/1, "model"; n_rows; its
  * texts; and of gamut/2 its version_id, revision and where it comes from:
- * parent_revision, ancestor_version_ids, added_version_ids,
+ * parent_revision, ancestor_version_ids, ancestor_row_counts (int64), added_version_ids,
  * computed_from_version_id, derived_from_version_ids, and of a prediction model
  * and query, dictionaries of file_id, revision and version_id.
  * Of a vector, an entry in which its components differ is null. */

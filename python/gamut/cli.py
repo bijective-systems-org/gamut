@@ -206,13 +206,16 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         "supports": [], "axes": [], "frames": [], "quantities": [], "row_labels": [], "mesh_labels": [],
         "correspondences": [], "notes": layout.notes(),
     }
-    derived = layout.text("derived_from_version_ids")
-    if derived is not None:
-        doc["derived_from_version_ids"] = derived.split("/")
+    facts = OpenStudy(layout)
+    about = facts.describe()
+    for key in ("ancestor_version_ids", "ancestor_row_counts", "added_version_ids",
+                "computed_from_version_id", "derived_from_version_ids"):
+        if key in about:
+            doc[key] = about[key]
     if claim is not None:
         doc["attribution"] = {
-            "model": dict(zip(("file_id", "revision"), claim.model)),
-            "query": dict(zip(("file_id", "revision"), claim.query)),
+            "model": {k: v for k, v in about.model.items() if v is not None},
+            "query": {k: v for k, v in about.query.items() if v is not None},
             "operations": _exchange_operations(claim.operations)}
     elif layout is not opened:
         doc["operations"] = _exchange_operations(opened.operations())
@@ -225,7 +228,7 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         entry = {"name": name, "kind": kind, "units": units,
                  "dimensions": layout._site_dimensions(i), "sites": sites, "cells": cells}
         if kind == "position_fields":
-            held = OpenStudy(layout).describe(name)
+            held = facts.describe(name)
             entry["position_vector"], entry["reference"] = held.positions, held.has_reference
         elif kind != "fixed":
             entry.update(instances=instances, group=layout.support_group(name))
@@ -235,7 +238,6 @@ def _exchange_summary(path: str, opened: Any) -> dict:
     for i, name in enumerate(layout.names(exchange.AXES)):
         kind, units, length = layout._axis_info(i)
         doc["axes"].append({"name": name, "kind": kind, "units": units or None, "length": length})
-    facts = OpenStudy(layout)
     for name in facts.names("frames"):
         doc["frames"].append({"name": name, **layout.frame(name)})
     for name in layout.names(exchange.QUANTITIES):
@@ -271,7 +273,7 @@ def _exchange_summary(path: str, opened: Any) -> dict:
                                        "pairs": pairs})
     for entries in ("supports", "axes", "frames", "quantities", "row_labels", "mesh_labels", "correspondences"):
         for entry in doc[entries]:
-            shown = OpenStudy(layout).describe(entry["name"])
+            shown = facts.describe(entry["name"])
             entry.update({key: shown[key] for key in ("long_name", "description") if key in shown})
     return doc
 
@@ -566,6 +568,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     "kind" ("study", "prediction" or "model contract"), "validated" (false when
     only what the file declares was checked: a version 3.1 study or prediction),
     "file_id", "revision", "parent_revision", "version_id", "row_count",
+    "ancestor_version_ids"?, "ancestor_row_counts"?, "added_version_ids"?,
+    "computed_from_version_id"?, "derived_from_version_ids"?, "trained_on_version_ids"?,
     "file_bytes", "metadata": {marking?, title?, license?, references?, source?, note?,
     generalisation_group?}, "supports": [{name, kind, units, dimensions, sites,
     cells, instances?, group?, frame?, coordinates?}], "axes": [{name, kind, units, length}],
@@ -578,7 +582,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     results, repr?}], "attribution"?: {model, query, operations}}. An object
     with a long name has "long_name", one that is described "description". A null
     stands for something the file does not declare. `value` is a constant's.
-    A model contract has "operations", a prediction "attribution". This is a
+    A model contract has "operations", a prediction "attribution". Its model
+    and query each have file_id, revision and, when recorded, version_id. This is a
     summary. It omits an operation's numbers, and gives counts or
     extents in place of axis positions and other stored arrays."""
     # Read with the notice caught, so the marking is shown in the output, as

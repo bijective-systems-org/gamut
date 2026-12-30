@@ -317,9 +317,34 @@ def test_info_describes_a_contract_and_a_prediction(tmp_path, capsys):
     ]
     doc = json.loads(run(capsys, "info", prediction, "--json")[1])
     assert doc["kind"] == "prediction" and "operations" not in doc
-    assert doc["attribution"] == {"model": {"file_id": "lift-model", "revision": 3},
-                                  "query": {"file_id": "tunnel", "revision": LARGE},
+    with exchange.open_contract(contract) as model, exchange.open_study(tmp_path / "s.nc") as study:
+        version = model.layout().text("version_id")
+        source = study.text("version_id")
+    assert version and source and version != source
+    assert doc["attribution"] == {"model": {"file_id": "lift-model", "revision": 3, "version_id": version},
+                                  "query": {"file_id": "tunnel", "revision": LARGE, "version_id": source},
                                   "operations": [operation]}
+
+
+def test_info_does_not_invent_version_ids_for_older_sources(tmp_path, capsys):
+    study, model = tmp_path / "query", tmp_path / "model"
+    exchange.repack(write_study(tmp_path / "s"), study, for_reader="3.0")
+    exchange.repack(write_contract(tmp_path / "m"), model, for_reader="3.0")
+    prediction = write_prediction(tmp_path / "prediction", study, model)
+    doc = json.loads(run(capsys, "info", prediction, "--json")[1])
+    assert doc["attribution"]["model"] == {"file_id": "lift-model", "revision": 3}
+    assert doc["attribution"]["query"] == {"file_id": "tunnel", "revision": LARGE}
+
+
+def test_info_keeps_a_results_source_separate_from_its_own_identity(tmp_path, capsys):
+    with exchange.open_study(write_study(tmp_path / "input")) as study:
+        origin = study.text("version_id")
+    path = tmp_path / "late"
+    with gamut.create(path, results={"drag": "N"}, computed_from_version_id=origin) as late:
+        late.add_run({"drag": 1.}, row_id=LARGE)
+    doc = json.loads(run(capsys, "info", path, "--json")[1])
+    assert doc["computed_from_version_id"] == origin != doc["version_id"]
+    assert "ancestor_version_ids" not in doc and "ancestor_row_counts" not in doc
 
 
 def test_validate_accepts_each_gamut2_kind(tmp_path, capsys):

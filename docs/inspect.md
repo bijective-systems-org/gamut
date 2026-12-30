@@ -102,7 +102,7 @@ values belong to two frequencies.
 | A `gamut/1` model file | [Inspect its inputs and results](concepts/models.md). An application supplies the evaluator. |
 | A `gamut/2` study | Check the units, location and missing values for each quantity. [See the study example](guide/11-several-meshes.md#reading). |
 | A `gamut/2` model contract | Inspect the operation and its inputs and outputs. Running it requires an implementation of its type. |
-| A `gamut/2` prediction | Match its declared model and query IDs **and revisions** to the files you expected. [Trace a prediction](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#inspect-a-result). |
+| A `gamut/2` prediction | Check the model and query IDs and revisions. When `info --json` gives a `version_id` for either source under `attribution`, match that too. Two engineers can independently make revision 2 of the same study. [Trace a prediction](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/README.md#inspect-a-result). |
 
 A successful check means the reader found no errors within its
 [validation limits](security.md#the-limits). A prediction's attribution

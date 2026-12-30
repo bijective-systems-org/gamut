@@ -172,10 +172,17 @@ declares and other `gamut/2` files whole. Neither command evaluates a model.
 - `gamut info FILE --json` reports the file's `format`, `kind`,
   identity, revision, metadata, meshes (as `supports`), axes and quantities. Inspect
   `metadata.marking` if present. A model contract lists `operations`.
-  A prediction names its model and query under `attribution`.
+  A prediction names its model and query under `attribution`. Each has
+  a `file_id`, a `revision` and, when recorded, a `version_id`.
+  For each entry in `ancestor_version_ids`, the corresponding
+  `ancestor_row_counts` entry says how many rows at the start came from
+  that version. The files in `added_version_ids` contributed rows or results.
+  To see which rows, check the contributing files. A results file can name
+  its source in `computed_from_version_id`.
   `format_version` is `3.0` or `3.1`, and `validated` is false when only the
-  declarations were checked. `notes` has the notes of the file. The summary omits
-  observation arrays.
+  declarations were checked. `metadata.note` gives the full note and `notes`
+  gives the notes by key. For a statistic, look for `relation.method` on
+  the quantity. The summary omits observation arrays.
 - `gamut validate FILE --json` returns `file`, `ok`, `errors`,
   `warnings` and `findings`. An identified `gamut/2` file adds
   `"format": "gamut/2"`. A failed identification has no format.

@@ -1353,6 +1353,7 @@ void test_joining_jobs() {
   CHECK(info.revision == 3 && info.parent_revision == 2);
   CHECK(info.portion_marking == "Analysis team");
   CHECK(info.ancestor_version_ids == (Texts{second, first}));
+  CHECK(info.ancestor_row_counts == (Ints{2, 1}));
   CHECK(info.added_version_ids == (Texts{b, c, a}));
   CHECK(r.row_ids() == (Ints{40, 12, 33, 99}));
   CHECK(r.values("temperature").values == (Reals{40, 12, 33, 99}));

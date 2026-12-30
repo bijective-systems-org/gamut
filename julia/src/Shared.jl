@@ -335,6 +335,9 @@ Base.propertynames(d::Info) = Tuple(Symbol.(sort!(collect(keys(getfield(d, :all)
 What one name is, or without a name the file itself, by entries that also read as
 properties.
 
+For a revision, `ancestor_row_counts` gives the number of leading rows inherited
+from each version in `ancestor_version_ids`.
+
 A quantity or label has `units`; `at`, "row", "node" or "cell", `nothing` for a
 constant; `mesh`; `role`, of an input or label or "result"; `dtype`; `bounds`; `axes`;
 `categories`; `relation`, what it is the standard deviation, quantile or derivative

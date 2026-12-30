@@ -274,6 +274,7 @@ struct Info {
   std::string portion_marking, generalisation_group, file_id, version_id;
   std::optional<int64_t> n_rows, revision, parent_revision;
   std::vector<std::string> ancestor_version_ids, added_version_ids, derived_from_version_ids;
+  std::vector<int64_t> ancestor_row_counts;
   std::string computed_from_version_id;
   std::optional<Version> model, query;  // what a prediction was computed with and for
 };
@@ -448,6 +449,14 @@ class OpenStudy {
              {"parent_revision", &d.parent_revision}})
       *to = t.whole(key);
     d.reference_values = t.words("reference_values");
+    if (t.kind("ancestor_row_counts") == GAMUT_TREE_NUMBERS) {
+      auto& counts = d.ancestor_row_counts;
+      counts.resize(d.ancestor_version_ids.size());
+      call([&](gamut_error* e) {
+        return gamut_tree_array(t.t, "ancestor_row_counts", counts.data(),
+                                static_cast<int64_t>(counts.size() * sizeof(int64_t)), e);
+      });
+    }
     d.frame_axes = t.words("axes");
     d.has_reference = t.kind("has_reference") == GAMUT_TREE_BOOL && t.scalar("has_reference").first != 0;
     if (t.kind("bounds") == GAMUT_TREE_NUMBERS) {

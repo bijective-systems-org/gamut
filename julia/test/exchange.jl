@@ -807,6 +807,7 @@ mktempdir() do tmp
             @test X.changing_block(two, "p", "mesh", Int64[9]).values == Float32[2, 33, 4]
             @test X.block(two, "drag", Int64[5, 9]).reasons == [X.NOT_OBSERVED, 0]
             @test X.text(two, "ancestor_version_ids") == X.text(s, "version_id")
+            @test GamutFile.describe(GamutFile.OpenStudy(two)).ancestor_row_counts == Int64[2]
         end
         X.release(s)
 

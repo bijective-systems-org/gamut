@@ -1166,6 +1166,8 @@ ok(isequal(two.changingBlock('p', 'mesh', int64(9)), single([2; 33; 4])), 'a mis
 [~, codes] = two.block('drag', int64([5; 9]));
 ok(isequal(codes, uint8([1; 0])), 'a new quantity says why it misses a row');
 ok(strcmp(two.text('ancestor_version_ids'), s.text('version_id')), 'the version it grew from');
+info = gamut.OpenStudy(two).describe();
+ok(isa(info.ancestorRowCounts, 'int64') && isequal(info.ancestorRowCounts, int64(2)), 'the rows it inherited');
 two.release();
 s.release();
 

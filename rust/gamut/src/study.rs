@@ -569,6 +569,8 @@ pub struct Info {
     pub revision: Option<i64>,
     pub parent_revision: Option<i64>,
     pub ancestor_version_ids: Vec<String>,
+    /// Number of leading rows inherited from each ancestor, in the same order.
+    pub ancestor_row_counts: Vec<i64>,
     pub added_version_ids: Vec<String>,
     pub computed_from_version_id: Option<String>,
     pub derived_from_version_ids: Vec<String>,
@@ -881,6 +883,10 @@ impl<'a> OpenStudy<'a> {
             revision: t.whole("revision")?,
             parent_revision: t.whole("parent_revision")?,
             ancestor_version_ids: t.words("ancestor_version_ids")?,
+            ancestor_row_counts: match t.kind("ancestor_row_counts")? {
+                sys::GAMUT_TREE_NUMBERS => t.view().get_array::<i64>("ancestor_row_counts")?.values,
+                _ => Vec::new(),
+            },
             added_version_ids: t.words("added_version_ids")?,
             computed_from_version_id: t.word("computed_from_version_id")?,
             derived_from_version_ids: t.words("derived_from_version_ids")?,

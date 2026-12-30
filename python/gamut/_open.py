@@ -247,6 +247,9 @@ class OpenStudy:
     def describe(self, name: str | None = None) -> Info:
         """What one name is, or without a name the file itself, by fields.
 
+        For a revision, `ancestor_row_counts` gives the number of leading rows
+        inherited from each version in `ancestor_version_ids`.
+
         A quantity or label has `units`; `at`, "row", "node" or "cell", None for a
         constant; `mesh`; `role`, of an input or label or "result"; `dtype`;
         `bounds`; `axes`; `categories`; `relation`, what it is the standard

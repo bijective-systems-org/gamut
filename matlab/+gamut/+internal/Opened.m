@@ -37,6 +37,9 @@ classdef (Abstract) Opened < gamut.internal.Reads
             %DESCRIBE What one name is, or without a name the file itself, as
             %   a struct. What does not apply is [].
             %
+            %   For a revision, ancestorRowCounts gives the number of leading
+            %   rows inherited from each version in ancestorVersionIds.
+            %
             %   A quantity or label has units; at, 'row', 'node' or 'cell', []
             %   for a constant; mesh; role, of an input or a label, or
             %   'result'; dtype; bounds, [lower upper]; axes; categories;

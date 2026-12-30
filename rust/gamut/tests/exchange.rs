@@ -2461,6 +2461,8 @@ fn version_3_1() {
         Codes::Int32(vec![0, 0])
     );
     assert_eq!(two.text("ancestor_version_ids").unwrap(), version);
+    let info = OpenStudy::of(&two).unwrap().describe("").unwrap();
+    assert_eq!(info.ancestor_row_counts, [2]);
 
     // Written again for a reader of version 3.0, and back.
     let (made, old, new) = (folder.path("made.gamut"), folder.path("old.gamut"), folder.path("new.gamut"));

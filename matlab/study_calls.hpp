@@ -422,11 +422,18 @@ inline mxArray* value_out(const Tree& t, const std::string& key, bool keep_class
     case GAMUT_TREE_STRING: return mxCreateString(t.word(key.c_str()).c_str());
     case GAMUT_TREE_STRINGS: return cell_column(t.list(key.c_str()));
     case GAMUT_TREE_DICT: return struct_out(t, key);
-    case GAMUT_TREE_NUMBERS: {   // bounds, [lower upper]
+    case GAMUT_TREE_NUMBERS: {
       int dtype = 0, rank = 0;
       int64_t shape[8] = {};
       call([&](gamut_error* e) { return gamut_tree_array_info(t.t, key.c_str(), &dtype, &rank, shape, 8, e); });
-      if (dtype != GAMUT_FLOAT64 || rank != 1) return none();
+      if (rank != 1) return none();
+      if (dtype == GAMUT_INT64) {   // one count per ancestor, in the same order
+        std::vector<int64_t> v(static_cast<std::size_t>(shape[0]));
+        const auto bytes = static_cast<int64_t>(v.size() * sizeof(int64_t));
+        call([&](gamut_error* e) { return gamut_tree_array(t.t, key.c_str(), v.data(), bytes, e); });
+        return column_out(v);
+      }
+      if (dtype != GAMUT_FLOAT64) return none();   // bounds, [lower upper]
       std::vector<double> v(static_cast<std::size_t>(shape[0]));
       const auto bytes = static_cast<int64_t>(v.size() * 8);
       call([&](gamut_error* e) { return gamut_tree_array(t.t, key.c_str(), v.data(), bytes, e); });

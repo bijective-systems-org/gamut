@@ -501,6 +501,11 @@ def test_append_parallel_studies(tmp_path, capsys):
         assert info.portion_marking == "Design team"
     with gamut.exchange.open_study(dst) as study:
         assert study.text("ancestor_row_counts") == "1"
+    doc = json.loads(run(capsys, "info", str(dst), "--json")[1])
+    assert doc["ancestor_version_ids"] == info.ancestor_version_ids
+    assert doc["ancestor_row_counts"] == list(info.ancestor_row_counts) == [1]
+    assert doc["added_version_ids"] == info.added_version_ids
+    assert "computed_from_version_id" not in doc
 
 
 @pytest.mark.parametrize("suffix", [".appending", ".appending-1234abcd"])
