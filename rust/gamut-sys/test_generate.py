@@ -47,8 +47,9 @@ class Generate(unittest.TestCase):
         self.assertNotIn("#[cfg(", lib + exchange + study)
         self.assertNotIn("gamut_exchange", lib)
         # gamut.h's types are imported, never declared a second time.
-        self.assertIn("use crate::{gamut_error, gamut_tree};", exchange)
+        self.assertIn("use crate::{gamut_error, gamut_strings, gamut_tree};", exchange)
         self.assertNotIn("pub struct gamut_error", exchange)
+        self.assertNotIn("pub struct gamut_strings", exchange)
         self.assertNotIn("pub struct gamut_tree", exchange)
         self.assertIn("pub const GAMUT_EXCHANGE_NAME_SIZE: c_int = 256;", exchange)
         self.assertIn("#[derive(Clone, Copy)]\npub struct gamut_exchange_note {", exchange)
