@@ -275,8 +275,13 @@ stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/forma
 - Opening a `gamut/2` file that has a marking gives the same notice as a
   `gamut/1` file, on standard error, as a warning in MATLAB and as a message in
   Julia. `set_marking_notice` turns it off.
-- `gamut info` checks what a `gamut/2` study of version 3.1 declares, which is
-  quick at any size, and says so. `gamut validate` checks every value.
+- For a `gamut/2` study or prediction of version 3.1, `gamut info` checks
+  the declarations and reads the data needed for the summary.
+  `gamut validate` checks every value.
+- `gamut info` and the study summary list the categories of a `gamut/2` group
+  that have no rows. For the full list, use `without_rows` in the group's
+  description or in the JSON output of `gamut info`. Reading the group
+  description checks its codes and refuses an unknown code with X7.
 - h5py's `detach_scale` does not work on the new files, which leave out
   `REFERENCE_LIST`.
 - Programs built against Gamut 3.0 run with the 3.1 library. A category and the

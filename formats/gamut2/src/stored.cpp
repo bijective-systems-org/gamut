@@ -270,7 +270,7 @@ void Once::fail(std::exception_ptr failure) {
 
 StoredStudy::StoredStudy(Study raw, std::map<std::string, Array<std::int64_t>> positions)
     : raw_(std::move(raw)), positions_(std::move(positions)), supports_(raw_.supports.size()),
-      axes_(raw_.axes.size()), pairs_(raw_.correspondences.size()), labels_(raw_.labels.size()),
+      labels_(raw_.labels.size()), axes_(raw_.axes.size()), pairs_(raw_.correspondences.size()),
       mesh_labels_(raw_.mesh_labels.size()), quantities_(raw_.quantities.size()),
       dimensions_(raw_.quantities.size()), frames_(raw_.frames.size()) {
   for (const Quantity& q : raw_.quantities) radii_.push_back(is_radius(raw_, q));
@@ -297,12 +297,18 @@ void StoredStudy::use_rows() {
   rows_.run([&] { check_rows(raw_.rows); });
 }
 
-void StoredStudy::use_label(const std::string& name) {
-  if (all_) return;
+const UsedCategories& StoredStudy::decide_row_label(const std::string& name) {
   use_rows();
   std::size_t i = 0;
   while (raw_.labels[i].name != name) ++i;   // decided with the declarations
-  labels_[i].run([&] { check_row_codes(raw_.labels[i]); });
+  const RowLabel& l = raw_.labels[i];
+  const bool group = l.role == kGroupRole;
+  LabelStep& step = labels_[i];
+  // Whole-file validation decides validity but does not collect membership.
+  if (!all_ || group) {
+    step.codes.run([&] { check_row_codes(l, group ? &step.used : nullptr); });
+  }
+  return step.used;
 }
 
 void StoredStudy::use_support(std::size_t i) {
@@ -312,7 +318,7 @@ void StoredStudy::use_support(std::size_t i) {
   supports_[i].index.run([&] {
     const Support& s = raw_.supports[i];
     const std::string path = support_path(s.name);
-    if (s.group) use_label(*s.group);
+    if (s.group) decide_row_label(*s.group);
     check_support_index(s);
     if (s.changing() && s.cells) check_cell_geometry(s);
     check_support_rows(s, raw_.rows.size());
@@ -641,7 +647,7 @@ void StoredStudy::fail_named(const std::string& path) {
   list(raw_.supports, support_path, [&](std::size_t i) { return &supports_[i].own; });
   list(raw_.axes, axis_path, [&](std::size_t i) { return &axes_[i]; });
   list(raw_.correspondences, correspondence_path, [&](std::size_t i) { return &pairs_[i]; });
-  list(raw_.labels, label_path, [&](std::size_t i) { return &labels_[i]; });
+  list(raw_.labels, label_path, [&](std::size_t i) { return &labels_[i].codes; });
   list(raw_.mesh_labels, mesh_label_path, [&](std::size_t i) { return &mesh_labels_[i]; });
   for (const auto& [name, own, step] : objects) {
     if (own == path || holds_part_of(path, name)) step->fail(std::current_exception());
@@ -694,7 +700,7 @@ Study StoredStudy::study() {
         [this, i](std::size_t first, const std::int64_t* codes, std::size_t n) {
           check_row_codes(raw_.labels[i], first, codes, n);
         },
-        &labels_[i]);
+        &labels_[i].codes);
   }
   for (std::size_t i = 0; i < s.supports.size(); ++i) {
     Support& out = s.supports[i];

@@ -29,7 +29,9 @@ class Info(dict):
 
     def __init__(self, entries: dict[str, Any], older: dict[str, str] = {}) -> None:
         # What describe gave for gamut/1 before stays what it was as an entry.
-        super().__init__({**{k: v for k, v in entries.items() if v is not None and v != []}, **older})
+        # An empty without_rows says every declared member has a row.
+        given = {k: v for k, v in entries.items() if v is not None and (v != [] or k == "without_rows")}
+        super().__init__({**given, **older})
         self._entries = entries
 
     def __getattr__(self, name: str) -> Any:
@@ -257,7 +259,8 @@ class OpenStudy:
         `bounds`; `axes`; `categories`; `relation`, what it is the standard
         deviation, quantile or derivative of; `vector` and `component`; `frame`, whose direction
         the component is; `reference_values`, the names of what it was made with; `run_group`;
-        `long_name` and `description`. A vector has `components`, and `directions`, those of its
+        `long_name` and `description`. For a gamut/2 group, `without_rows` lists the
+        categories that no row uses, in dictionary order. A vector has `components`, and `directions`, those of its
         columns. A mesh has
         `units`, `dimensions`, `varies` (None where it is the same in every row,
         "points" or "mesh"), `n_shapes`, `n_points` and `n_cells`, and

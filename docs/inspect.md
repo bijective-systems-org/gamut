@@ -7,8 +7,9 @@ file. Neither command changes the file or runs a model.
 [Install the Python package](install.md) for the command line. Run
 `gamut --version` to check that it lists both formats. For a file from
 an unfamiliar source, [use a separate process with a time limit](security.md).
-For a `gamut/2` study, `info` checks what the file declares, which is quick at
-any size. `validate` checks every value.
+For a 3.1 study or prediction, `info` reads the declarations and the data it needs
+for the summary, including the group label on each row. `validate`
+checks every value.
 
 ## See what it holds
 

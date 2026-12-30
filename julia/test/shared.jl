@@ -727,7 +727,8 @@ mktempdir() do folder
             m = shape(member)
             G.add_run!(study, (alpha=alpha, case=member, p=alpha .+ (1:m.n_points)); mesh=m, more...)
         end
-        study = G.create(path; format, inputs=(alpha=(units="degree", role="condition"),), results=(p=(units="Pa", at="node"),), labels=(case="group",),
+        label = format == "gamut/1" ? "group" : (role="group", categories=["c", "b", "a"])
+        study = G.create(path; format, inputs=(alpha=(units="degree", role="condition"),), results=(p=(units="Pa", at="node"),), labels=(case=label,),
                          meshes=(mesh=(units="m", varies, group="case"),))
         for alpha in (1.0, 2.0), member in ("b", "a")
             add(study, member, alpha)
@@ -750,6 +751,9 @@ mktempdir() do folder
         G.open(path) do study
             @test values(study, "case") == members && G.describe(study, "mesh").group == "case"
             @test G.describe(study, "mesh").n_shapes == length(unique(members))
+            if format == "gamut/2"
+                @test G.describe(study, "case").without_rows == ["c"]
+            end
             for (row, member) in enumerate(members)
                 m = G.mesh(study; row)
                 @test m.points == shape(member).points && m.cell_connectivity == shape(member).cell_connectivity

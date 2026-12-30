@@ -73,7 +73,8 @@ GAMUT_API int gamut_study_names(const gamut_study* s, const char* kind, gamut_st
  * A quantity, label or vector: name; units; at, "row", "node", "cell" or null
  * for a constant; mesh; role, of an input, a label, or "result"; dtype; bounds,
  * two numbers; axes, the names of the axes it has beside rows and mesh; length,
- * the values per row of a gamut/1 array; categories; relation, a dictionary of
+ * the values per row of a gamut/1 array; categories; without_rows, the categories
+ * of a gamut/2 group used by no row, in dictionary order; relation, a dictionary of
  * of, statistic, q, method, with_respect_to and axis; vector and component, the
  * direction, of a component; components of a vector, and directions, those of its
  * columns; frame, whose directions they are, which is that of the mesh where a component

@@ -317,7 +317,7 @@ end
 function Info(all::Dict{String,Any}, older=Dict{String,String}())
     clean = Dict{String,Any}(k => k == "bounds" && v !== nothing ? (v[1], v[2]) :
                                   k == "relation" && v isa AbstractDict ? Info(v) : v for (k, v) in all)
-    entries = filter(((k, v),) -> v !== nothing && !(v isa AbstractVector && isempty(v)), clean)
+    entries = filter(((k, v),) -> v !== nothing && (k == "without_rows" || !(v isa AbstractVector && isempty(v))), clean)
     return Info(merge(entries, older), clean)        # an entry that gamut/1 had stays what it was
 end
 Base.length(d::Info) = length(getfield(d, :entries))
@@ -342,7 +342,8 @@ from each version in `ancestor_version_ids`.
 
 A quantity or label has `units`; `at`, "row", "node" or "cell", `nothing` for a
 constant; `mesh`; `role`, of an input or label or "result"; `dtype`; `bounds`; `axes`;
-`categories`; `relation`, what it is the standard deviation, quantile or derivative
+`categories`; `without_rows`, the categories of a gamut/2 group used by no row;
+`relation`, what it is the standard deviation, quantile or derivative
 of; `vector` and `component`; `frame`, whose direction the component is; `reference_values`,
 the names of what it was made with; `run_group`; `long_name` and `description`. A vector has
 `components`, and `directions`, those of its columns. A mesh has `units`, `dimensions`,

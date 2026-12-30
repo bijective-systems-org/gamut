@@ -507,6 +507,8 @@ pub struct Info {
     pub bounds: Option<(f64, f64)>,
     pub axes: Vec<String>,
     pub categories: Vec<String>,
+    /// Categories of a gamut/2 group used by no row, in dictionary order. Empty for other labels.
+    pub without_rows: Vec<String>,
     /// Of an axis, or the values per row of a gamut/1 array.
     pub length: Option<i64>,
     pub relation: Option<Relation>,
@@ -840,6 +842,7 @@ impl<'a> OpenStudy<'a> {
             bounds,
             axes: t.words("axes")?,
             categories: t.words("categories")?,
+            without_rows: t.words("without_rows")?,
             length: t.whole("length")?,
             relation,
             vector: t.word("vector")?,

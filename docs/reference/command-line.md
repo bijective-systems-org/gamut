@@ -166,8 +166,17 @@ The new revision requires Gamut 3.1 or later.
 ## gamut/2 files
 
 `validate` checks every value of a file, in bounded memory for a study of
-version 3.1, and stops at the first error. `info` checks what such a study
-declares and other `gamut/2` files whole. Neither command evaluates a model.
+version 3.1, and stops at the first error. For a study or prediction of
+version 3.1, `info` checks the declarations and reads what the summary
+needs, including group codes.
+It checks other `gamut/2` files in full. Neither command evaluates a model.
+
+For a group with runs for A and B and none for C, `info` shows
+`group: A and B; without rows: C`. The summary quotes names that contain
+spaces or list punctuation and shortens long lists. In `--json`,
+each group in `row_labels` has the full `categories` list and a
+`without_rows` list in the same order, empty if every category has a row.
+An unused name alone gives no reason for the absence.
 
 - For the full text of a note shortened in the summary, use
   `gamut info FILE --json`. It reports the file's `format`, `kind`,
@@ -182,8 +191,8 @@ declares and other `gamut/2` files whole. Neither command evaluates a model.
   that version. The files in `added_version_ids` contributed rows or results.
   To see which rows, check the contributing files. A results file can name
   its source in `computed_from_version_id`.
-  `format_version` is `3.0` or `3.1`, and `validated` is false when only the
-  declarations were checked. `metadata.note` gives the full note and `notes`
+  `format_version` is `3.0` or `3.1`, and `validated` is false until the
+  whole file has been checked. `metadata.note` gives the full note and `notes`
   gives the notes by key. For a statistic, look for `relation.method` on
   the quantity. The summary omits observation arrays.
 - `gamut validate FILE --json` returns `file`, `ok`, `errors`,

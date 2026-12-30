@@ -481,6 +481,24 @@ def test_append_fills_only_absent_result_columns_on_request(tmp_path, capsys):
         assert study.reasons("drag").tolist() == ["unspecified", ""]
 
 
+def test_append_reports_members_still_without_runs(tmp_path, capsys):
+    dst, src = tmp_path / "first.nc", tmp_path / "second.nc"
+    for path, row, name, members in ((dst, 2, "b", ["c", "a", "b"]), (src, 5, "a", ["a", "b", "c"])):
+        with gamut.create(path, labels={"member": {"role": "group", "categories": members}},
+                          meshes={"wing": {"units": "m", "varies": "points", "group": "member"}}) as study:
+            study.add_run({"member": name}, row_id=row, mesh=gamut.Mesh(np.array([[float(row), 0.]])))
+    with gamut.open(dst) as study:
+        assert study.describe("member").without_rows == ["c", "a"]
+    original = src.read_bytes()
+    assert run(capsys, "append", str(dst), str(src), "--strict")[0] == 0
+    assert src.read_bytes() == original
+    assert "group: a and b; without rows: c" in run(capsys, "info", str(dst))[1]
+    with gamut.open(dst) as joined:
+        assert joined.values("member").tolist() == ["b", "a"]
+        assert joined.describe("member").without_rows == ["c"]
+        assert joined.describe("wing").n_shapes == 2
+
+
 def test_append_parallel_studies(tmp_path, capsys):
     dst, a, b = (tmp_path / name for name in ("family.gamut", "second.nc", "third"))
     big = 2**53 + 1

@@ -1271,8 +1271,10 @@ for c = {{'gamut/1', 'points'}, {'gamut/1', 'mesh'}, {'gamut/2', 'points'}, {'ga
     in = @(what) [what ' in ' format ' where ' varies ' varies'];
     no = @(words, f) refused(ok, words, f);
     path = [tempname(tmp) '.gamut'];
+    label = 'group';
+    if ~one, label = struct('role', 'group', 'categories', {{'c', 'b', 'a'}}); end
     study = gamut.create(path, format=format, inputs=struct('alpha', struct('units', 'degree', 'role', 'condition')), ...
-        results=struct('p', struct('units', 'Pa', 'at', 'node')), labels=struct('case', 'group'), ...
+        results=struct('p', struct('units', 'Pa', 'at', 'node')), labels=struct('case', label), ...
         meshes=struct('mesh', struct('units', 'm', 'varies', varies, 'group', 'case')));
     given = @(name, alpha) struct('alpha', alpha, 'case', name, 'p', alpha + (1:member(name, varies).nPoints));
     names = {'b', 'a', 'b', 'a'};
@@ -1293,6 +1295,7 @@ for c = {{'gamut/1', 'points'}, {'gamut/1', 'mesh'}, {'gamut/2', 'points'}, {'ga
         study.close();
     end
     study = gamut.open(path);
+    if ~one, ok(isequal(study.describe('case').withoutRows, {'c'}), in('category without rows')); end
     ok(isequal(study.values('case'), string(names')) && strcmp(study.describe('mesh').group, 'case') && ...
         study.describe('mesh').nShapes == numel(unique(names)), in('each shape is stored once'));
     for k = 1:numel(names)

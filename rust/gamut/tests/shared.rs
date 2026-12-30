@@ -667,7 +667,11 @@ fn the_runs_of_a_member_share_its_shape() {
         let mut s = study::create_with_format(&path, format).unwrap();
         s.input("alpha", &[("units", "degree".into()), ("role", "condition".into())]).unwrap();
         s.result("cp", &[("units", "1".into()), ("at", "node".into())]).unwrap();
-        s.label("member", &[("role", "group".into())]).unwrap();
+        if one {
+            s.label("member", &[("role", "group".into())]).unwrap();
+        } else {
+            s.label("member", &[("role", "group".into()), ("categories", ["c", "b", "a"].into())]).unwrap();
+        }
         s.mesh("mesh", &[("units", "m".into()), ("varies", varies.into()), ("group", "member".into())]).unwrap();
         let mut order = vec!["b", "a", "b", "a"];
         for member in &order {
@@ -696,6 +700,9 @@ fn the_runs_of_a_member_share_its_shape() {
         }
         let r = study::open(&path).unwrap();
         let held = r.describe("mesh").unwrap();
+        if !one {
+            assert_eq!(r.describe("member").unwrap().without_rows, ["c"]);
+        }
         assert_eq!((held.group.as_deref(), held.n_shapes), (Some("member"), Some(if one { 3 } else { 2 })));
         for (k, member) in order.iter().enumerate() {
             let (got, want) = (r.mesh("mesh", row(k)).unwrap(), shape(member));

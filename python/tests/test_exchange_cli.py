@@ -161,7 +161,7 @@ def test_info_describes_a_study(tmp_path, capsys):
         "                   pressure_std  Pa      in the cells of wing, input or result not stated, "
         "standard deviation of pressure",
         "                   spectrum      Pa      one per row, over frequency, float32, input or result not stated",
-        "  labels           case                  one per row, group: A, B and C",
+        "  labels           case                  one per row, group: A and B; without rows: C",
         f"  constants        count         1       {LARGE}",
         "  axes             frequency     Hz      2 positions",
         "  meshes           wing          m       the same in every row, 3 points, 1 cell",
@@ -193,7 +193,11 @@ def test_info_describes_a_study(tmp_path, capsys):
     assert doc["supports"][0] == {"name": "wing", "kind": "fixed", "units": "m", "dimensions": 2,
                                   "sites": 3, "cells": 1}
     assert doc["axes"] == [{"name": "frequency", "kind": "coordinates", "units": "Hz", "length": 2}]
-    assert doc["row_labels"] == [{"name": "case", "role": "group", "categories": ["A", "B", "C"]}]
+    assert doc["row_labels"] == [{"name": "case", "role": "group", "categories": ["A", "B", "C"],
+                                  "without_rows": ["C"]}]
+    with gamut.open(path) as study:
+        assert study.describe("case").without_rows == ["C"]
+        assert "group: A and B; without rows: C" in str(study)
     assert doc["mesh_labels"] == [{"name": "zone", "support": "wing", "dimension": "cells",
                                    "categories": ["wall"]}]
     assert doc["correspondences"] == [{"name": "seam", "from_support": "probes",
@@ -230,8 +234,68 @@ def test_info_counts_a_changing_support_and_states_what_is_absent(tmp_path, caps
     doc = json.loads(run(capsys, "info", path, "--json")[1])
     assert len(doc["file_id"]) == 36 and doc["revision"] == 1 and doc["metadata"] == {}
     assert doc["created"].endswith("Z") and doc["written_with"].startswith("Gamut ")
+    assert "without rows" not in out and doc["row_labels"][0]["without_rows"] == []
     assert doc["supports"] == [{"name": "pipe", "kind": "changing", "units": "m", "dimensions": 1,
                                 "sites": 5, "cells": 0, "instances": 2, "group": "grid"}]
+
+
+def test_group_without_runs_keeps_dictionary_order(tmp_path, capsys):
+    path = tmp_path / "planned.nc"
+    members = ["Z", "B", "A", "F", "E", "C", "D"]
+    with exchange.new_study() as s:
+        s.set_rows(ids())
+        s.add_row_label("design", "group", members, np.array([], dtype=np.int32))
+        s.add_row_label("status", "status", ["pending"], np.array([], dtype=np.int32))
+        s.create(path)
+    code, text, _ = run(capsys, "info", path)
+    assert code == 0 and "group; without rows: Z, B, A, F, E and 2 more" in text
+    labels = {item["name"]: item for item in json.loads(run(capsys, "info", path, "--json")[1])["row_labels"]}
+    assert labels["design"]["without_rows"] == members
+    assert "without_rows" not in labels["status"]
+
+
+@pytest.mark.parametrize("members, expected", [
+    (["A; without rows: B"], '"A; without rows: B"'),
+    (["A", "B"], "A; without rows: B"),
+    (["A", "A "], 'A; without rows: "A "'),
+    (["A and B", 'x"y', "x\\y"], r'"A and B"; without rows: "x\"y" and "x\\y"'),
+])
+def test_group_names_cannot_read_as_a_list_or_a_missing_member(tmp_path, capsys, members, expected):
+    path = tmp_path / "names.nc"
+    with exchange.new_study() as s:
+        s.set_rows(ids(1))
+        s.add_row_label("member", "group", members, np.array([0], dtype=np.int32))
+        s.create(path)
+    assert f"group: {expected}\n" in run(capsys, "info", path)[1]
+    doc = json.loads(run(capsys, "info", path, "--json")[1])
+    assert doc["row_labels"][0]["categories"] == members
+    assert doc["row_labels"][0]["without_rows"] == members[1:]
+
+
+def test_group_uses_categories_beyond_the_inline_list(tmp_path, capsys):
+    path = tmp_path / "family.nc"
+    members = [f"m{i}" for i in range(258)]
+    with exchange.new_study() as s:
+        s.set_rows(ids(LARGE, 5, 6))
+        s.add_row_label("design", "group", members, np.array([257, 0, 257], dtype=np.int64))
+        s.create(path)
+    with gamut.open(path) as study:
+        assert study.describe("design").without_rows == members[1:257]
+        assert "group: m0 and m257; without rows: m1, m2, m3, m4, m5 and 251 more" in str(study)
+    doc = json.loads(run(capsys, "info", path, "--json")[1])
+    assert doc["row_labels"][0]["without_rows"] == members[1:257]
+
+
+def test_group_coverage_refuses_an_unknown_code(tmp_path, capsys):
+    path = write_study(tmp_path / "bad.nc")
+    with h5py.File(path, "r+", libver=("v110", "v110")) as f:
+        f["case"][1] = 3
+    with gamut.open(path) as study:
+        with pytest.raises(gamut.GamutError) as failure:
+            study.describe("case")
+        assert failure.value.rule == "X7"
+    code, text, error = run(capsys, "info", path)
+    assert code != 0 and "X7" in error and "without rows" not in text
 
 
 def test_info_counts_stored_arrays_without_copying_them(tmp_path, capsys, monkeypatch):
@@ -551,7 +615,7 @@ def test_other_commands_refuse_gamut2_and_help_says_what_is_checked(tmp_path, ca
     code, out, _ = run(capsys, "get", path, "angle", "-o", out_file, "--json")
     assert code == 1 and json.loads(out)["problems"][0]["rule"] == "E1" and not out_file.exists()
     for command, says in (("validate", "the first error in a gamut/2 file"),
-                          ("info", "Of a large gamut/2 file only the declarations are checked.")):
+                          ("info", "check declarations and the data needed for the summary, including group codes.")):
         with pytest.raises(SystemExit) as stop:
             cli.main([command, "--help"])
         assert stop.value.code == 0

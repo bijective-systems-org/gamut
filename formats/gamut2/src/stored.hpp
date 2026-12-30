@@ -96,7 +96,6 @@ class Once {
       throw;
     }
   }
-  void done() { state_ = state_ == Failed ? Failed : Done; }
   // Records a failure found later, by a read of what this guards.
   void fail(std::exception_ptr failure);
   void check() const {
@@ -143,7 +142,8 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
   void instance_failed(const std::string& support, std::exception_ptr failure);
   // Decides the codes of a row label, or the axis at `i`, for what a caller is
   // told of them without reading an array.
-  void decide_row_label(const std::string& name) { use_label(name); }
+  // For a group, also returns the categories that have rows.
+  const UsedCategories& decide_row_label(const std::string& name);
   void decide_axis(std::size_t i) { axes_[i].check(); use_axis(i); }
   void decide_mesh_label(std::size_t i);
   // Refuses the frame at `i` when what was checked of it failed.
@@ -153,8 +153,6 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
   explicit StoredStudy(Study raw, std::map<std::string, Array<std::int64_t>> positions);
 
   void use_rows();
-  // Every code of a row label.
-  void use_label(const std::string& name);
   void use_support(std::size_t i);
   void use_catalog(std::size_t i);        // the site IDs of every instance
   void use_labeled(std::size_t i, bool cells);   // the sites or cells that a mesh label is of
@@ -173,6 +171,11 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
   Array<T> guarded(const Array<T>& raw, std::function<void()> before,
                    std::function<void(std::size_t, const T*, std::size_t)> check, Once* own);
 
+  struct LabelStep {
+    Once codes;
+    UsedCategories used;   // set only by the whole-label check of a group
+  };
+
   struct SupportSteps {
     Once own, index, catalog, cells;
     std::vector<bool> instances, instance_cells;
@@ -189,7 +192,8 @@ class StoredStudy : public std::enable_shared_from_this<StoredStudy> {
   bool all_ = false;
   Once rows_, whole_;
   std::vector<SupportSteps> supports_;
-  std::vector<Once> axes_, pairs_, labels_, mesh_labels_, quantities_, dimensions_, frames_;
+  std::vector<LabelStep> labels_;
+  std::vector<Once> axes_, pairs_, mesh_labels_, quantities_, dimensions_, frames_;
   std::vector<bool> radii_;   // the quantities that are a coordinate r
 };
 

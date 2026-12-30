@@ -277,6 +277,8 @@ struct Info {
   std::vector<int64_t> ancestor_row_counts;
   std::string computed_from_version_id;
   std::optional<Version> model, query;  // what a prediction was computed with and for
+  // For a gamut/2 group, categories used by no row. Empty for other labels.
+  std::vector<std::string> without_rows;
 };
 
 // The word for a reason code of OpenStudy::reasons: "" for 0, where the value is there.
@@ -439,7 +441,8 @@ class OpenStudy {
              {"origin", &d.origin}, {"cylindrical_axis", &d.cylindrical_axis}})
       *to = t.word(key);
     for (const auto& [key, to] : std::initializer_list<std::pair<const char*, std::vector<std::string>*>>{
-             {"axes", &d.axes}, {"categories", &d.categories}, {"components", &d.components},
+             {"axes", &d.axes}, {"categories", &d.categories}, {"without_rows", &d.without_rows},
+             {"components", &d.components},
              {"directions", &d.directions}, {"coordinates", &d.coordinates},
              {"ancestor_version_ids", &d.ancestor_version_ids}, {"added_version_ids", &d.added_version_ids},
              {"derived_from_version_ids", &d.derived_from_version_ids}})

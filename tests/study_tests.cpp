@@ -1266,7 +1266,8 @@ void test_shapes_of_a_group(const std::string& format) {
     gamut::NewStudy s = gamut::create_study(path, format);
     s.input("alpha", {{"units", "degree"}, {"role", "condition"}});
     s.result("cp", {{"units", "1"}, {"at", "node"}});
-    s.label("member", {{"role", "group"}});
+    if (one) s.label("member", {{"role", "group"}});
+    else s.label("member", {{"role", "group"}, {"categories", {"c", "b", "a"}}});
     s.mesh("mesh", {{"units", "m"}, {"varies", varies}, {"group", "member"}});
     std::string order = "baba";
     for (const char c : order) s.add_run(run({c}, 1), shape({c}));
@@ -1285,6 +1286,10 @@ void test_shapes_of_a_group(const std::string& format) {
       order += "bc";
     }
     const gamut::OpenStudy r = gamut::open_study(path);
+    if (!one) {
+      CHECK(r.values<std::string>("member").values == (Texts{"b", "a", "b", "a"}));
+      CHECK(r.describe("member").without_rows == Texts{"c"});
+    }
     CHECK(r.describe("mesh").group == "member" && r.describe("mesh").n_shapes == (one ? 3 : 2));
     for (size_t k = 0; k < order.size(); ++k) {
       const gamut::Mesh got = r.mesh("mesh", gamut::row(static_cast<int64_t>(k))), want = shape({order[k]});

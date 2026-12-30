@@ -2478,9 +2478,13 @@ void check_row_label(const RowLabel& l, std::size_t rows) {
   check_row_codes(l);
 }
 
-void check_row_codes(const RowLabel& l) {
+void check_row_codes(const RowLabel& l, UsedCategories* used) {
+  if (used) used->assign(l.categories.size(), false);
   l.codes.each_block([&](std::size_t first, const std::int64_t* codes, std::size_t n) {
     check_row_codes(l, first, codes, n);
+    if (used) {
+      for (std::size_t i = 0; i < n; ++i) (*used)[static_cast<std::size_t>(codes[i])] = true;
+    }
   });
 }
 

@@ -5,11 +5,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iomanip>
 #include <memory>
 #include <numeric>
 #include <map>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -541,6 +543,16 @@ Dict describe_two(const gamut_study& s, const std::string& name) {
     put("role", l->role);
     put("dtype", dtype_name(l->dtype));
     d["categories"] = strings_value(l->categories);
+    if (l->role == ex::kGroupRole) {
+      ex::UsedCategories local;
+      if (!m.stored) ex::check_row_codes(*l, &local);
+      const auto& used = m.stored ? m.stored->decide_row_label(name) : local;
+      Names absent;
+      for (std::size_t i = 0; i < l->categories.size(); ++i) {
+        if (!used.at(i)) absent.push_back(l->categories[i]);
+      }
+      d["without_rows"] = strings_value(absent);
+    }
     shown(d, l->shown);
     return d;
   }
@@ -1586,10 +1598,35 @@ std::string brief(std::string s) {
 }
 
 // The names of a list, some of them where it is long.
-std::string some_of(Names all) {
+std::string some_of(const Names& all, bool group = false) {
   const std::size_t n = all.size();
-  if (n > 6) all.resize(5);
-  return listed(all, n > 6 ? "," : "and") + (n > 6 ? " and " + std::to_string(n - 5) + " more" : "");
+  Names shown(all.begin(), n > 6 ? all.begin() + 5 : all.end());
+  if (group) {
+    // A name can contain the words and punctuation of the report itself.
+    for (std::string& name : shown) {
+      if (legal_netcdf_name(name)) continue;
+      std::ostringstream out;
+      out << std::quoted(name);
+      name = out.str();
+    }
+  }
+  return listed(shown, n > 6 ? "," : "and") + (n > 6 ? " and " + std::to_string(n - 5) + " more" : "");
+}
+
+std::string category_words(const Dict& d) {
+  const Names& all = d.at("categories").items();
+  const auto group = d.find("without_rows");
+  if (group == d.end()) return ": " + some_of(all);
+  if (group->second.items().empty()) return ": " + some_of(all, true);
+  const Names& absent = group->second.items();
+  // Both lists follow the dictionary, even where the rows arrived out of order.
+  Names present;
+  auto next = absent.begin();
+  for (const std::string& name : all) {
+    if (next != absent.end() && name == *next) ++next;
+    else present.push_back(name);
+  }
+  return (present.empty() ? "" : ": " + some_of(present, true)) + "; without rows: " + some_of(absent, true);
 }
 
 std::string mesh_words(const Dict& d, std::size_t rows) {
@@ -1837,7 +1874,7 @@ Names summary(const gamut_study& s) {
         if ((is == "inputs" || is == "labels") && !role.empty()) l.what += ", " + role;
         if (is == "labels" && role == "categorical" && has_bindings(s)) l.what += ", model input";
         if ((is == "labels" || is == "mesh_labels") && d.at("categories").kind() == Value::Kind::Strings) {
-          l.what += ": " + some_of(d.at("categories").items());
+          l.what += category_words(d);
         }
         if (d.at("bounds").kind() == Value::Kind::Numbers) {
           double both[2];

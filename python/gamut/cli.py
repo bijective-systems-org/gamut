@@ -19,8 +19,9 @@ otherwise (E27) among them.
 contracts. `repack` writes one again. `append` joins studies of the same
 format. Documents, `build` and `get` take gamut/1 only.
 `validate` and `repack` check the whole gamut/2 file and stop at
-its first error. `info` checks what a study of version 3.1 declares, which is
-quick at any size, and other gamut/2 files whole. None runs a model.
+its first error. For a study or prediction of version 3.1, `info` checks
+the declarations and reads what the summary needs, including group codes.
+It checks other gamut/2 files in full. None runs a model.
 
 Opening a marked gamut/1 file prints its portion marking on stderr, once per
 file; `gamut --no-marking-notice COMMAND ...` turns that off. `gamut info`
@@ -166,8 +167,7 @@ def _exchange_opener(path: str) -> Any:
         if e.rule.startswith("E") or (e.rule == "X1" and not os.path.exists(path)):
             return None
         raise
-    # A study is left in its file, whatever its size: info reads what the
-    # file declares, and validate checks every value.
+    # A 3.1 study stays in its file. Validation checks every value.
     return {exchange.STUDY: exchange.open_study,
             exchange.CONTRACT: exchange.open_contract}.get(reader)
 
@@ -184,8 +184,8 @@ def _exchange_operations(operations: list) -> list[dict]:
 
 
 def _exchange_summary(path: str, opened: Any) -> dict:
-    """What an open gamut/2 file declares, from metadata, counts and constants.
-    Other stored arrays and an operation's numbers are left out."""
+    """Summarize declarations, counts, constants and group membership.
+    Leave out observation arrays and the numbers of an operation."""
     if isinstance(opened, exchange.Contract):
         layout, claim, kind = opened.layout(), None, "model contract"
         (file_id, revision), parent = opened.identity(), opened.parent_revision()
@@ -274,7 +274,7 @@ def _exchange_summary(path: str, opened: Any) -> dict:
     for entries in ("supports", "axes", "frames", "quantities", "row_labels", "mesh_labels", "correspondences"):
         for entry in doc[entries]:
             shown = facts.describe(entry["name"])
-            entry.update({key: shown[key] for key in ("long_name", "description") if key in shown})
+            entry.update({key: shown[key] for key in ("long_name", "description", "without_rows") if key in shown})
     return doc
 
 
@@ -570,8 +570,8 @@ def cmd_info(args: argparse.Namespace) -> int:
     "notes": {key: value}, "private_records": [name]}
 
     For a gamut/2 file: {"file", "format", "format_version" ("3.0" or "3.1"),
-    "kind" ("study", "prediction" or "model contract"), "validated" (false when
-    only what the file declares was checked: a version 3.1 study or prediction),
+    "kind" ("study", "prediction" or "model contract"), "validated" (false for a partial
+    check of a version 3.1 study or prediction),
     "file_id", "revision", "parent_revision", "version_id", "row_count",
     "ancestor_version_ids"?, "ancestor_row_counts"?, "added_version_ids"?,
     "computed_from_version_id"?, "derived_from_version_ids"?, "trained_on_version_ids"?,
@@ -581,12 +581,14 @@ def cmd_info(args: argparse.Namespace) -> int:
     "frames": [{name, parent?, origin?, axes?: {x?, y?, z?}, cylindrical_axis?}],
     "quantities": [{name, units, dtype, support, dimensions: [{role, name,
     extent}], value?, role?, lower?, upper?, run_group?, relation?,
-    component?: {vector?, frame?, axis}, reference_values?: {word: name}, round_bits?}], "row_labels": [{name, role, categories}], "mesh_labels":
-    [{name, support, dimension, categories}], "correspondences": [{name,
+    component?: {vector?, frame?, axis}, reference_values?: {word: name}, round_bits?}],
+    "row_labels": [{name, role, categories, without_rows?}],
+    "mesh_labels": [{name, support, dimension, categories}], "correspondences": [{name,
     from_support, to_support, pairs}], "notes": {key: value}, "operations"?: [{name, type, inputs,
     results, repr?}], "attribution"?: {model, query, operations}}. An object
     with a long name has "long_name", one that is described "description". A null
     stands for something the file does not declare. `value` is a constant's.
+    For a group, "without_rows" lists all categories that no row uses.
     A model contract has "operations", a prediction "attribution". Its model
     and query each have file_id, revision and, when recorded, version_id. This is a
     summary. It omits an operation's numbers, and gives counts or
@@ -1836,8 +1838,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     as_json = "print one JSON document in place of the text"
     readable = "a gamut/1 data or model file, or a gamut/2 study, prediction or model contract"
-    p = sub.add_parser("info", help="describe a file", description="Summarize a file. Of a large gamut/2 "
-                       "file only the declarations are checked. No model is run.")
+    p = sub.add_parser("info", help="describe a file", description=(
+        "Summarize a file without running a model. For a gamut/2 study or prediction of version 3.1, "
+        "check declarations and the data needed for the summary, including group codes. "
+        "Use gamut validate to check every value."))
     p.add_argument("file", help=readable)
     p.add_argument("--json", action="store_true", help=as_json)
     p.set_defaults(func=cmd_info)

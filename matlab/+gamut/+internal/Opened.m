@@ -44,6 +44,7 @@ classdef (Abstract) Opened < gamut.internal.Reads
             %   A quantity or label has units; at, 'row', 'node' or 'cell', []
             %   for a constant; mesh; role, of an input or a label, or
             %   'result'; dtype; bounds, [lower upper]; axes; categories;
+            %   withoutRows, the categories of a gamut/2 group used by no row;
             %   relation, a struct that says what it is the standard deviation,
             %   quantile or derivative of; vector and component; frame, whose
             %   direction the component is; referenceValues, a struct of the names

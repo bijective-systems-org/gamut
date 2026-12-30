@@ -104,10 +104,9 @@ const std::size_t kMaxAncestors = 1024;
 // The studies a model says it was trained on.
 const std::size_t kMaxTrainedOn = 1024;
 const std::size_t kMaxQuantityAxes = 8;
-// Categorical row labels a study holds; each has a dictionary of 1 to
-// kMaxLabels entries, each as an axis label.
+// Row label count in an unmarked file.
 const std::size_t kMaxRowLabels = 64;
-// Mesh labels a study holds on stored sites or cells.
+// Mesh label count in an unmarked file.
 const std::size_t kMaxMeshLabels = 64;
 // The coordinates of each point of a support, its width: 1, 2 or 3. A
 // support declares its own; a study may hold supports of several widths.
@@ -626,9 +625,9 @@ const char kTimeRole[] = "time";
 
 // A categorical label of the rows: an ordered dictionary of categories and
 // one zero-based code per row, codes[r] naming categories[codes[r]] for row
-// r. Every row has a code; none is missing. The dictionary holds 1 to
-// kMaxLabels unique entries, each 1 to kMaxLabelBytes bytes and a legal name
-// as an axis label is, kept in the producer's order. `role` is one of the
+// r. Every row has a code. The dictionary holds one or more unique entries
+// in the producer's order. Only inline dictionaries are limited to
+// kMaxLabels entries of kMaxLabelBytes bytes. `role` is one of the
 // roles below; a study holds at most one status label. `dtype` is the
 // stored width, Int32 (the default) or Int64; the codes are held as int64
 // whatever it is, each a position in the dictionary, so either width holds
@@ -672,7 +671,7 @@ const char kStatusRole[] = "status";
 // support the order is the catalog's: one code per stored site or cell of
 // every instance, used or not, never one per row. It is not part of
 // the support's identity. With a dictionary, `categories` is ordered as a
-// row label's (1 to kMaxLabels unique entries, kept in the producer's order
+// row label's (unique entries, kept in the producer's order
 // with unused ones) and each code is a zero-based position in it. Without
 // one, each code is a raw signed ID: negative, repeated, sparse and above
 // 2^53 are all allowed, only not netCDF's default fill value of `dtype`,
@@ -1393,10 +1392,10 @@ void declare_result(Study& study, const std::string& quantity, bool result);
 // same run group, or none on both.
 bool same_declaration(const Quantity& a, const Quantity& b);
 // A row label against a study of `rows` rows: its name (X3); its role one of
-// group, categorical, split, status (X2); its dtype Int32 or Int64 (X2); its
-// dictionary 1 to kMaxLabels entries (X11 above, X7 for none), each a legal
-// label as an axis's (X3), none twice (X7); one code per row (X5), each a
-// position in the dictionary (X7). Decided the same with no rows.
+// the roles of section 2.5.2 (X2); its dtype Int32 or Int64 (X2); its
+// dictionary nonempty (X7), each a legal category (X3), none twice (X7);
+// one code per row (X5), each a position in the dictionary (X7). Decided
+// the same with no rows.
 void check_row_label(const RowLabel& l, std::size_t rows);
 // The study's group links: the generalisation group and each quantity's run
 // group, when present, name a row label of the study (X3) whose role is
@@ -1474,11 +1473,10 @@ void add_row_label(Study& study, RowLabel l);
 // never multiplied by the rows.
 std::size_t check_mesh_label_shape(const Study& study, const MeshLabel& l);
 // A mesh label against `study`: check_mesh_label_shape; its dtype Int32 or
-// Int64 (X2); a dictionary, when it has one, of at most kMaxLabels entries
-// (X11), each a legal label as an axis's (X3), none twice (X7); one code per
-// site or cell (X5); with a dictionary each code a position in it (X7);
-// without one each code representable in its dtype (X4) and not netCDF's
-// default fill value of that dtype (X8).
+// Int64 (X2); a dictionary, when it has one, of legal categories (X3),
+// none twice (X7); one code per site or cell (X5); with a dictionary each
+// code a position in it (X7); without one each code representable in its
+// dtype (X4) and not netCDF's default fill value of that dtype (X8).
 void check_mesh_label(const Study& study, const MeshLabel& l);
 // Adds `l` to `study` once it is decided against it: not a prediction (P7),
 // its name free (X3), room for one more mesh label (X11), check_mesh_label,
@@ -1578,7 +1576,9 @@ void check_points(const Support& s, const double* points, std::size_t first, std
 void check_axis_declared(const Axis& a);
 void check_coordinates(const Axis& a);
 void check_row_label_declared(const RowLabel& l, std::size_t rows);
-void check_row_codes(const RowLabel& l);
+// For a group, record which categories occur while checking its codes.
+using UsedCategories = std::vector<bool>;
+void check_row_codes(const RowLabel& l, UsedCategories* used = nullptr);
 // `n` of them from position `first` on.
 void check_row_codes(const RowLabel& l, std::size_t first, const std::int64_t* codes,
                      std::size_t n);
