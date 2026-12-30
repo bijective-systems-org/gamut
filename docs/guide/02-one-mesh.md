@@ -137,6 +137,25 @@ stands for the solver, returning `cp` at every node.
   This one marks the nodes on the cylinder's wall. Its values come with the
   mesh, and a name that `categories` does not list is refused.
 
+## Labelling nodes and cells
+
+In `gamut/2`, use a mesh label for an identifier or category that stays
+with a node or cell. Give overlapping regions a label each. A boundary
+curve can share a mesh with a surface. Use line cells for the curve and
+give a surface result the reason `not applicable` on those cells.
+Describe which side of the surface faces out.
+
+If an identifier changes by run, use a field with units `1`. Describe
+what it identifies and where its numbers are unique. Use `int64` when
+every node or cell has an identifier. For gaps, a `float64` field can
+carry [missing reasons](12-missing-values.md). Use it only if each
+identifier converts to a double and back to the original integer exactly.
+For example, 9007199254740993 would become 9007199254740992.
+
+Both fields are numeric. Gamut cannot tell an application to exclude them
+from an average or a fit. It has no categorical field for a flag such as
+laminar or turbulent that changes by run and can be missing.
+
 ## Adding runs
 
 Supply every declared result. For a missing result, give NaN or, in

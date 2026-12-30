@@ -149,6 +149,10 @@ runs have the same shape.
 
 ## Reading
 
+A group can list members that have no runs. `gamut info family.gamut`
+and the study summary list them under `without rows`. The examples look
+up the first run of each member that has one.
+
 /// tab | Python
 
 ```python
@@ -156,7 +160,10 @@ with gamut.open("family.gamut") as study:
     member = study.values("member")
     print(study.n_rows, "runs on", len(set(member)), "members of one topology")
     for name in study.describe("member").categories:
-        first = np.flatnonzero(member == name)[0]
+        rows = np.flatnonzero(member == name)
+        if not rows.size:
+            continue
+        first = rows[0]
         print(f"  {name}: first node at x = {study.mesh(row=first).points[0, 0]:.2f} m")
     print("cp at the first node, run by run:", " ".join(f"{v:.2f}" for v in study.values("cp", nodes=0)))
     test = study.values("split") == "test"
@@ -173,6 +180,7 @@ member = study.values('member');
 fprintf('%d runs on %d members of one topology\n', study.nRows, numel(unique(member)));
 for name = study.describe('member').categories'
     first = find(member == name{1}, 1);
+    if isempty(first), continue, end
     fprintf('  %s: first node at x = %.2f m\n', name{1}, study.mesh(row=first).points(1, 1));
 end
 fprintf('cp at the first node, run by run:%s\n', sprintf(' %.2f', study.values('cp', nodes=1)));
@@ -191,6 +199,7 @@ GamutFile.open("family.gamut") do study
     println(study.n_rows, " runs on ", length(unique(member)), " members of one topology")
     for name in GamutFile.describe(study, "member").categories
         row = findfirst(==(name), member)
+        isnothing(row) && continue
         @printf("  %s: first node at x = %.2f m\n", name, GamutFile.mesh(study; row).points[1, 1])
     end
     cp = GamutFile.values(study, "cp"; nodes=1)
@@ -210,7 +219,9 @@ const std::vector<std::string> member = study.values<std::string>("member").valu
 std::printf("%zu runs on %zu members of one topology\n", member.size(),
             std::set<std::string>(member.begin(), member.end()).size());
 for (const std::string& name : study.describe("member").categories) {
-  const int64_t first = std::find(member.begin(), member.end(), name) - member.begin();
+  const auto found = std::find(member.begin(), member.end(), name);
+  if (found == member.end()) continue;
+  const int64_t first = found - member.begin();
   std::printf("  %s: first node at x = %.2f m\n", name.c_str(), study.mesh("", gamut::row(first)).points[0]);
 }
 std::printf("cp at the first node, run by run:");
@@ -267,14 +278,22 @@ cylinders as circulation grows.
 
 ## When a design has no mesh
 
-Keep the tried design, its inputs and a status such as `mesh failed`.
-In `gamut/2`, choose how to store the geometry before splitting the jobs.
+Choose how to store the geometry before splitting the jobs. If the
+recipient needs to know which designs failed, keep each attempt as a row
+with its inputs and a status such as `mesh failed`. The last two choices
+below allow this.
 
 | What the designs share | How to store it |
 |---|---|
 | The same nodes and cells, with one known shape per member | Use `varies="points"` and `group="member"` as above. Every member used by a row needs coordinates. |
 | The same nodes and cells, with some positions missing | Store the positions as fields. Each row has its own coordinates. |
 | No common topology | Use `varies="mesh"` and give [a reason in place of a missing mesh](12-missing-values.md#writing). Node IDs belong to each shape separately. |
+
+For the first case, you can list all planned designs in the categories of
+`member` and supply rows only for designs with a mesh. A category without
+a row preserves the name alone. It tells the recipient neither the inputs
+nor why there is no run. The same list in every [parallel job](09-combining-files.md#parallel-jobs-in-gamut2)
+lets the recipient check the family after joining.
 
 For the second case, write by column. Give
 `study.add_mesh("wing", design, units="m", positions="position")`
@@ -335,8 +354,9 @@ Study 'family_speed.gamut' (gamut/2)
 fastest flow on a wide cylinder: 2.53 m/s
 ```
 
-`group="member"` says that the mesh has one shape for each category of
-`member`, in their order. The new file is a study of its own. Declare again
+This example copies a complete family. The column writer takes one shape
+per category in dictionary order. For a family with unused categories, use
+the run writer above to preserve the full list without supplying extra shapes. The new file is a study of its own. Declare again
 what else the old one has, such as constants, mesh labels, a license or a
 portion marking. For fields larger than memory, give `add_quantity` a
 generator with one run at a time ([large studies](large-studies.md)).

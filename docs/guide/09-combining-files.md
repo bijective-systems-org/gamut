@@ -33,8 +33,11 @@ values. Each source must have at least one new row and no repeated IDs.
 Finish any interrupted writes first.
 
 Check the combined file against the list of jobs. For a group label
-called `member`, `study.values("member")` gives its names in row order.
-Gamut cannot tell that a job was left out.
+called `member`, `study.values("member")` gives the name on each row.
+The group description lists the declared members with no runs in
+`without_rows` (`withoutRows` in MATLAB). In Python, use
+`study.describe("member").without_rows`. If several jobs cover one member, a missing job
+can still leave that member with rows. Compare row IDs to find missing runs.
 
 A run can contain a moment but lack the point it was measured about.
 If the study names that point and its coordinates are missing, Gamut

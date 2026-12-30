@@ -34,7 +34,10 @@ with gamut.open("family.gamut") as study:
     member = study.values("member")
     print(study.n_rows, "runs on", len(set(member)), "members of one topology")
     for name in study.describe("member").categories:
-        first = np.flatnonzero(member == name)[0]
+        rows = np.flatnonzero(member == name)
+        if not rows.size:
+            continue
+        first = rows[0]
         print(f"  {name}: first node at x = {study.mesh(row=first).points[0, 0]:.2f} m")
     print("cp at the first node, run by run:", " ".join(f"{v:.2f}" for v in study.values("cp", nodes=0)))
     test = study.values("split") == "test"

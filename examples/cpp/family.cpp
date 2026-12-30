@@ -41,7 +41,9 @@ int main() {
   std::printf("%zu runs on %zu members of one topology\n", member.size(),
               std::set<std::string>(member.begin(), member.end()).size());
   for (const std::string& name : study.describe("member").categories) {
-    const int64_t first = std::find(member.begin(), member.end(), name) - member.begin();
+    const auto found = std::find(member.begin(), member.end(), name);
+    if (found == member.end()) continue;
+    const int64_t first = found - member.begin();
     std::printf("  %s: first node at x = %.2f m\n", name.c_str(), study.mesh("", gamut::row(first)).points[0]);
   }
   std::printf("cp at the first node, run by run:");

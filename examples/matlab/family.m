@@ -32,6 +32,7 @@ member = study.values('member');
 fprintf('%d runs on %d members of one topology\n', study.nRows, numel(unique(member)));
 for name = study.describe('member').categories'
     first = find(member == name{1}, 1);
+    if isempty(first), continue, end
     fprintf('  %s: first node at x = %.2f m\n', name{1}, study.mesh(row=first).points(1, 1));
 end
 fprintf('cp at the first node, run by run:%s\n', sprintf(' %.2f', study.values('cp', nodes=1)));

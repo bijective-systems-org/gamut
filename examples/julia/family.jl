@@ -33,6 +33,7 @@ GamutFile.open("family.gamut") do study
     println(study.n_rows, " runs on ", length(unique(member)), " members of one topology")
     for name in GamutFile.describe(study, "member").categories
         row = findfirst(==(name), member)
+        isnothing(row) && continue
         @printf("  %s: first node at x = %.2f m\n", name, GamutFile.mesh(study; row).points[1, 1])
     end
     cp = GamutFile.values(study, "cp"; nodes=1)
