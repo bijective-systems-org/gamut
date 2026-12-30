@@ -19,8 +19,11 @@ with gamut.create("from_pyvista.gamut", source="example import",
         study.add_run({"gamma": gamma}, mesh=pv.read(f"{folder}/run_{k:03d}.vtu"))
 ```
 
-`mesh(row=...)` gives the mesh of one run, and `to_pyvista()` the PyVista mesh
-with every array on it.
+`mesh(row=...)` gives the mesh of one run. Its `to_pyvista()` method copies
+points, cells and the arrays PyVista can display. If an array has more than
+one axis per point or cell, such as a vector at each frequency, the method
+warns and leaves it out. Read the full array from the Gamut mesh’s
+`point_data` or `cell_data`.
 
 ```python
 with gamut.open("from_pyvista.gamut") as study:
@@ -36,8 +39,8 @@ UnstructuredGrid with 528 cells and the arrays cp, point_ids
   with the inputs of the run.
 - An array that was not declared is left out, and a warning names it the
   first time. Solver files often carry arrays that a study does not need.
-- PyVista meshes always have three coordinates, and so has the study. A mesh
-  of one or two coordinates gets zeros for the others in `to_pyvista()`.
+- A mesh imported from PyVista has three coordinates. For a study with one
+  or two coordinates, `to_pyvista()` fills unused columns with zeros for display.
 - `to_pyvista()` adds `point_ids`, `cell_ids` and, as text in
   `field_data["units"]`, the units. A filter that makes new points, such as a
   slice, gives them IDs that mean nothing. Read IDs from the study.
@@ -45,9 +48,9 @@ UnstructuredGrid with 528 cells and the arrays cp, point_ids
   for display. The study still has no cells on that mesh.
 - A vector without a frame is one array with a column per direction.
   In the mesh frame, `to_pyvista()` draws an arrow along the mesh coordinates,
-  reversing signs for directions such as `-z`. It keeps statistics and derivatives
-  in separate arrays, one per component. It does the same for other directions
-  or frames. For a radial mesh it displays the section at zero azimuth.
+  reversing signs for directions such as `-z`. Framed statistics and derivatives
+  stay in separate arrays, one per component, as do vectors with other directions
+  or frames. A radial section appears at zero azimuth.
 - Voxels and pixels are stored as hexahedra and quadrilaterals.
 - For a mesh that moves or changes from run to run, declare how it `varies`
   ([one mesh](02-one-mesh.md)).
