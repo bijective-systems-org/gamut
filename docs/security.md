@@ -120,11 +120,15 @@ The reader loads the whole study and refuses a file beyond the
 (X11). Version 3.1 has [its own limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#51-marked-files)
 and allows larger studies.
 
-For a marked file the default budget for reading values is half the
-computer's memory or 3 GiB, whichever is greater. Use `memory` to set a
-different budget. A request for a whole array beyond the budget fails
-(V2) before the reader allocates the array. When reading a block, the
-caller's output array is outside that budget.
+For a marked file the default budget for values held by the core is half
+the computer's memory or 3 GiB, whichever is greater. Use `memory` to
+set a different budget. Loading the whole study with `check="all"`
+fails (V2) if its values exceed the budget.
+
+The budget excludes output arrays. In Python, `study.values("p")`
+allocates space for the entire field even when the core reads it in
+blocks. [Select rows or nodes](guide/large-studies.md) to keep the
+returned array small.
 
 ## What it does not protect against
 

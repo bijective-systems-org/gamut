@@ -16,8 +16,9 @@ function s = open(path, varargin)
 %   gamut.open(path, threads=4) decompresses the fields of a gamut/1 file in 4
 %   threads. For a gamut/2 file, check="all" checks every value first, where
 %   otherwise each is checked before it is returned. For a marked file,
-%   memory sets the budget for reading values in bytes. The default is half
-%   the computer's memory or 3 GiB, whichever is greater.
+%   memory sets the core's budget for values in bytes. The default is half
+%   the computer's memory or 3 GiB, whichever is greater. Output arrays
+%   are outside this budget.
 %   An option that the file's format does not have is refused.
 p = inputParser;
 p.addParameter('mode', 'r');

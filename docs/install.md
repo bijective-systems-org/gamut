@@ -249,8 +249,10 @@ program may load one, link HDF5 into the library with
 `-DGAMUT_STATIC_HDF5=ON -DHDF5_ROOT=$PWD/deps -DZLIB_ROOT=$PWD/deps`; the
 Python wheels are built that way.
 
-**Both formats.** `gamut/study.hpp` for C++17 and `gamut/study.h` for C read and
-write both formats. `gamut/exchange.hpp` and `gamut/exchange.h` have the models,
+**Both formats.** The study interface requires Gamut 3.1 or later. Use
+`find_package(gamut 3.1 REQUIRED)` for a program that includes
+`gamut/study.hpp` (C++17) or `gamut/study.h` (C).
+`gamut/exchange.hpp` and `gamut/exchange.h` have the models,
 predictions and revisions of `gamut/2`. The build also installs
 `bin/exchange_migrate`, which checks and converts `gamut/1` files. Link to the
 same `gamut::gamut` ([C++ and C reference](reference/c-and-cpp.md)).

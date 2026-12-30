@@ -66,8 +66,9 @@ def open_study(path: str | os.PathLike[str], *, check: str = "as_read",
     and each is checked before it is returned; Study.validate checks the
     rest. check="all" checks the whole file first and brings it into memory,
     as is always done for a file of version 3.0. For a marked file,
-    `memory` sets the budget for reading values in bytes. The default is
-    half the computer's memory or 3 GiB, whichever is greater."""
+    `memory` sets the core's budget for values in bytes. The default is
+    half the computer's memory or 3 GiB, whichever is greater. Output
+    arrays are outside this budget."""
     return _library.open_study(path, check=check, memory=memory)
 
 

@@ -57,9 +57,12 @@ or [write your first study](#first-file).
 
 ## First file
 
-Install with `python -m pip install bijective-gamut`. This example writes one
-input and one result for each of three runs, prints what the file holds and
-reads the result back.
+The examples here use **Gamut 3.1 or later**. Install the Python package
+with `python -m pip install bijective-gamut`. For an earlier version, use
+the examples from the [matching release](https://github.com/bijective-systems-org/gamut/releases).
+
+This example writes one input and one result for each of three runs,
+prints what the file holds and reads the result back.
 
 ```python
 import gamut
@@ -159,7 +162,7 @@ another approach is faster.
 | Python 3.11 or later | `pip install bijective-gamut` |
 | MATLAB R2023b or later | open `Gamut.mltbx` from the [latest release](https://github.com/bijective-systems-org/gamut/releases/latest) |
 | Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.0.2")`, with `GAMUT_LIBRARY` set to the 3.0.2 library file |
-| C++ and C | Extract the `gamut-core-3.0.2` archive for your platform from the [release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.0.2), or build and install with CMake. Then use `find_package(gamut 3.0 REQUIRED)` and link `gamut::gamut`. Include `gamut/study.hpp` (C++17) or `gamut/study.h` (C) for studies of both formats |
+| C++ and C | Extract the `gamut-core-3.0.2` archive for your platform from the [release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.0.2), or build and install with CMake. Link `gamut::gamut`. For the study headers `gamut/study.hpp` (C++17) or `gamut/study.h` (C), use a core from 3.1 or later and `find_package(gamut 3.1 REQUIRED)` |
 | Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.2" }`, with `GAMUT_LIB_DIR` set to the 3.0.2 archive's `lib/` directory |
 
 In Python, install `bijective-gamut`, then `import gamut`; the PyPI project
