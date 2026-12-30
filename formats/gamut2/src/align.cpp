@@ -45,7 +45,7 @@ template <class Same>
 void match_ids(Window<std::int64_t>& base_window, Segment mine,
                Window<std::int64_t>& batch_window, Segment theirs, const char* what,
                const std::string& path, const std::string& where, SiteIndex& index,
-               std::size_t* out, Same same) {
+               std::size_t* out, const std::string& source, Same same) {
   const std::int64_t* base_ids = base_window.at(mine.first, mine.count);
   const std::int64_t* batch_ids = batch_window.at(theirs.first, theirs.count);
   index.clear();
@@ -59,7 +59,7 @@ void match_ids(Window<std::int64_t>& base_window, Segment mine,
     if (found == index.end() || found->first != id) {
       throw Error("R3",
                   path + where + ": " + what + " ID " + format_i64(id) +
-                      " is missing from the batch",
+                      " is missing from " + source,
                   path);
     }
     out[i] = found->second;
@@ -73,7 +73,7 @@ void match_ids(Window<std::int64_t>& base_window, Segment mine,
     if (std::binary_search(known.begin(), known.end(), entry.first)) continue;
     throw Error("R3",
                 path + where + ": " + what + " ID " + format_i64(entry.first) +
-                    " of the batch is not in the base",
+                    " of " + source + " is not in the base",
                 path);
   }
 }
@@ -99,20 +99,20 @@ struct SupportWindows {
 // coordinate is read, so an empty moving catalog is never indexed.
 void match_sites(const Support& base, SupportWindows& a, Segment mine, SupportWindows& b,
                  Segment theirs, bool points, const std::string& where, SiteIndex& index,
-                 std::size_t* out) {
+                 std::size_t* out, const std::string& source) {
   const std::string path = support_path(base.name);
   // Both supports have the one width same_support decided.
   const std::size_t d = base.dimensions;
   const double* here = points ? a.points.at(d * mine.first, d * mine.count) : nullptr;
   const double* there = points ? b.points.at(d * theirs.first, d * theirs.count) : nullptr;
-  match_ids(a.sites, mine, b.sites, theirs, "site", path, where, index, out,
+  match_ids(a.sites, mine, b.sites, theirs, "site", path, where, index, out, source,
             [&](std::size_t i, std::size_t j) {
               if (!points) return;
               for (std::size_t c = 0; c < d; ++c) {
                 if (there[d * j + c] == here[d * i + c]) continue;
                 throw Error("R3",
                             path + where + ": site ID " + format_i64(a.sites.at(mine.first, mine.count)[i]) +
-                                " is at another point in the batch",
+                                " is at another point in " + source,
                             path);
               }
             });
@@ -124,7 +124,7 @@ void match_sites(const Support& base, SupportWindows& a, Segment mine, SupportWi
 // support the site IDs are local to the instance both segments belong to.
 // The offsets of each valid input bound its references.
 void match_cells(const Support& base, SupportWindows& a, Segment mine, SupportWindows& b,
-                 Segment theirs, const std::string& where, SiteIndex& index, std::size_t* out) {
+                 Segment theirs, const std::string& where, SiteIndex& index, std::size_t* out, const std::string& source) {
   const std::string path = support_path(base.name);
   const std::uint8_t* types = a.types->at(mine.first, mine.count);
   const std::uint8_t* their_types = b.types->at(theirs.first, theirs.count);
@@ -135,7 +135,7 @@ void match_cells(const Support& base, SupportWindows& a, Segment mine, SupportWi
   };
   const std::int64_t* nodes = refs(*a.node_ids, offsets, mine.count);
   const std::int64_t* their_nodes = refs(*b.node_ids, their_offsets, theirs.count);
-  match_ids(*a.cell_ids, mine, *b.cell_ids, theirs, "cell", path, where, index, out,
+  match_ids(*a.cell_ids, mine, *b.cell_ids, theirs, "cell", path, where, index, out, source,
             [&](std::size_t i, std::size_t j) {
               const auto cell = [&] {
                 return path + where + ": cell ID " +
@@ -146,7 +146,7 @@ void match_cells(const Support& base, SupportWindows& a, Segment mine, SupportWi
                             cell() + " has type " + std::to_string(static_cast<int>(types[i])) +
                                 " in the base and " +
                                 std::to_string(static_cast<int>(their_types[j])) +
-                                " in the batch",
+                                " in " + source,
                             path);
               }
               const std::int64_t* x = nodes + (offsets[i] - offsets[0]);
@@ -156,17 +156,16 @@ void match_cells(const Support& base, SupportWindows& a, Segment mine, SupportWi
                 return;
               }
               throw Error("R3",
-                          cell() + " has different site IDs or a different site order in the "
-                                   "batch",
+                          cell() + " has different site IDs or a different site order in " + source,
                           path);
             });
 }
 
-void same_support(const Support& base, const Support& batch) {
+void same_support(const Support& base, const Support& batch, const std::string& source) {
   const std::string path = support_path(base.name);
   need(batch.kind == base.kind, "R3",
        path + " is a " + support_kind_name(base) + " support in the base and a " +
-           support_kind_name(batch) + " one in the batch; a support keeps its kind, whatever "
+           support_kind_name(batch) + " one in " + source + "; a support keeps its kind, whatever "
            "its IDs and counts",
        path);
   // A group equates instance IDs with one label's codes; the revision keeps
@@ -176,30 +175,30 @@ void same_support(const Support& base, const Support& batch) {
            (base.group ? "the group " + quoted(*base.group) : std::string("no group")) +
            " in the base and by " +
            (batch.group ? "the group " + quoted(*batch.group) : std::string("no group")) +
-           " in the batch",
+           " in " + source,
        path);
   need(batch.units == base.units, "R3",
        path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
-           " in the batch",
+           " in " + source,
        path);
   need(batch.position_vector == base.position_vector, "R3",
        path + " takes its positions from " + quoted(base.position_vector) + " in the base and from " +
-           quoted(batch.position_vector) + " in the batch",
+           quoted(batch.position_vector) + " in " + source,
        path);
   need(batch.reference == base.reference, "R3",
-       path + " has a reference shape in " + (base.reference ? "the base" : "the batch") +
-           " and none in " + (base.reference ? "the batch" : "the base"),
+       path + " has a reference shape in " + (base.reference ? "the base" : source) +
+           " and none in " + (base.reference ? source : "the base"),
        path);
   // Changing supports without sites have already been reconciled.
   need(batch.dimensions == base.dimensions, "R3",
        path + " has points of " + std::to_string(base.dimensions) + " coordinates in the base and " +
-           std::to_string(batch.dimensions) + " in the batch; a support keeps its width",
+           std::to_string(batch.dimensions) + " in " + source + "; a support keeps its width",
        path);
   // Whether it has cells, whatever its kind; which cells, per support or
   // per shared instance, plan_support decides by cell ID.
   need(base.cells.has_value() == batch.cells.has_value(), "R3",
-       path + " has cells in " + (base.cells ? "the base" : "the batch") + " and none in " +
-           (base.cells ? "the batch" : "the base"),
+       path + " has cells in " + (base.cells ? "the base" : source) + " and none in " +
+           (base.cells ? source : "the base"),
        path);
 }
 
@@ -229,7 +228,7 @@ std::optional<std::size_t> find_instance(const SiteIndex& at, std::int64_t id) {
 // position); the revision keeps the base's bits. Equal positions under two
 // IDs relate nothing. An empty base catalog is never indexed.
 void plan_moving(const Support& base, SupportWindows& a, const Support& batch, SupportWindows& b,
-                 SupportPlan& plan, const RowLabel* group) {
+                 SupportPlan& plan, const RowLabel* group, const std::string& source) {
   const std::string path = support_path(base.name);
   // Both inputs hold the same sites and width, so an instance is the same
   // block of values in each: [sites, width], C order.
@@ -257,7 +256,7 @@ void plan_moving(const Support& base, SupportWindows& a, const Support& batch, S
         throw Error("R3",
                     path + (named ? ", the shape of " + quoted(group->categories[static_cast<std::size_t>(id)]) + " of " + quoted(group->name)
                                   : ", instance ID " + format_i64(id)) +
-                        ": site ID " + format_i64(base.site_ids[i]) + " is at another position in the batch. " +
+                        ": site ID " + format_i64(base.site_ids[i]) + " is at another position in " + source + ". " +
                         (named ? "A category has one shape; give another shape a category of its own"
                                : "A shape of its own needs an ID that the base does not have"),
                     path);
@@ -284,8 +283,8 @@ Segment instance_part(const Support& s, std::size_t k, bool cells) {
 }
 
 SupportPlan plan_support(const Support& base, const Support& batch, std::size_t batch_rows,
-                         SiteIndex& index, const RowLabel* group) {
-  same_support(base, batch);
+                         SiteIndex& index, const RowLabel* group, const std::string& source) {
+  same_support(base, batch, source);
   SupportPlan plan;
   SupportWindows a(base), b(batch);
   const bool cells = base.cells.has_value();
@@ -302,17 +301,17 @@ SupportPlan plan_support(const Support& base, const Support& batch, std::size_t 
     if (cells) {
       const std::size_t n = base.cells->ids.size();
       std::vector<std::size_t> take(n);
-      match_cells(base, a, {0, n}, b, {0, batch.cells->ids.size()}, "", index, take.data());
+      match_cells(base, a, {0, n}, b, {0, batch.cells->ids.size()}, "", index, take.data(), source);
       plan.cells.set(std::move(take), {{0, n}});
       plan.cells.rows = dense(n);
     }
     const std::size_t n = base.site_ids.size();
     std::vector<std::size_t> take(n);
     match_sites(base, a, {0, n}, b, {0, batch.site_ids.size()}, base.one_shape(), "", index,
-                take.data());
+                take.data(), source);
     plan.sites.set(std::move(take), {{0, n}});
     plan.sites.rows = dense(n);
-    if (base.moving()) plan_moving(base, a, batch, b, plan, group);
+    if (base.moving()) plan_moving(base, a, batch, b, plan, group, source);
     return plan;
   }
   // Both maps are laid out by the batch's catalog, so each is filled one
@@ -345,17 +344,17 @@ SupportPlan plan_support(const Support& base, const Support& batch, std::size_t 
         const std::string own = group == nullptr ? "a shape ID" : "a category of " + quoted(group->name);
         throw Error("R3",
                     support_path(base.name) + where + " has " + has(mine) + " in the base and " + has(other) +
-                        " in the batch. " +
+                        " in " + source + ". " +
                         (mine != kPresent && other != kPresent
                              ? "Give one reason in both"
                              : "This version of Gamut adds no sites to a shape that has none; give the run that has them a row of its own and " +
                                    own + " that the base does not have"),
                     support_path(base.name));
       }
-      match_sites(base, a, instance_sites(base, *found), b, theirs, true, where, index, out);
+      match_sites(base, a, instance_sites(base, *found), b, theirs, true, where, index, out, source);
       if (cells) {
         match_cells(base, a, instance_cells(base, *found), b, their_cells, where, index,
-                    cell_out);
+                    cell_out, source);
       }
       plan.target[k] = *found;
       continue;
@@ -386,17 +385,17 @@ SupportPlan plan_support(const Support& base, const Support& batch, std::size_t 
   return plan;
 }
 
-void same_axis(const Axis& base, const Axis& batch) {
+void same_axis(const Axis& base, const Axis& batch, const std::string& source) {
   const std::string path = axis_path(base.name);
   need(batch.kind == base.kind, "R3",
-       path + " has a different axis kind in the batch", path);
+       path + " has a different axis kind in " + source, path);
   need(batch.units == base.units, "R3",
        path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
-           " in the batch",
+           " in " + source,
        path);
   need(batch.size() == base.size() && batch.coordinates.held() == base.coordinates.held() &&
            batch.labels == base.labels, "R3",
-       path + " has other positions in the batch than in the base, or the same in another "
+       path + " has other positions in " + source + " than in the base, or the same in another "
               "order; gamut/2 does not realign axes",
        path);
 }
@@ -405,8 +404,8 @@ namespace {
 
 // What to do about frames and reference values that differ. Nobody but the
 // one who wrote a file can say that what the other says holds for it too.
-const char kSameAgain[] = ". Both files make the same declarations of frames and reference values; "
-                          "where the base's hold for the batch too, write it again with them";
+const char kSameAgain[] = ". Both files must agree on frames and reference values. "
+                          "If the base's declarations apply to the other file too, write it again with them";
 
 std::string direction_of(const Quantity& q) {
   const Component& c = q.component;
@@ -417,29 +416,29 @@ std::string direction_of(const Quantity& q) {
 
 // One part of a frame, or of the frame of a support, in the two files.
 void same_part(const std::string& path, const std::string& what, const std::string& base,
-               const std::string& batch) {
+               const std::string& batch, const std::string& source) {
   if (base == batch) return;
   const auto said = [](const std::string& value) {
     return value.empty() ? std::string("not stated")
            : value == kSameAsParent ? std::string("that of the parent") : quoted(value);
   };
-  throw Error("R3", path + ": " + what + " is " + said(base) + " in the base and " + said(batch) + " in the batch" +
+  throw Error("R3", path + ": " + what + " is " + said(base) + " in the base and " + said(batch) + " in " + source +
                         kSameAgain, path);
 }
 
 }  // namespace
 
-void same_frame(const Frame& base, const Frame& batch) {
+void same_frame(const Frame& base, const Frame& batch, const std::string& source) {
   const std::string path = frame_path(base.name);
   // Only its words say where a frame without a parent is.
-  same_part(path, "its long name", base.shown.name, batch.shown.name);
-  same_part(path, "its description", base.shown.description, batch.shown.description);
-  same_part(path, "its parent", base.parent, batch.parent);
-  same_part(path, "its origin", base.origin, batch.origin);
+  same_part(path, "its long name", base.shown.name, batch.shown.name, source);
+  same_part(path, "its description", base.shown.description, batch.shown.description, source);
+  same_part(path, "its parent", base.parent, batch.parent, source);
+  same_part(path, "its origin", base.origin, batch.origin, source);
   for (std::size_t k = 0; k < base.axes.size(); ++k) {
-    same_part(path, std::string("its ") + kComponentAxes[k] + " axis", base.axes[k], batch.axes[k]);
+    same_part(path, std::string("its ") + kComponentAxes[k] + " axis", base.axes[k], batch.axes[k], source);
   }
-  same_part(path, "its cylindrical axis", base.cylindrical_axis, batch.cylindrical_axis);
+  same_part(path, "its cylindrical axis", base.cylindrical_axis, batch.cylindrical_axis, source);
 }
 
 void same_frames(const std::vector<Frame>& base, const std::vector<Frame>& batch) {
@@ -455,10 +454,10 @@ void same_frames(const std::vector<Frame>& base, const std::vector<Frame>& batch
   }
 }
 
-void same_placement(const Support& base, const Support& batch) {
+void same_placement(const Support& base, const Support& batch, const std::string& source) {
   const std::string path = support_path(base.name);
-  same_part(path, "its frame", base.frame, batch.frame);
-  same_part(path, "the names of its coordinates", join_names(base.directions), join_names(batch.directions));
+  same_part(path, "its frame", base.frame, batch.frame, source);
+  same_part(path, "the names of its coordinates", join_names(base.directions), join_names(batch.directions), source);
 }
 
 // A measurement can be present even when the reference needed to
@@ -573,20 +572,21 @@ bool RowPresence::present(std::size_t row, const Quantity* where) {
 
 void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds, JoinRemarks* told) {
   const std::string path = quantity_path(base.name);
+  const std::string source = bounds == Bounds::Both ? "the batch" : "the results";
   need(batch.units == base.units, "R3",
        path + " is in " + quoted(base.units) + " in the base and " + quoted(batch.units) +
-           " in the batch",
+           " in " + source,
        path);
   need(batch.association == base.association && batch.support == base.support &&
            batch.axes == base.axes,
        "R3",
        path + " is " + quantity_description(base) + " in the base and " +
-           quantity_description(batch) + " in the batch",
+           quantity_description(batch) + " in " + source,
        path);
   // The batch's values join the base's in the base's type, never converted.
   need(batch.values.dtype() == base.values.dtype(), "R3",
        path + " holds " + dtype_name(base.values.dtype()) + " values in the base and " +
-           dtype_name(batch.values.dtype()) + " values in the batch",
+           dtype_name(batch.values.dtype()) + " values in " + source,
        path);
   // The batch states the base's declaration: the same role and run group, and
   // limits or none in both.
@@ -594,19 +594,18 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds, J
     return !q.role.empty() ? "the input role " + quoted(q.role) : std::string(q.result ? "the role \"result\"" : "no role");
   };
   need(batch.role == base.role, "R3",
-       path + " has " + role(base) + " in the base and " + role(batch) + " in the batch", path);
+       path + " has " + role(base) + " in the base and " + role(batch) + " in " + source, path);
   need(batch.run_group == base.run_group, "R3",
        path + " has " + (base.run_group ? "the run group " + quoted(*base.run_group) : std::string("no run group")) +
-           " in the base and " + (batch.run_group ? quoted(*batch.run_group) : std::string("none")) + " in the batch",
+           " in the base and " + (batch.run_group ? quoted(*batch.run_group) : std::string("none")) + " in " + source,
        path);
   need(batch.lower.has_value() == base.lower.has_value(), "R3",
-       path + " has limits only in the " + (base.lower ? "base" : "batch"), path);
+       path + " has limits only in " + (base.lower ? "the base" : source), path);
   if (base.lower && (base.lower != batch.lower || base.upper != batch.upper)) {
     const bool extends = *batch.lower < *base.lower || *batch.upper > *base.upper;
     const std::string mine = shown(*base.lower) + " to " + shown(*base.upper);
     const std::string theirs = shown(*batch.lower) + " to " + shown(*batch.upper);
-    const std::string both = path + " has the limits " + theirs +
-                             (bounds == Bounds::Both ? " in the batch and " : " in the results and ") + mine + " in the base";
+    const std::string both = path + " has the limits " + theirs + " in " + source + " and " + mine + " in the base";
     if (bounds == Bounds::Within) {
       need(!extends, "R3", both + ". Results have the base's limits or narrower ones", path);
     } else {
@@ -623,21 +622,21 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds, J
   }
   // The revision keeps the base's relation whole, so the batch states the
   // same one, or none in both.
-  need(batch.relation == base.relation, "R3",
-       path + " declares another relation in the batch than in the base, or one in only one of "
-              "them",
-       path);
+  if (batch.relation != base.relation) {
+    const char* from = bounds == Bounds::Both ? "batch" : "results";
+    throw Error("R3", path + " declares " + different_relations(base.relation, "base", batch.relation, from), path);
+  }
   // Likewise its component: the same vector, axis and frame, or none in both.
   need(batch.component == base.component, "R3",
-       path + " declares another vector component in the batch than in the base, or one in "
+       path + " declares another vector component in " + source + " than in the base, or one in "
               "only one of them" +
            (base.component.frame.empty() && batch.component.frame.empty()
                 ? std::string()
-                : ": " + direction_of(base) + " in the base and " + direction_of(batch) + " in the batch" + kSameAgain),
+                : ": " + direction_of(base) + " in the base and " + direction_of(batch) + " in " + source + kSameAgain),
        path);
   need(batch.reference_values == base.reference_values, "R3",
        path + " has the reference values " + made_with(base) + " in the base and " + made_with(batch) +
-           " in the batch" + kSameAgain,
+           " in " + source + kSameAgain,
        path);
   need(batch.round_bits == base.round_bits, "R3",
        path + " must declare the same round_bits in both studies or omit it in both",
@@ -647,7 +646,7 @@ void same_quantity(const Quantity& base, const Quantity& batch, Bounds bounds, J
     const auto value = [](const Quantity& q) { return q.values.visit([](const auto& v) { return shown(v[0]); }); };
     throw Error("R3",
                 path + " is a constant with another value, " + value(base) + " in the base and " + value(batch) +
-                    " in the batch; a constant keeps one value, bit for bit",
+                    " in " + source + "; a constant keeps one value, bit for bit",
                 path);
   }
 }
@@ -845,6 +844,22 @@ std::string shown_text(const std::string& text) {
   return quoted(out);
 }
 
+std::string different_relations(const Relation& a, const char* first, const Relation& b, const char* second) {
+  const auto declared = [](const Relation& r) -> std::string {
+    if (r.empty()) return "no relationship";
+    if (!r.with_respect_to.empty()) {
+      return "the derivative of " + quoted(r.of) + " with respect to " + quoted(r.with_respect_to);
+    }
+    const std::string kind = r.q ? "quantile " + shown(*r.q) : "the standard deviation";
+    return kind + " of " + quoted(r.of) +
+           (r.method.empty() ? " with no method stated" : " by " + shown_text(r.method));
+  };
+  const std::string left = declared(a), right = declared(b);
+  // Long methods can have the same abbreviated text.
+  if (left == right) return "different relationships with the same abbreviated description. Compare the full declarations";
+  return left + " in the " + first + " and " + right + " in the " + second;
+}
+
 namespace {
 
 // Units of at least two factors that are no divisors, as "N m" and "kg m2 s-2": those a moment can have.
@@ -961,41 +976,41 @@ std::string other_role(const RowLabel& base, const std::string& role, const std:
          quoted(base.role) + " in the base; the revision has the base's";
 }
 
-void same_label(const RowLabel& base, const RowLabel& batch, bool longer) {
+void same_label(const RowLabel& base, const RowLabel& batch, bool longer, const std::string& source) {
   const std::string path = label_path(base.name);
   need(agreeing_roles(base.role, batch.role), "R3",
        path + " has the role " + quoted(base.role) + " in the base and " + quoted(batch.role) +
-           " in the batch",
+           " in " + source,
        path);
   need(batch.dtype == base.dtype, "R3",
        path + " stores " + dtype_name(base.dtype) + " codes in the base and " +
-           dtype_name(batch.dtype) + " codes in the batch",
+           dtype_name(batch.dtype) + " codes in " + source,
        path);
   need(same_beginning(base.categories, batch.categories) &&
            (longer || batch.categories.size() <= base.categories.size()),
        "R3",
        path + " has the category " +
            quoted(batch.categories.size() > base.categories.size() ? batch.categories[base.categories.size()] : "") +
-           " in the batch, which the base does not have",
+           " in " + source + ", which the base does not have",
        path);
 }
 
 void same_mesh_label(const MeshLabel& base, const MeshLabel& batch, const Support& mine,
-                     const Support& theirs, const SupportPlan& plan) {
+                     const Support& theirs, const SupportPlan& plan, const std::string& source) {
   const std::string path = mesh_label_path(base.name);
   const auto labels = [](const MeshLabel& l) {
     return std::string(l.association == Association::Cell ? "the cells" : "the sites") + " of " +
            quoted(l.support);
   };
   need(batch.association == base.association && batch.support == base.support, "R3",
-       path + " labels " + labels(base) + " in the base and " + labels(batch) + " in the batch",
+       path + " labels " + labels(base) + " in the base and " + labels(batch) + " in " + source,
        path);
   need(batch.dtype == base.dtype, "R3",
        path + " stores " + dtype_name(base.dtype) + " codes in the base and " +
-           dtype_name(batch.dtype) + " codes in the batch",
+           dtype_name(batch.dtype) + " codes in " + source,
        path);
   need(batch.categories.empty() == base.categories.empty(), "R3",
-       path + " has categories in only one of the batch and the base", path);
+       path + " has categories in only one of " + source + " and the base", path);
   // Both inputs are valid and their sites or cells matched, so each label
   // holds one code per stored position and the map is a permutation of
   // them, of the whole support or of each shared instance.
@@ -1012,7 +1027,7 @@ void same_mesh_label(const MeshLabel& base, const MeshLabel& batch, const Suppor
                 path + (instance ? ", instance ID " + format_i64(*instance) : std::string()) +
                     ": " + (cell ? "cell ID " : "site ID ") + format_i64(id) + " has the code " +
                     format_i64(codes.at(a)) + " in the base and " + format_i64(their_codes.at(b)) +
-                    " in the batch",
+                    " in " + source,
                 path);
   };
   if (!mine.changing()) {
@@ -1033,14 +1048,14 @@ void same_mesh_label(const MeshLabel& base, const MeshLabel& batch, const Suppor
   }
 }
 
-void same_correspondence(const Correspondence& base, const Correspondence& batch) {
+void same_correspondence(const Correspondence& base, const Correspondence& batch, const std::string& source) {
   const std::string path = correspondence_path(base.name);
   need(batch.from == base.from && batch.to == base.to, "R3",
        path + " relates " + quoted(base.from) + " to " + quoted(base.to) + " in the base and " +
-           quoted(batch.from) + " to " + quoted(batch.to) + " in the batch",
+           quoted(batch.from) + " to " + quoted(batch.to) + " in " + source,
        path);
   need(pairs_of(batch) == pairs_of(base), "R3",
-       path + " claims other pairs in the batch than in the base", path);
+       path + " claims other pairs in " + source + " than in the base", path);
 }
 
 }  // namespace exchange

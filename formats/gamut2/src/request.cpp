@@ -731,7 +731,7 @@ std::string said_otherwise(const Study& query, const Quantity& got, const Study&
       effective_frame(query, got) != effective_frame(layout, want)) {
     differs(along(query, got) + " in the query and " + along(layout, want) + " in the model");
   }
-  if (!(got.relation == want.relation)) differs("another statistic or derivative, or none");
+  if (got.relation != want.relation) differs(different_relations(got.relation, "query", want.relation, "model"));
   if (got.reference_values != want.reference_values) differs("made with " + made_with(got) + " and not " + made_with(want));
   const auto before = words.other.size();
   words.compare(got.shown, want.shown, quantity_path(want.name), want.name);

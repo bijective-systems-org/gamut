@@ -130,6 +130,23 @@ def undated(out):
     return lines[:made] + lines[made + 1:]
 
 
+def test_info_explains_a_statistic_and_preserves_the_note(tmp_path, capsys):
+    path = tmp_path / "lab.gamut"
+    note = "Measured at the upper tap. " * 10
+    with exchange.new_study() as s:
+        s.set_rows(ids(LARGE))
+        s.set_text("note", note)
+        s.add_quantity("p", "Pa", [120.])
+        s.add_quantity("noise", "Pa", [2.], of="p", statistic="std", method="Calibration")
+        s.create(path)
+    code, text, _ = run(capsys, "info", path)
+    assert code == 0 and "standard deviation of p" in text
+    assert "noise: Calibration" in text and text.count("  note ") == 1
+    doc = json.loads(run(capsys, "info", path, "--json")[1])
+    assert doc["metadata"]["note"] == note
+    assert doc["quantities"][1]["relation"]["method"] == "Calibration"
+
+
 def test_info_describes_a_study(tmp_path, capsys):
     path = write_study(tmp_path / "tunnel.nc")
     code, out, err = run(capsys, "info", path)

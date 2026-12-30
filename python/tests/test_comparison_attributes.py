@@ -258,7 +258,10 @@ def test_a_prediction_as_a_query(files, tmp_path, kind):
             with m.prepare_request(q, ROWS, "other", 1, strict=True) as request:
                 if key == "gamut_q":
                     # This statistic is a measurement, not an input.
-                    assert any(name in line and "statistic" in line for line in request.remarks())
+                    query_q, model_q = (0.95, 0.75) if kind == "model" else (0.75, 0.95)
+                    assert any(name in line and f"quantile {query_q}" in line.partition("in the query")[0]
+                               and f"quantile {model_q}" in line.partition("in the query")[2]
+                               and "in the model" in line for line in request.remarks())
                 elif key in BOUNDS:
                     # Only the model sets the domain of a request.
                     assert m.layout().input(name) != q.input(name)

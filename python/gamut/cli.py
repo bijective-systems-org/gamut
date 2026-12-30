@@ -193,7 +193,7 @@ def _exchange_summary(path: str, opened: Any) -> dict:
         layout, claim = opened, opened.attribution()
         kind = "study" if claim is None else "prediction"
         file_id, (revision, parent) = opened.text("file_id"), opened.revision()
-    metadata = {k: layout.text(k) for k in ("marking", "title", "license", "references", "source")}
+    metadata = {k: layout.text(k) for k in ("marking", "title", "license", "references", "source", "note")}
     metadata["generalisation_group"] = layout.generalisation_group()
     doc: dict[str, Any] = {
         "file": path, "format": exchange.FORMAT, "format_version": layout.text("format_version"),
@@ -325,7 +325,7 @@ def _exchange_human(doc: dict, opened: Any) -> str:
         identity += f", parent revision {doc['parent_revision']}"
     if not any(line.startswith("  identity ") for line in lines):
         more.append(("identity", identity))
-    more += [(key, safe(metadata[key])) for key in ("license", "references", "note") if key in metadata]
+    more += [(key, safe(metadata[key])) for key in ("license", "references") if key in metadata]
     if doc["created"] is not None:
         more.append(("made", safe(doc["created"]) + (f" with {safe(doc['written_with'])}" if doc["written_with"] else "")))
     if "marking" not in metadata:
@@ -335,6 +335,8 @@ def _exchange_human(doc: dict, opened: Any) -> str:
             for key in ("long_name", "description"):
                 if key in entry:
                     more.append((key.replace("_", " "), f"{safe(entry['name'])}: {safe(entry[key])}"))
+            if method := entry.get("relation", {}).get("method"):
+                more.append(("method", f"{safe(entry['name'])}: {safe(method)}"))
     for frame in doc["frames"]:          # their lines have the description, or its start, or the long name
         if "description" in frame and "long_name" in frame:
             more.append(("long name", f"{safe(frame['name'])}: {safe(frame['long_name'])}"))
@@ -564,7 +566,7 @@ def cmd_info(args: argparse.Namespace) -> int:
     "kind" ("study", "prediction" or "model contract"), "validated" (false when
     only what the file declares was checked: a version 3.1 study or prediction),
     "file_id", "revision", "parent_revision", "version_id", "row_count",
-    "file_bytes", "metadata": {marking?, title?, license?, references?, source?,
+    "file_bytes", "metadata": {marking?, title?, license?, references?, source?, note?,
     generalisation_group?}, "supports": [{name, kind, units, dimensions, sites,
     cells, instances?, group?, frame?, coordinates?}], "axes": [{name, kind, units, length}],
     "frames": [{name, parent?, origin?, axes?: {x?, y?, z?}, cylindrical_axis?}],

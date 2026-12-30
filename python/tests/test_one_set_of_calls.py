@@ -1491,6 +1491,66 @@ def test_a_result_of_the_query_under_the_name_of_the_models(tmp_path):
         assert remarks(name, **cl) == [f'the query has results under the names of the model\'s that are something else there: "cl" ({how})', note]
 
 
+def test_a_measurement_and_a_fit_can_report_different_uncertainties(tmp_path):
+    """The same statistic and units do not imply the same method."""
+    def declare(s, rows, method):
+        s.set_rows(np.arange(rows, dtype=np.int64))
+        s.add_quantity("flow", "L s-1", np.ones(rows), role="condition", lower=0., upper=5.)
+        s.add_quantity("drop", "kPa", np.ones(rows), role="result")
+        s.add_quantity("spread", "kPa", np.ones(rows), role="result",
+                       of="drop", statistic="std", method=method)
+
+    with exchange.new_study() as layout:
+        declare(layout, 0, "Coefficient covariance")
+        operation = exchange.Operation("fit", "example/curve", ["flow"], {"drop": "mean", "spread": "sigma"})
+        layout.create_contract("curve", 1, [operation], tmp_path / "model")
+    with exchange.new_study() as query:
+        declare(query, 1, "Instrument calibration")
+        query.set_text("file_id", "measurements")
+        query.set_revision(1)
+        query.create(tmp_path / "query")
+    with exchange.open_contract(tmp_path / "model") as model, exchange.open_study(tmp_path / "query") as study:
+        with model.prepare_request(study, np.array([0]), "answer", 1, strict=True) as request:
+            remark, = request.remarks()
+            assert '"spread"' in remark and "standard deviation" in remark
+            assert '"Instrument calibration" in the query' in remark
+            assert '"Coefficient covariance" in the model' in remark
+
+
+def test_a_join_identifies_the_conflicting_methods(tmp_path):
+    paths = [tmp_path / name for name in ("lab", "other")]
+    for i, (path, method) in enumerate(zip(paths, ["Repeatability", "Instrument calibration"])):
+        with exchange.new_study() as s:
+            s.set_rows(np.array([i]))
+            s.add_quantity("p", "Pa", [1.])
+            s.add_quantity("spread", "Pa", [.1], of="p", statistic="std", method=method)
+            s.create(path)
+    with pytest.raises(gamut.GamutError) as error:
+        gamut.append(*paths)
+    assert '"Repeatability" in the base' in str(error.value)
+    assert '"Instrument calibration" in the batch' in str(error.value)
+
+
+@pytest.mark.parametrize("declaration", ["method", "frame"])
+def test_late_results_preserve_the_producers_words_in_a_refusal(tmp_path, declaration):
+    with exchange.new_study() as base, exchange.new_study() as late:
+        for s, words in ((base, "from the batch mean"), (late, "from the results mean")):
+            s.set_rows(np.array([1]))
+            s.add_quantity("p", "Pa", [1.])
+            if declaration == "method":
+                s.add_quantity("spread", "Pa", [.1], of="p", statistic="std", method=words)
+            else:
+                s.add_frame("reference", words)
+        base.set_text("file_id", "lab")
+        base.set_revision(1)
+        with pytest.raises(gamut.GamutError) as error:
+            base.add_results(late, 2, tmp_path / "combined", assume_same_study=True)
+        assert error.value.rule == "R3"
+        assert '"from the batch mean" in the base' in str(error.value)
+        assert '"from the results mean" in the results' in str(error.value)
+        assert not (tmp_path / "combined").exists()
+
+
 def test_an_input_of_the_query_that_the_model_computes(tmp_path):
     """The answers are not for the query's value of it."""
     s = exchange.new_study()

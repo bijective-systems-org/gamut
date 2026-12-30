@@ -30,21 +30,6 @@ void need(bool ok, const char* rule, const std::string& message, const std::stri
 
 std::string quoted(const std::string& s) { return "\"" + s + "\""; }
 
-// Runs `compare`, whose refusals call the second study the batch.
-template <class Compare>
-void of_results(Compare compare) {
-  try {
-    compare();
-  } catch (const Error& e) {
-    std::string said = e.what();
-    for (std::size_t at = said.find("the batch"); at != std::string::npos;
-         at = said.find("the batch", at)) {
-      said.replace(at, 9, "the results");
-    }
-    throw Error(e.rule(), said, e.path());
-  }
-}
-
 // Whether the reason `a` says more of a missing value than `b`: nothing is known of one that is
 // unspecified, one that was not observed can have been tried since, a withheld one is there, and
 // one that is not applicable never can be.
@@ -390,7 +375,7 @@ const T* Adding::shared(const std::vector<T>& mine, const std::string& name,
                         const std::string& path) {
   const T* found = named(mine, name);
   if (found == nullptr) {
-    of_results([&] { check_unused(base_, name, path); });
+    check_unused(base_, name, path);
   }
   return found;
 }
@@ -455,17 +440,15 @@ void Adding::add_supports() {
       out_.next.supports.push_back(theirs.selecting() ? reordered(theirs) : theirs);
       continue;
     }
-    of_results([&] {
-      SupportPlan& plan = plans_[theirs.name] =
-          plan_support(*mine, theirs, results_.rows.size(), index, mine->group ? base_.find_label(*mine->group) : nullptr);
-      need(plan.added.empty(), "R3",
-           plan.added.empty() ? std::string()
-                              : path + ": instance ID " +
-                                    format_i64(theirs.instance_ids[plan.added.front()]) +
-                                    " of the batch is not in the base",
-           path);
-    });
-    of_results([&] { same_placement(*mine, theirs); });
+    SupportPlan& plan = plans_[theirs.name] =
+        plan_support(*mine, theirs, results_.rows.size(), index,
+                     mine->group ? base_.find_label(*mine->group) : nullptr, "the results");
+    if (!plan.added.empty()) {
+      throw Error("R3", path + ": instance ID " + format_i64(theirs.instance_ids[plan.added.front()]) +
+                            " of the results is not in the base",
+                  path);
+    }
+    same_placement(*mine, theirs, "the results");
     if (mine->selecting()) check_instances(*mine, theirs);
     for (Support& s : out_.next.supports) {
       if (s.name == theirs.name) keep_shown(s.shown, theirs.shown);
@@ -481,7 +464,7 @@ void Adding::add_axes() {
       out_.next.axes.push_back(theirs);
       continue;
     }
-    of_results([&] { same_axis(*mine, theirs); });
+    same_axis(*mine, theirs, "the results");
     for (Axis& a : out_.next.axes) {
       if (a.name == theirs.name) keep_shown(a.shown, theirs.shown);
     }
@@ -508,7 +491,7 @@ void Adding::check_labels() {
       continue;
     }
     // The base's status of a run stands, whatever its results say of it.
-    of_results([&] { same_label(*mine, theirs, mine->role == kStatusRole); });
+    same_label(*mine, theirs, mine->role == kStatusRole, "the results");
     if (theirs.role != mine->role && theirs.role != kCategoricalRole) {
       out_.told.compare(other_role(*mine, theirs.role, "results"));
     }
@@ -584,10 +567,8 @@ void Adding::add_mesh_labels() {
     const std::string path = mesh_label_path(theirs.name);
     const MeshLabel* mine = shared(base_.mesh_labels, theirs.name, path);
     if (mine != nullptr) {
-      of_results([&] {
-        same_mesh_label(*mine, theirs, *base_.find_support(mine->support),
-                        *results_.find_support(theirs.support), plans_.at(mine->support));
-      });
+      same_mesh_label(*mine, theirs, *base_.find_support(mine->support),
+                      *results_.find_support(theirs.support), plans_.at(mine->support), "the results");
       for (MeshLabel& l : out_.next.mesh_labels) {
         if (l.name != theirs.name) continue;
         keep_shown(l.shown, theirs.shown);
@@ -612,7 +593,7 @@ void Adding::add_correspondences() {
       out_.next.correspondences.push_back(theirs);
       continue;
     }
-    of_results([&] { same_correspondence(*mine, theirs); });
+    same_correspondence(*mine, theirs, "the results");
     for (Correspondence& c : out_.next.correspondences) {
       if (c.name == theirs.name) keep_shown(c.shown, theirs.shown);
     }
@@ -629,7 +610,7 @@ void Adding::add_frames() {
       out_.next.frames.push_back(theirs);
       continue;
     }
-    of_results([&] { same_frame(*mine, theirs); });
+    same_frame(*mine, theirs, "the results");
     for (Frame& f : out_.next.frames) {
       if (f.name == theirs.name) keep_shown(f.shown, theirs.shown);
     }
@@ -857,7 +838,7 @@ void Adding::add_quantity(const Quantity& q, const Quantity* mine) {
   for (const auto& entry : q.reference_values) check_named(path, entry.second);
   if (mine != nullptr) {
     // A results file that was handed out before the bounds grew has the old.
-    of_results([&] { same_quantity(*mine, q, Bounds::Within, &out_.told); });
+    same_quantity(*mine, q, Bounds::Within, &out_.told);
     if (q.result != mine->result) only_results_ += (only_results_.empty() ? "" : ", ") + quoted(q.name);
   } else {
     need(q.role.empty(), "R5",
