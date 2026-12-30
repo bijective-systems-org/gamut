@@ -240,6 +240,31 @@ a new folder ([build and run](https://github.com/bijective-systems-org/gamut/blo
 The guide describes
 [model contracts and predictions](../guide/exchange.md#ask-a-model-for-a-prediction).
 
+## Upgrading from Gamut 3.0
+
+Gamut 3.1.0 includes `bijective-gamut` 4.0.0. The Rust API has its own
+version because some programs need changes to compile. The C binding
+`bijective-gamut-sys` and the core share version 3.1.0.
+
+Use the same Gamut tag for both crates. If `Cargo.toml` also specifies
+a version requirement, use `version = "4"` for `bijective-gamut` and
+`version = "3.1"` for `bijective-gamut-sys`. `gamut::version()` reports
+the version of the loaded core.
+
+Three enums in `gamut::exchange` now allow new variants. A `match` on
+any of them needs a fallback arm (`_`) even if it names every current case.
+
+| Enum | New variant | Meaning |
+|---|---|---|
+| `Reason` | `NotApplicable` | There was nothing to measure. |
+| `Collection` | `Frames` | The study's coordinate frames. |
+| `SupportKind` | `PositionFields` | Fields give the positions of the points. |
+
+Use `reason.word()` to display a reason. If a calculation depends on the
+reason, return an error for cases it cannot interpret. For example, a
+welded joint has no bolt load (`NotApplicable`). A solver can fail to
+compute the load on a bolt that is present (`Failed`).
+
 ## Notes
 
 - Read a quantity's units with `study.describe(name)?`: its field `units` in
@@ -258,5 +283,3 @@ The guide describes
   create one or access other kinds of model data.
 - `study.handle()` gives the open file to the calls of `gamut.h` the
   crate does not cover, notes and private records among them, through `bijective-gamut-sys` (`gamut_sys`).
-- The crates carry the version of the core they are made for, and are
-  added from the same release tag.

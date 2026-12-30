@@ -332,6 +332,7 @@ impl Values<'_> {
 /// value is certainly missing and gives no cause.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Reason {
     Present = x::GAMUT_EXCHANGE_PRESENT as u8,
     NotObserved = x::GAMUT_EXCHANGE_NOT_OBSERVED as u8,
@@ -373,6 +374,7 @@ impl Reason {
 
 /// The collections of a study, for [`StudyView::names`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum Collection {
     Supports,
     Quantities,

@@ -93,8 +93,10 @@ arrays faithfully. The core checks what those arrays mean in a file.
   library is named for the package's major version (`libgamut3`,
   `gamut3.dll`). MATLAB, C++ and Rust link it by that name; Python and
   Julia, which load a path, refuse a core whose `gamut_version` names
-  another major version. The Julia and Rust install instructions name
-  the 3.0.2 release tag.
+  another major version. The Rust C binding `bijective-gamut-sys` follows
+  the core version. The safe crate `bijective-gamut` has its own version.
+  Both come from the same Gamut tag. The Julia and Rust install
+  instructions name the 3.0.2 release tag.
 - **Documentation is tested.** Guide and README code blocks are lines of the
   examples and output blocks what they print; benchmark numbers come from
   `bench/results/`.

@@ -94,11 +94,14 @@ def test_julia_package_carries_the_licence():
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
 def test_rust_install_names_this_release():
-    # The crates carry the package's version and are added from a release's tag.
-    package, crates = _version("pyproject.toml"), _version("rust/Cargo.toml")
-    assert crates == package, f"the Rust crates are {crates}, the package {package}"
+    # Only the C binding follows the core version. Both crates use the release tag.
+    package, binding = _version("pyproject.toml"), _version("rust/gamut-sys/Cargo.toml")
+    assert binding == package, f"the Rust C binding is {binding}, the package {package}"
+    api = _version("rust/gamut/Cargo.toml")
+    rust = ROOT / "docs" / "reference" / "rust.md"
+    assert f"`bijective-gamut` {api}" in rust.read_text(encoding="utf-8")
     released = _released()
-    for page in (ROOT / "README.md", ROOT / "docs" / "install.md"):
+    for page in (ROOT / "README.md", ROOT / "docs" / "install.md", rust):
         tags = set(re.findall(r'gamut", tag = "v([^"]+)"', page.read_text(encoding="utf-8")))
         assert tags == {released}, f"{page.name} adds the Rust crate at {sorted(tags)}, not v{released}"
 

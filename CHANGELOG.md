@@ -117,7 +117,11 @@ has a table of each call and what it is now. The calls of `gamut.exchange` that
 - When joining runs on a fixed mesh, `create_revision` keeps all the category
   names of a mesh label, even names that no node or cell uses.
 - A `gamut/1` file whose program was stopped opens with the runs it has and says so. 3.0 refused it.
-- In Rust, `Reason` has one more variant, `NotApplicable`. A `match` that names them all needs it.
+- Gamut 3.1.0 includes `bijective-gamut` 4.0.0 and `bijective-gamut-sys` 3.1.0.
+  The Rust API now has three new cases, `Reason::NotApplicable`,
+  `Collection::Frames` and `SupportKind::PositionFields`. A `match` on any
+  of these enums needs a fallback arm, even when it names every current case.
+  See [Upgrading from Gamut 3.0](https://bijective-systems-org.github.io/gamut/reference/rust.html#upgrading-from-gamut-30).
 - Adding runs to a `gamut/1` file with `gamut.open(path, "a")` says once when a result is left out, infinity or
   a negative standard deviation is stored, or float64 values are rounded to the float32 of the file. A
   whole number that float32 cannot hold is refused.

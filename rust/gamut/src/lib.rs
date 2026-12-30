@@ -23,8 +23,8 @@
 //! # Ok::<(), gamut::Error>(())
 //! ```
 //!
-//! The core is a shared library this crate links by its major version's
-//! name, `gamut3` (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`): set
+//! The core and `bijective-gamut-sys` share a version. This crate has its own.
+//! The core library is `gamut3` (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`). Set
 //! `GAMUT_LIB_DIR` to the folder that holds it when building, and let the
 //! program find it when it runs (an rpath, or the library path).
 

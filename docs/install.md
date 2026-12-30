@@ -263,7 +263,8 @@ same `gamut::gamut` ([C++ and C reference](reference/c-and-cpp.md)).
 /// tab | Rust
 
 Rust 1.70 or later. Add the crate from the release tag and link it to
-the 3.0.2 core.
+the 3.0.2 core. For Gamut 3.1, see
+[the Rust API changes](reference/rust.md#upgrading-from-gamut-30).
 
 ```toml
 [dependencies]
