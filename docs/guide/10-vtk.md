@@ -41,6 +41,8 @@ UnstructuredGrid with 528 cells and the arrays cp, point_ids
 - `to_pyvista()` adds `point_ids`, `cell_ids` and, as text in
   `field_data["units"]`, the units. A filter that makes new points, such as a
   slice, gives them IDs that mean nothing. Read IDs from the study.
+- A point cloud becomes a `PolyData`. PyVista gives each point a vertex cell
+  for display. The study still has no cells on that mesh.
 - A vector is one array with a column per direction.
 - Voxels and pixels are stored as hexahedra and quadrilaterals.
 - For a mesh that moves or changes from run to run, declare how it `varies`
