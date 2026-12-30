@@ -658,48 +658,89 @@ def test_a_note_of_a_form_gamut_does_not_replace_says_what_to_do(tmp_path):
         assert s.notes == {"solver": "v1", "mesh": "new"}
 
 
+def check_interrupted_run(path):
+    with pytest.raises(gamut.GamutError, match="in the instant in which it stored a run") as error:
+        gamut.open(path)
+    assert error.value.rule == "E1"
+
+
+def test_the_mark_of_an_interrupted_run_prevents_reading_even_a_whole_file(tmp_path):
+    import h5py
+
+    p = table(tmp_path / "marked.gamut")
+    with h5py.File(p, "r+") as f:
+        f.attrs.modify("format", b"gamut/~")
+    check_interrupted_run(p)
+
+
 SWEEP = """
 import sys, time, gamut, numpy as np
-(varies, _, group), path, n, pause, compression = sys.argv[2].partition(" "), sys.argv[1], int(sys.argv[3]), float(sys.argv[4]), sys.argv[5] == "True"
+path, mode, n, stop, compression = sys.argv[1:]
+varies, _, group = mode.partition(" ")
+n, stop, compression = int(n), int(stop), compression == "True"
 s = gamut.create(path, format="gamut/1", inputs={"a": {"units": "1", "role": "design"}}, results={"q": {"units": "1", "at": "node"}},
                  labels={"case": "group"}, meshes={"mesh": {"units": "m", "varies": varies or None, "group": group or None}}, compression=compression)
 points = np.arange(3.0 * n).reshape(-1, 3)
-for k in range(100000):
+for k in range(stop or 100000):
     s.add_run({"a": float(k), "case": f"c{k // 3}", "q": points[:, 0] + k}, mesh=gamut.Mesh(points + (k // 3 if group else k if varies else 0)))
     print(k, flush=True)
-    time.sleep(pause)
+    if not stop:
+        time.sleep(0.005)
+sys.stdin.read()
 """
 
 
 @pytest.mark.parametrize("varies", ["", "points", "mesh", "points case", "mesh case"])
 @pytest.mark.parametrize("compression", [True, False])
-def test_a_program_killed_at_any_time_leaves_every_run_it_added(tmp_path, varies, compression, capfd):
-    chance, unread = random.Random(varies + str(compression)), 0
-    for i in range(5):
+@pytest.mark.parametrize("between", [True, False], ids=["between_runs", "at_any_time"])
+def test_a_sweep_stopped_before_close(tmp_path, varies, compression, between, capfd):
+    """Between runs every acknowledged row must be readable. At an arbitrary
+    instant only the on-disk mark in section 11.6 permits a refusal."""
+    import h5py
+
+    chance = random.Random(varies + str(compression))
+    for i, count in enumerate((1, 2, 3, 4, 7)):
         p = str(tmp_path / f"{i}.gamut")
         n = chance.choice([4, 300, 20000])
-        child = subprocess.Popen([sys.executable, "-c", SWEEP, p, varies, str(n), "0.005", str(compression)],
-                                 stdout=subprocess.PIPE, text=True)
-        child.stdout.readline()
-        time.sleep(chance.random() * 0.5)
-        child.kill()
-        added = 1 + len(child.stdout.read().split())
-        child.wait()
-        try:
-            r = gamut.open(p)
-        except gamut.GamutError as e:            # killed in the one moment that the format names
-            assert "in the instant in which it stored a run" in str(e)
-            unread += 1
+        delay = chance.random() * 0.5
+        stop = count if between else 0
+        # The pipe stays open until the writer is killed, so it cannot close the study normally.
+        with subprocess.Popen([sys.executable, "-c", SWEEP, p, varies, str(n), str(stop), str(compression)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+            try:
+                for k in range(stop or 1):
+                    assert child.stdout.readline().strip() == str(k)
+                if not between:
+                    time.sleep(delay)
+                assert child.poll() is None
+            finally:
+                child.kill()
+            rest = child.stdout.read().split()
+        if between:
+            assert not rest
+        else:
+            assert rest == [str(k) for k in range(1, len(rest) + 1)]
+        with h5py.File(p) as f:
+            marker = f.attrs["format"]
+        if not between and marker == b"gamut/~":
+            check_interrupted_run(p)
             continue
-        with r:
-            assert added <= r.n_rows <= added + 1
+        assert marker == b"gamut/1"
+        with gamut.open(p) as r:
+            if between:
+                assert r.n_rows == count
+            else:
+                added = 1 + len(rest)
+                assert added <= r.n_rows <= added + 1
             assert r.values("a").tolist() == list(range(r.n_rows))
             assert r.values("case").tolist() == [f"c{k // 3}" for k in range(r.n_rows)]
-            for k in {0, r.n_rows // 2, r.n_rows - 1}:
+            points = np.arange(3.0 * n).reshape(-1, 3)
+            for k in range(r.n_rows):
                 m = r.mesh(row=k)
-                assert m.points[1, 0] == 3 + (k // 3 if " " in varies else k if varies else 0) and (m.point_data["q"] == 3.0 * np.arange(n) + k).all()
+                offset = k // 3 if " " in varies else k if varies else 0
+                np.testing.assert_array_equal(m.points, points + offset)
+                np.testing.assert_array_equal(m.point_data["q"], points[:, 0] + k)
         assert {f.rule for f in gamut.validate(p).findings} == {"W12"}
         with gamut.open(p, "a") as s:
             s.add_run({"a": -1.0, "case": "last", "q": np.ones(n)}, mesh=gamut.Mesh(np.arange(3.0 * n).reshape(-1, 3)))
         assert not gamut.validate(p).findings
-    assert unread <= 1
