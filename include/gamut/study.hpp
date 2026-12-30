@@ -412,8 +412,9 @@ class OpenStudy {
     return ids;
   }
   // kind: "inputs", "results", "other" (quantities whose producer said neither),
-  // "labels" (with those that are inputs, of the role "design" or "condition"), "constants", "meshes", "mesh_labels", "axes", "vectors" (quantities that
-  // are the components of one), "correspondences" or "frames".  The inputs of a gamut/1 model come in the order in
+  // "labels" (including input labels), "constants", "meshes", "mesh_labels", "axes", "vectors" (quantities that
+  // are the components of one), "correspondences" or "frames". In a gamut/2 model or prediction, the operations
+  // identify inputs even when a field has no role or a label is categorical. The inputs of a gamut/1 model come in the order in
   // which it reads them, and of a file with several models in that of the first.
   std::vector<std::string> names(const std::string& kind) const {
     return strings([&](gamut_strings** out, gamut_error* e) {

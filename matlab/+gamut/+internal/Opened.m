@@ -24,8 +24,9 @@ classdef (Abstract) Opened < gamut.internal.Reads
             %   'other' (quantities whose producer said neither), 'labels',
             %   'constants', 'meshes', 'mesh_labels', 'axes', 'vectors'
             %   (quantities that are the components of one), 'correspondences' or
-            %   'frames'. A gamut/1
-            %   study also takes 'parameters', 'arrays', 'scalars',
+            %   'frames'. In a gamut/2 model or prediction, the operations
+            %   identify inputs even when a field has no role or a label
+            %   is categorical. A gamut/1 study also takes 'parameters', 'arrays', 'scalars',
             %   'node_fields', 'cell_fields', 'node_labels', 'cell_labels',
             %   'tables' and 'models', each by alphabet. The 'inputs' of a gamut/1
             %   model come in the order in which it reads them, and of a file

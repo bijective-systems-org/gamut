@@ -165,6 +165,12 @@ def test_an_input_field(tmp_path):
         want = q.expected()[0]
         q.publish(q.rows(), [exchange.Answer("t", "K", want.dimensions, want.entities, np.ones((2, 4)))],
                   tmp_path / f"p{k}.gamut")
+        with gamut.open(tmp_path / f"p{k}.gamut") as prediction:
+            for view in (gamut.OpenStudy(m.layout()), prediction):
+                assert view.names("inputs") == ["flux"]
+                assert view.names("other") == []
+                assert view.names("results") == ["t"]
+                assert view.describe("flux").role == role
     other = model(tmp_path, "m2", "design")
     assert refused(other.prepare_request, a, a.rows(), "p", 1) == "P2"
     # Inputs miss no value, and results never replace one.

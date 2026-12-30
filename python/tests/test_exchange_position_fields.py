@@ -138,6 +138,14 @@ def test_a_predicted_shape_is_the_input_of_the_next_model(tmp_path):
                     tmp_path / "flow-1.gamut")
     out = exchange.open_study(tmp_path / "flow-1.gamut")
     assert shape(out, "wing", row=5).points[:, 1].tolist() == y[0].tolist()
+    # The operation takes both coordinates without assigning a role or bounds.
+    with gamut.open(tmp_path / "flow-1.gamut") as view:
+        assert set(view.names("inputs")) == {"x_wing", "y_wing"}
+        assert view.names("other") == []
+        assert view.names("results") == ["pressure"]
+        assert view.describe("x_wing").role is None and view.describe("x_wing").bounds is None
+        assert "input or result not stated" not in str(view)
+        assert not any(line.rstrip().endswith(",") for line in str(view).splitlines())
     # Another reference shape changes no position. It is told.
     for k, other in enumerate((FLAT + 1, None)):
         model = flow_model(tmp_path / f"other{k}.gamut", other)

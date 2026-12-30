@@ -785,10 +785,11 @@ impl<'a> OpenStudy<'a> {
     }
 
     /// The names of one kind: "inputs", "results", "other" (quantities whose
-    /// producer said neither), "labels" (with those that are inputs, of the role
-    /// "design" or "condition"), "constants", "meshes", "mesh_labels",
+    /// producer said neither), "labels" (including input labels),
+    /// "constants", "meshes", "mesh_labels",
     /// "axes", "vectors" (quantities that are the components of one),
-    /// "correspondences" or "frames". The inputs of a gamut/1 model come in the order in which it
+    /// "correspondences" or "frames". In a gamut/2 model or prediction, the
+    /// operations identify inputs even when a field has no role or a label is categorical. The inputs of a gamut/1 model come in the order in which it
     /// reads them, and of a file with several models in that of the first.
     pub fn names(&self, kind: &str) -> Result<Vec<String>> {
         let kind = c(kind)?;

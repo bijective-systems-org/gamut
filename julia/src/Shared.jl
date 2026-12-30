@@ -296,8 +296,10 @@ Base.propertynames(::OpenStudy) = (:path, :format, :n_rows, :row_ids, :notes)
     names(study, kind)
 
 The names of one kind: "inputs", "results", "other" (quantities whose producer said
-neither), "labels" (with those that are inputs, of the role "design" or "condition"), "constants", "meshes", "mesh_labels", "axes", "vectors"
-(quantities that are the components of one), "correspondences" or "frames". The inputs of a `gamut/1` model come in
+neither), "labels" (including input labels), "constants", "meshes", "mesh_labels", "axes", "vectors"
+(quantities that are the components of one), "correspondences" or "frames".
+In a `gamut/2` model or prediction, the operations identify inputs even when a field has
+no role or a label is categorical. The inputs of a `gamut/1` model come in
 the order in which it reads them, and of a file with several models in that of the first. A `gamut/1` study also
 takes "parameters", "arrays", "scalars", "node_fields" and its other groups, each by alphabet.
 """

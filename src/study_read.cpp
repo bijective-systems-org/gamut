@@ -199,6 +199,12 @@ Names names_one(const Reader& r, const std::string& kind) {
   return {};
 }
 
+// In a contract or prediction the operations take every row label and
+// every nonconstant quantity they do not supply (SPEC 7.4 and 8.3).
+bool has_bindings(const gamut_study& study) {
+  return study.two != nullptr && (study.two->of_contract != nullptr || study.study().attribution);
+}
+
 Names names_two(const gamut_study& study, const std::string& kind) {
   const ex::Study& s = study.study();
   if (kind == "meshes") return names_in(s.supports);
@@ -207,17 +213,19 @@ Names names_two(const gamut_study& study, const std::string& kind) {
   if (kind == "mesh_labels") return names_in(s.mesh_labels);
   if (kind == "correspondences") return names_in(s.correspondences);
   if (kind == "frames") return names_in(s.frames);
+  const bool bound = has_bindings(study);
   Names out;
   for (const ex::Quantity& q : s.quantities) {
     const char* is = q.association == ex::Association::Constant ? "constants"
                      : !q.role.empty()                          ? "inputs"
                      : ex::capi::stated_result(study.two, q)      ? "results"
+                     : bound                                    ? "inputs"
                                                                 : "other";
     if (kind == is) out.push_back(q.name);
   }
   // An input can be a word, such as a turbulence model.  It is among the labels too.
   for (const ex::RowLabel& l : s.labels) {
-    if (kind == "inputs" && (l.role == "design" || l.role == "condition")) out.push_back(l.name);
+    if (kind == "inputs" && (bound || l.role == "design" || l.role == "condition")) out.push_back(l.name);
   }
   return out;
 }
@@ -1826,7 +1834,8 @@ Names summary(const gamut_study& s) {
                                 : "in the cells of " + mesh;
         if (!d.at("axes").items().empty()) l.what += ", over " + listed(d.at("axes").items());
         const std::string role = or_empty(d.at("role"));
-        if (is == "inputs" || is == "labels") l.what += ", " + role;
+        if ((is == "inputs" || is == "labels") && !role.empty()) l.what += ", " + role;
+        if (is == "labels" && role == "categorical" && has_bindings(s)) l.what += ", model input";
         if ((is == "labels" || is == "mesh_labels") && d.at("categories").kind() == Value::Kind::Strings) {
           l.what += ": " + some_of(d.at("categories").items());
         }

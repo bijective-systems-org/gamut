@@ -746,6 +746,14 @@ def test_a_category_that_was_set_or_found(tmp_path, capfd):
         s.create_contract("m", 1, [Operation("o", "t", ["turbulence"], {"cl": "cl"}, {})], tmp_path / f"m-{role}.gamut")
         return exchange.open_contract(tmp_path / f"m-{role}.gamut")
 
+    with contract("categorical") as model:
+        view = gamut.OpenStudy(model.layout())
+        assert view.names("inputs") == view.names("labels") == ["turbulence"]
+        assert view.describe("turbulence").role == "categorical"
+        assert "categorical, model input" in str(view)
+    (tmp_path / "m-categorical.gamut").unlink()
+    assert gamut.OpenStudy(study(1, "categorical")).names("inputs") == ["mach"]
+
     for wanted, given, fits in (("categorical", "design", True), ("categorical", "result", True), ("design", "categorical", True),
                                 ("condition", "result", True), ("condition", "condition", True), ("condition", "design", False),
                                 ("categorical", "group", False)):

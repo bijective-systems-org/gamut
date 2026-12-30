@@ -57,10 +57,11 @@ GAMUT_API int gamut_study_row_ids(const gamut_study* s, int64_t* ids, int64_t ca
 GAMUT_API int gamut_study_find_rows(const gamut_study* s, const int64_t* ids, int64_t n,
                                     int64_t* rows, gamut_error* err);
 /* The names of one kind: "inputs", "results", "other" (quantities whose
- * producer said neither), "labels" (with those that are inputs, of the role
- * "design" or "condition"), "constants", "meshes", "mesh_labels",
+ * producer said neither), "labels" (including input labels),
+ * "constants", "meshes", "mesh_labels",
  * "axes", "vectors" (quantities that are the components of one),
- * "correspondences" or "frames".  The inputs of a gamut/1 model come in the order in which it reads
+ * "correspondences" or "frames". In a gamut/2 model or prediction, the
+ * operations identify inputs even when a field has no role or a label is categorical.  The inputs of a gamut/1 model come in the order in which it reads
  * them, and of a file with several models in that of the first.  A gamut/1 study has one mesh at most, called "mesh", and
  * also the groups of gamut_names. */
 GAMUT_API int gamut_study_names(const gamut_study* s, const char* kind, gamut_strings** out,
