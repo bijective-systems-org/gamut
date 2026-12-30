@@ -578,12 +578,17 @@ def test_append_refuses_the_whole_batch(tmp_path, capsys, problem, rule):
     assert code == (1 if problem == "legacy" else 2)
     error = json.loads(out)["problems"][0]
     assert error["rule"] == rule and "source 2 of 2" in error["message"]
+    if problem == "row":
+        message = error["message"]
+        assert 'row ID 1 is in the base (member="tip") and in the batch (member="mid")' in message
+        assert "include it only once" in message and "new ID only for a different observation" in message
     if problem == "marking":
         assert "--marking-from destination" in error["message"] and "--marking-from source:N" in error["message"]
         assert "marking_from" not in error["message"]
     if problem == "note":
         assert error["path"] == "keyed_note/spacing"
         assert '"fine"' in error["message"] and '"coarse"' in error["message"]
+        assert error["message"].index("files belong together") < error["message"].index("Give the note")
         assert "Python" in error["message"] and "create_revision" in error["message"]
     if problem == "units":
         assert "--fill-missing-results" not in error["message"]

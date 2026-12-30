@@ -5,8 +5,14 @@ A study of 2000 runs on a mesh of 12.5 million nodes holds 100 GB of one
 each field in parts, and read a part at a time. The same calls work for a
 small study, so a script can be tried on a few runs first.
 
-When a solver produces one run at a time, `add_run` saves the values of each
-run on disk. With `gamut/2` they live beside the study until you close it.
+When a solver produces one run at a time, `add_run` saves the values on
+disk. In `gamut/2` these runs are **uncompressed** in a `.unfinished`
+file beside the study.
+At close, allow space for both the saved runs and the finished file.
+For the example above, the field alone takes 100 GB before compression.
+The size of the finished file depends on the values and the compression
+setting. If you know the rows in advance, writing by column as shown below
+avoids the separate file of runs.
 See [how to resume an interrupted sweep](../concepts/formats.md#a-long-sweep).
 
 The examples on this page write 40 runs of 20000 nodes. Run them in order in

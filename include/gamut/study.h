@@ -405,9 +405,10 @@ GAMUT_API int gamut_writer_drop(gamut_writer* w, gamut_error* err);
 /* Another path for a gamut/2 study that is not finished, as when its own was taken
  * meanwhile. */
 GAMUT_API int gamut_writer_move(gamut_writer* w, const char* path, gamut_error* err);
-/* Writes what is not on the disk yet and finishes the file.  A refusal keeps
- * the runs, so it can be called again. Once a replacement is ready, retry
- * finish before reopening the study for further changes. */
+/* Finishes the file. If an open reader blocks replacement, close the reader
+ * and retry finish. If the disk fills while finishing a gamut/2 study of
+ * runs, free space and retry. If an append ends with a separate copy, the
+ * error names it and the session is over. */
 GAMUT_API int gamut_writer_finish(gamut_writer* w, gamut_error* err);
 /* Ends a study that its caller gives up.  keep_runs nonzero finishes it with the runs that
  * it has, if any, and a notice says so; a study written by column is then dropped, as its columns

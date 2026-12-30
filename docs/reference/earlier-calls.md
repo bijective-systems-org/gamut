@@ -158,7 +158,10 @@ These work on `gamut/1` files alone.
 | Read all inputs, labels and results of one value per run into one dictionary | `study.table()` | [`Study`](python.md#the-study) |
 | Save, evaluate and check a model | `create_model`, `evaluate`, `study.outside(name)` | [Models](../guide/07-models.md) |
 | Keep byte records of your own | `set_private`, `get_private` | [`Study`](python.md#the-study) |
-| Append, extract and copy files | `gamut.append`, `extract`, `write_copy` | [Combining files](../guide/09-combining-files.md) |
+| Save selected rows as a study or rewrite a file with its identity | `gamut.extract`, `gamut.write_copy` | [Copies](../guide/09-combining-files.md#copies-and-new-row-ids-in-gamut1) |
+
+[`gamut.append`](../guide/09-combining-files.md) joins studies of either
+format. All files in one join must use the same format.
 
 ### Many runs at once
 

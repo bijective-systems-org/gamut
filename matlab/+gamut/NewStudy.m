@@ -126,10 +126,11 @@ classdef NewStudy < gamut.internal.Columns
         end
 
         function close(s, path)
-            %CLOSE Finishes the file. A refusal keeps what was added, so that
-            %   it can be put right and closed again; a gamut/2 study also with
-            %   close(path), at another path, as when the first was taken
-            %   meanwhile.
+            %CLOSE Finishes the file. If the path of a new gamut/2 study was
+            %   taken, use close(path) with another path. If an open reader
+            %   blocks replacement, close the reader and retry. If an append
+            %   ends with a separate copy, the error names it and the session
+            %   is over.
             if isempty(s.Handle) && nargin < 2, return; end
             if nargin > 1
                 gamut_mex('writer_move', s.open(), path);

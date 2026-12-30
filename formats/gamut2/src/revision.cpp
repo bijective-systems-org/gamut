@@ -125,14 +125,36 @@ void fill_results(Study& target, const Study& other, const char* side, JoinRemar
                             ". These results are missing (unspecified) for its rows");
 }
 
+// Each file has its own dictionary, even for a label with the same name.
+std::string row_groups(const Study& study, std::size_t row) {
+  std::string groups;
+  std::size_t count = 0;
+  for (const RowLabel& label : study.labels) {
+    if (label.role != kGroupRole) continue;
+    if (++count > 3) {   // Leave room for the other file and the advice.
+      groups += ", ...";
+      break;
+    }
+    std::int64_t code;
+    label.codes.read(row, 1, &code);
+    if (!groups.empty()) groups += ", ";
+    groups += label.name + "=" + shown_text(label.categories[static_cast<std::size_t>(code)]);
+  }
+  return groups.empty() ? "" : " (" + groups + ")";
+}
+
 void check_new_rows(const Study& base, const Study& batch) {
   need(!batch.rows.empty(), "R4", "the batch has no rows; a revision adds at least one", "row");
   const std::set<std::int64_t> known(base.rows.begin(), base.rows.end());
-  for (const std::int64_t id : batch.rows) {
+  for (std::size_t row = 0; row < batch.rows.size(); ++row) {
+    const auto id = batch.rows[row];
     if (known.count(id) == 0) continue;
-    throw Error("R4",
-                "row ID " + format_i64(id) +
-                    " is already a row of the base; a new observation takes a new ID",
+    const auto prior = std::find(base.rows.begin(), base.rows.end(), id);
+    throw Error("R4", "row ID " + format_i64(id) + " is in the base" +
+                    row_groups(base, static_cast<std::size_t>(prior - base.rows.begin())) +
+                    " and in the batch" + row_groups(batch, row) +
+                    ". If this is the same observation, include it only once. "
+                    "Use a new ID only for a different observation",
                 "row");
   }
 }

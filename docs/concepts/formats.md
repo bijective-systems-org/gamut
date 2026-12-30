@@ -89,10 +89,16 @@ When [adding runs](../guide/02-one-mesh.md#adding-runs) to an existing
 study, Gamut replaces the file only when the new one is ready. A killed
 `gamut/1` writer leaves the original **without the runs of that session**.
 For `gamut/2`, a session that adds runs makes one new revision. Leave room
-for the old study, the unfinished runs and the new file. If the disk fills
-at close, free space and try closing again. If an open reader prevents
-replacement, close the reader and retry the writer's close. Reopen the
-study before adding further runs or notes.
+for the old study, the [uncompressed runs](../guide/large-studies.md)
+and the new file. If the disk fills at close, free space and try closing
+again. If an open reader prevents replacement, close the reader and
+retry the writer's close. Reopen the study before adding further runs
+or notes.
+
+If Gamut detects that another program replaced the study during the
+append, it leaves that file in place. The error names a separate copy
+with the added runs. Inspect both files before deciding which to use.
+Closing again cannot combine them.
 
 A `gamut/2` study whose rows are known in advance can be written a column at a
 time. The values then go to the disk as they are given, and only the part in
@@ -114,9 +120,9 @@ A study of `gamut/1` also has [the calls of earlier versions](../reference/earli
 
 Gamut 3.0 refuses a `gamut/2` file marked `NEEDS_GAMUT_3.1_OR_LATER`.
 The error usually names the marker. An older limit can stop the reader
-first. For example, a study with 1,025 keyed notes gives the error
+first. For example, a study with 1025 keyed notes gives the error
 `too many keyed notes` in Gamut 3.0. A copy for 3.0 can hold at most
-1,024 keyed notes, so `repack` refuses that study.
+1024 keyed notes, so `repack` refuses that study.
 
 For someone using 3.0, make a separate copy on the command line or use
 `exchange.repack(source, path, for_reader="3.0")` in Python.

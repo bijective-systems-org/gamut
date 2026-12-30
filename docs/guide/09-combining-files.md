@@ -28,6 +28,8 @@ use each member's number in the full family as its `row_id` when each
 member has one run. If every job starts at 0, the first two jobs both
 claim row 0 and the command refuses the join. For several runs per member,
 give each run a distinct ID and use a group label for the member.
+If two jobs include the same observation, keep it only once. Assigning
+it a second ID would count it twice.
 
 The command writes one new revision and replaces the destination only
 after checking it. The original row IDs stay with their values. Group
@@ -60,6 +62,8 @@ has the key, it keeps the note for all rows and reports the omission.
 Use `--strict` to stop there too. If every job omits a required note,
 only your application can detect that. Use a row label for the job name.
 
+Check that the files belong together before changing a note. For example,
+two meshes may have the same connectivity and different spacing.
 Use [`create_revision`](exchange.md#add-runs) to keep the base at its original
 path or to supply updated notes. To fill in results for existing rows,
 use [`add_results`](exchange.md#add-results-that-arrive-later).

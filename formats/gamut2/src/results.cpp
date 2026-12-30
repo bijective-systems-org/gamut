@@ -1270,6 +1270,7 @@ void settle_notes(Metadata& next, const Metadata& added, const KeyedNotes& state
     need(stated.count(key) != 0 || (has && same_note(mine->second, value)), "R2",
          "the note \"" + key + "\" of the file that is added says " + shown(value) + ", and " +
              (has ? "that of the study " + shown(mine->second) : std::string("the study has none")) +
+             ". Check that the files belong together before combining them" +
              revision_advice("note", "notes={\"" + key + "\": \"...\"}"),
          keyed_note_path(key));
   }

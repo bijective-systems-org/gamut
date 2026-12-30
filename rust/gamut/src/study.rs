@@ -1918,8 +1918,9 @@ impl<'a> NewStudy<'a> {
         Ok(())
     }
 
-    /// Finishes the file. A refusal keeps what was added, so that it can be called
-    /// again; once it succeeded it does nothing.
+    /// Finishes the file. After success this does nothing. If an open reader
+    /// blocks replacement, close the reader and retry. If an append ends with
+    /// a separate copy, the error names it and the session is over.
     pub fn close(&mut self) -> Result<()> {
         if self.w.is_null() {
             return Ok(());

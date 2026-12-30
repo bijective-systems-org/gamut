@@ -691,10 +691,11 @@ class NewStudy(Runs, Columns):
 
     @_alone
     def close(self, path: Any = None) -> None:
-        """Finishes the file. A refusal keeps what was added, so that it can be
-        called again, for a new gamut/2 study also with another `path`, as when the first was
-        taken meanwhile. The file is not there until it succeeds, or for gamut/1
-        not finished."""
+        """Finishes the file. A new gamut/2 study appears at its path only
+        after a successful close. If that path was taken, close it with
+        another `path`. If an open reader blocks replacement, close the reader
+        and retry. If an append ends with a separate copy, the error names
+        it and the session is over."""
         if self._h is None:
             return
         if path is not None:

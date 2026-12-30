@@ -25,7 +25,7 @@ ALSO = {"02_one_mesh.py": "plot_one_run.py"}
 
 
 @pytest.mark.skipif(not SCRIPTS, reason="examples/ is not beside this test")
-@pytest.mark.parametrize("folder", ["runs", "back"])
+@pytest.mark.parametrize("folder", ["runs", "back", "view"])
 def test_vtk_example_preserves_existing_folders(folder, tmp_path, monkeypatch):
     pytest.importorskip("pyvista")
     monkeypatch.chdir(tmp_path)

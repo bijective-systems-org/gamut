@@ -1273,7 +1273,8 @@ def _open_two(path: str, threads: int, check: str | None, memory: int | None) ->
             return None
         raise GamutError("E1", f"{path} is no file that Gamut reads: {e.message}") from None
     if kind == exchange.CONTRACT:
-        raise GamutError("E1", f"{path} is a model of gamut/2, not a study; open it with gamut.exchange.open_contract")
+        raise GamutError("E1", f"{path} is a model of gamut/2. A model contract has no study rows. "
+                              "Open it with gamut.exchange.open_contract")
     if threads != 1:
         raise GamutError("", f"{path} is a gamut/2 file, which is read in one thread; leave threads out")
     return OpenStudy(exchange.open_study(path, check=check or "as_read", memory=memory), path, _owned=True)

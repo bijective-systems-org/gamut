@@ -1332,7 +1332,13 @@ def test_what_a_mistake_is_told(tmp_path):
     refused(str(tmp_path / "wing" / "support"), gamut.create, tmp_path / "wing" / "support" / "s.gamut", format="gamut/2", **one)
     with study(**one) as s:
         s.add_run({"a": 1.0})
-    refused("is gamut/2, and this call is for gamut/1", gamut.extract, s.path, tmp_path / "x.gamut", [0])
+    dst = tmp_path / "x.gamut"
+    for rows in ([0], slice(0, 1)):
+        said = refused("is gamut/2, and this call is for gamut/1", gamut.extract, s.path, dst, rows)
+        assert "cannot write selected rows" in said and "gamut get" in said and "--rows" in said
+        assert "create_revision" not in said and "repack" not in said and not dst.exists()
+    refused("gamut repack", gamut.write_copy, s.path, dst)
+    assert not dst.exists()
     refused("is gamut/1. All files must be gamut/2", gamut.append, s.path, older.path)
     with gamut.open(s.path, "a") as writer:
         refused("already", writer.add_run, {"a": 2.0}, row_id=0)

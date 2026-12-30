@@ -69,20 +69,24 @@ def _append(n: ctypes.c_int64, dst: str, src: Any, marking: str | None, marking_
 
 
 def extract(src: str, dst: str, rows: Any) -> None:
-    """Writes the selected rows of `src` (positions, a slice, or a strictly
-    increasing array) as a new file `dst` (which must not exist): ids kept, every table whole, a
-    changing mesh's instances reduced to those the rows use. Extraction
-    refuses a file whose private records it cannot copy whole."""
+    """For gamut/1 only. Writes the selected rows of `src` to a new file
+    `dst`. Give positions in strictly increasing order or a slice. The copy keeps
+    the row IDs and whole category tables. For a changing mesh it keeps
+    the instances those rows use. Extraction refuses a file whose private
+    records it cannot copy whole.
+
+    To read selected values from either format, use `study.values(name, rows=...)`.
+    Saving a subset of rows as a new gamut/2 study is not supported."""
     sel = Selection(rows, "rows")
     if isinstance(rows, slice):
-        from ._study import open_one as _open
+        from ._study import open as _open
         with _open(os.fspath(src)) as f:
-            sel.resolve(f.row_count)
+            sel.resolve(f.n_rows)
     call("gamut_extract", file_path(src), file_path(dst), sel.pointer())
 
 
 def write_copy(src: str, dst: str) -> None:
-    """Rewrites `src` as `dst` with the default layout (chunks and
+    """For gamut/1 only. Rewrites `src` as `dst` with the default layout (chunks and
     compression), as for a file another writer chunked finely; the copy
     keeps the file's identity (file_id, created). The destination must not exist.
     A source holding anything the copy would leave out (spec section 17)

@@ -1,9 +1,9 @@
 """VTK files in and out (needs the `vtk` extra: pip install "bijective-gamut[vtk]").
 
 Run in an empty directory. The example creates runs/, from_pyvista.gamut,
-from_vtk.gamut and back/. It adds each run from the PyVista mesh of its file
-and takes one run back out as a PyVista mesh. Then it does the same for the
-whole folder at once: `gamut-vtk import` makes one study of a folder of VTK
+from_vtk.gamut, view/ and back/. It adds each run to a gamut/2 study and
+saves one mesh from the study with PyVista. The folder commands work with
+gamut/1 only. `gamut-vtk import` makes one study of a folder of VTK
 runs, and `gamut-vtk export` writes one VTK file per run. The same calls are
 available from Python. The first import writes two small tables to fill in:
 the inputs of each run, and the units of each array.
@@ -36,8 +36,10 @@ with gamut.create("from_pyvista.gamut", source="example import",
     for k, gamma in enumerate(gammas):
         study.add_run({"gamma": gamma}, mesh=pv.read(f"{folder}/run_{k:03d}.vtu"))
 
+os.mkdir("view")
 with gamut.open("from_pyvista.gamut") as study:
     grid = study.mesh(row=1).to_pyvista()
+grid.save("view/run_001.vtu")
 print(type(grid).__name__, "with", grid.n_cells, "cells and the arrays", ", ".join(grid.point_data.keys()))
 
 first = vtk.import_folder(folder, "from_vtk.gamut")         # writes two tables, then stops

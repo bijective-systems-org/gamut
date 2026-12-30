@@ -22,6 +22,31 @@ def plate(scale=1.0):
     return grid
 
 
+def test_export_points_to_the_mesh_of_a_gamut2_study(tmp_path, capsys):
+    path, folder = tmp_path / "plate.gamut", tmp_path / "out"
+    with gamut.create(path, format="gamut/2", meshes={"plate": "m"}, results={"lift": "N"}) as study:
+        study.add_run({"lift": 1.0}, mesh=plate())
+    before = path.read_bytes()
+    assert gamut_vtk.main(["export", str(path), str(folder), "--json"]) == 1
+    message, = json.loads(capsys.readouterr().out)["problems"]
+    assert "gamut/1" in message and "to_pyvista().save" in message
+    assert not folder.exists() and path.read_bytes() == before
+    with gamut.open(path) as study:
+        study.mesh(row=0).to_pyvista().save(tmp_path / "plate.vtu")
+    np.testing.assert_array_equal(pv.read(tmp_path / "plate.vtu").points, plate().points)
+
+
+def test_export_of_a_table_does_not_suggest_reading_a_mesh(tmp_path, capsys):
+    path, folder = tmp_path / "table.gamut", tmp_path / "out"
+    with gamut.create(path, format="gamut/2", results={"lift": "N"}) as study:
+        study.add_run({"lift": 1.0})
+    before = path.read_bytes()
+    assert gamut_vtk.main(["export", str(path), str(folder), "--json"]) == 1
+    message, = json.loads(capsys.readouterr().out)["problems"]
+    assert "no mesh" in message and "gamut get" in message and "to_pyvista" not in message
+    assert not folder.exists() and path.read_bytes() == before
+
+
 def write_runs(folder, n=3, morph=False, time=False):
     os.makedirs(folder, exist_ok=True)
     files = []

@@ -133,6 +133,17 @@ def test_both_formats_declare_themselves_in_one_attribute(tmp_path):
         gamut.open(str(model_path))
 
 
+def test_a_contract_has_no_rows_to_extract(tmp_path):
+    _, model = write_sources(tmp_path)
+    dst = tmp_path / "subset.gamut"
+    before = model.read_bytes()
+    for rows in ([0], slice(0, 1)):
+        with pytest.raises(gamut.GamutError, match="model contract has no study rows") as error:
+            gamut.extract(model, dst, rows)
+        assert "gamut get" not in str(error.value)
+        assert not dst.exists() and model.read_bytes() == before
+
+
 def test_a_mask_and_a_key_read_as_a_path_are_refused(tmp_path):
     with exchange.new_study() as layout:
         layout.set_rows(ROWS)

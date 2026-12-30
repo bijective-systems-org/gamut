@@ -114,16 +114,56 @@ class At {
   }
 };
 
-inline At rows(std::vector<int64_t> positions) { return At().rows(std::move(positions)); }
-inline At row(int64_t position) { return At().row(position); }
-inline At row_ids(std::vector<int64_t> ids) { return At().row_ids(std::move(ids)); }
-inline At row_id(int64_t id) { return At().row_id(id); }
-inline At nodes(std::vector<int64_t> positions) { return At().nodes(std::move(positions)); }
-inline At node(int64_t position) { return At().node(position); }
-inline At cells(std::vector<int64_t> positions) { return At().cells(std::move(positions)); }
-inline At cell(int64_t position) { return At().cell(position); }
-inline At shape_id(int64_t id) { return At().shape_id(id); }
-inline At reference() { return At().reference(); }
+inline At rows(std::vector<int64_t> positions) {
+  At at;
+  at.rows(std::move(positions));
+  return at;
+}
+inline At row(int64_t position) {
+  At at;
+  at.row(position);
+  return at;
+}
+inline At row_ids(std::vector<int64_t> ids) {
+  At at;
+  at.row_ids(std::move(ids));
+  return at;
+}
+inline At row_id(int64_t id) {
+  At at;
+  at.row_id(id);
+  return at;
+}
+inline At nodes(std::vector<int64_t> positions) {
+  At at;
+  at.nodes(std::move(positions));
+  return at;
+}
+inline At node(int64_t position) {
+  At at;
+  at.node(position);
+  return at;
+}
+inline At cells(std::vector<int64_t> positions) {
+  At at;
+  at.cells(std::move(positions));
+  return at;
+}
+inline At cell(int64_t position) {
+  At at;
+  at.cell(position);
+  return at;
+}
+inline At shape_id(int64_t id) {
+  At at;
+  at.shape_id(id);
+  return at;
+}
+inline At reference() {
+  At at;
+  at.reference();
+  return at;
+}
 
 // Values with their shape, in the type they are stored in: float64, float32,
 // int64 or text.
@@ -1071,8 +1111,9 @@ class NewStudy {
     call([&](gamut_error* e) { return gamut_writer_move(need(), detail::text(path), e); });
     path_ = path;
   }
-  // Finishes the file.  A refusal keeps what was added, so that it can be called
-  // again.
+  // Finishes the file. If an open reader blocks replacement, close the reader
+  // and retry. If an append ends with a separate copy, the error names it
+  // and the session is over.
   void close() {
     const Turn turn(turn_);
     if (w_ == nullptr) return;

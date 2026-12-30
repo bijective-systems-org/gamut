@@ -33,23 +33,34 @@ void need(bool ok, const std::string& rule, const std::string& message,
 }
 
 // Extract, write_copy and the gamut/1 append path read only gamut/1.
-void need_one(const std::string& path) {
+enum class Copy { Append, Extract, Rewrite };
+
+void need_one(const std::string& path, Copy operation) {
   // One that cannot be opened says so itself.
   bool two = false;
   for (const auto& a : File::open_read(path).attributes("/")) {
     two = two || (a.name == "format" && a.value.kind() == AttrValue::Kind::Str && a.value.as_text() == "gamut/2");
   }
-  if (two) {
-    throw Error("E1", "\"" + path + "\" is gamut/2, and this call is for gamut/1. In gamut/2, create_revision adds rows, "
-                      "and repack writes a file again");
+  if (!two) return;
+  const std::string file = "\"" + path + "\" is gamut/2";
+  if (operation == Copy::Append) {
+    throw Error("E1", file + ". All files in an append must be studies of the same format");
   }
+  if (operation == Copy::Rewrite) {
+    throw Error("E1", file + ". Use gamut repack to rewrite a whole gamut/2 file");
+  }
+  if (exchange::identify(path) == exchange::ReaderKind::Contract) {
+    throw Error("E1", file + ". A model contract has no study rows to extract");
+  }
+  throw Error("E1", file + ", and this call is for gamut/1. Extract cannot write selected rows to a new gamut/2 study. "
+                          "Use gamut get with --rows to export selected values to CSV or NumPy");
 }
 
 // A copy reads every row of its source; a source that breaks a rule could
 // be refused halfway, so it is refused before the first row.  Returns the
 // source's findings.
-Report need_valid(const std::string& path) {
-  need_one(path);
+Report need_valid(const std::string& path, Copy operation) {
+  need_one(path, operation);
   Report r = validate_file(path);
   for (const auto& f : r.findings) {
     if (f.severity != "error") continue;
@@ -871,7 +882,7 @@ std::int64_t append_files_with(const std::string& dst, const std::vector<std::st
   };
   const bool two = ex::declares_exchange(dst);
   if (!two) {
-    need_one(dst);
+    need_one(dst, Copy::Append);
     need(!strict, "", "strict takes gamut/2 studies");
     need(!remarks, "", "join remarks take gamut/2 studies");
     need(!choices.fill_missing_results, "", "fill_missing_results takes gamut/2 studies");
@@ -885,7 +896,7 @@ std::int64_t append_files_with(const std::string& dst, const std::vector<std::st
         need(!std::filesystem::equivalent(std::filesystem::u8path(srcs[j]), std::filesystem::u8path(srcs[k]), e), "",
              "it is source " + std::to_string(j + 1) + " too; a file is appended once");
       }
-      if (!two) need_valid(srcs[k]);
+      if (!two) need_valid(srcs[k], Copy::Append);
     });
   }
   if (two) {
@@ -1029,7 +1040,7 @@ std::int64_t append_files_with(const std::string& dst, const std::vector<std::st
 
 void extract_file(const std::string& src, const std::string& dst, const Selection& rows) {
   need_distinct(src, dst);
-  need_valid(src);
+  need_valid(src, Copy::Extract);
   const auto s = Reader::open(src);
   need(s->schema().kind == "data", "E16", "a model file has no rows to extract");
   // What this library does not know, extract leaves out (spec section 17);
@@ -1054,7 +1065,7 @@ void extract_file(const std::string& src, const std::string& dst, const Selectio
 
 void write_copy_file(const std::string& src, const std::string& dst) {
   need_distinct(src, dst);
-  const Report report = need_valid(src);
+  const Report report = need_valid(src, Copy::Rewrite);
   const auto s = Reader::open(src);
   const auto declared = need_whole(*s, report, src);
   auto w = declare_like(*s, dst, declared);

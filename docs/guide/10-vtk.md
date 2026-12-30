@@ -1,9 +1,9 @@
 # 10. VTK and PyVista
 
-In Python, a [PyVista](https://docs.pyvista.org) mesh goes into a study as it
-is, and comes back as one. For a folder of VTK files, `gamut-vtk` makes one
-`gamut/1` study of it, and writes a study back out as VTK files.
-Both need the `vtk` extra: `python -m pip install "bijective-gamut[vtk]"`.
+Use [PyVista](https://docs.pyvista.org) to read or save a mesh from either
+format. The folder commands `gamut-vtk import` and `gamut-vtk export` work
+with `gamut/1` only. Install both tools with
+`python -m pip install "bijective-gamut[vtk]"`.
 
 ## From PyVista and back
 
@@ -19,21 +19,30 @@ with gamut.create("from_pyvista.gamut", source="example import",
         study.add_run({"gamma": gamma}, mesh=pv.read(f"{folder}/run_{k:03d}.vtu"))
 ```
 
-`mesh(row=...)` gives the mesh of one run. Its `to_pyvista()` method copies
-points, cells and the arrays PyVista can display. If an array has more than
-one axis per point or cell, such as a vector at each frequency, the method
-warns and leaves it out. Read the full array from the Gamut mesh’s
-`point_data` or `cell_data`.
+To save the second run of this `gamut/2` study, choose row 1. If a run
+has several meshes, name one, as in `study.mesh("wing", row=1)`.
+Use `.vtu` for an unstructured grid and `.vtp` for `PolyData`, such as a
+point cloud.
+
+`to_pyvista()` copies points, cells and the arrays PyVista can display.
+If an array has more than one axis per point or cell, such as a vector at
+each frequency, the method warns and leaves it out. Read the full array
+from the Gamut mesh’s `point_data` or `cell_data`.
 
 ```python
+os.mkdir("view")
 with gamut.open("from_pyvista.gamut") as study:
     grid = study.mesh(row=1).to_pyvista()
+grid.save("view/run_001.vtu")
 print(type(grid).__name__, "with", grid.n_cells, "cells and the arrays", ", ".join(grid.point_data.keys()))
 ```
 
 ```text
 UnstructuredGrid with 528 cells and the arrays cp, point_ids
 ```
+
+The saved grid holds one mesh and its arrays. Keep the study for the
+other meshes, run inputs, relationships and distribution marking.
 
 - A result with one value per run, such as a drag coefficient, is given
   with the inputs of the run.
@@ -57,11 +66,12 @@ UnstructuredGrid with 528 cells and the arrays cp, point_ids
 
 ## A folder of VTK files
 
-`gamut-vtk import` makes a study of a folder without a program, and checks
+`gamut-vtk import` makes a `gamut/1` study of a folder and checks
 all the files before it writes.
 
-Export writes one `.vtu` file per run with geometry, fields and mesh
-labels. Two tables describe the inputs, run labels and units.
+`gamut-vtk export` reads a `gamut/1` study and writes one `.vtu` file per
+run with geometry, fields and mesh labels. Two tables describe the inputs,
+run labels and units.
 Use a new output folder. Export can replace files with matching names.
 On Windows, `_` takes the place of a character that no file name there
 can hold, such as the colon in `M0.8:a2`.

@@ -673,8 +673,10 @@ end
 """
     close(study, path=nothing)
 
-Finishes a study being written. A refusal keeps what was added, so that it can be called
-again, for `gamut/2` also with another `path`, as when the first was taken meanwhile.
+Finishes a study. If the path of a new `gamut/2` study was taken, close it
+with another `path`. If an open reader blocks replacement, close the reader
+and retry. If an append ends with a separate copy, the error names it and
+the session is over.
 """
 function Base.close(s::NewStudy, path=nothing)
     @lock s.turn begin
