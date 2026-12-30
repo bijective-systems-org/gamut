@@ -1,6 +1,8 @@
 #include "h5.hpp"
+#include "run_log.hpp"
 
 #include <hdf5_hl.h>
+#include <zlib.h>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -23,7 +25,10 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <set>
+#include <system_error>
+#include <thread>
 
 #include "chunk.hpp"
 #include "names.hpp"
@@ -340,6 +345,38 @@ std::size_t checked_product(const std::string& path,
   return n;
 }
 
+std::vector<hsize_t> marked_chunk(std::size_t item, const std::vector<hsize_t>& shape) {
+  std::vector<hsize_t> chunk = shape;
+  hsize_t below = std::max<std::size_t>(1, item);   // bytes of one entry of the axis
+  for (std::size_t a = shape.size(); a-- > 0;) {
+    if (below > kChunkBytes) {
+      chunk[a] = 1;
+      continue;
+    }
+    const hsize_t most = std::max<hsize_t>(1, kChunkBytes / below);
+    // Even parts, since the chunk at the edge is stored whole.
+    const hsize_t parts = (shape[a] + most - 1) / most;
+    chunk[a] = parts <= 1 ? shape[a] : (shape[a] + parts - 1) / parts;
+    below = chunk[a] < shape[a] ? hsize_t(kChunkBytes) + 1 : below * shape[a];
+  }
+  return chunk;
+}
+
+std::vector<unsigned char> netcdf_fill_bytes(DType dtype) {
+  std::vector<unsigned char> out(dtype_size(dtype));
+  const auto put = [&](auto fill) { std::memcpy(out.data(), &fill, sizeof fill); };
+  switch (dtype) {
+    case DType::UInt8: put(std::uint8_t(255)); break;
+    case DType::Int8: put(std::int8_t(-127)); break;
+    case DType::Int32: put(std::int32_t(-2147483647)); break;
+    case DType::Int64: put(std::int64_t(-9223372036854775806LL)); break;
+    case DType::Float32: put(0x1.ep+122f); break;
+    case DType::Float64: put(0x1.ep+122); break;
+    case DType::String: break;
+  }
+  return out;
+}
+
 // Each type's own close call, because H5Idec_ref keeps an id whose close
 // failed in HDF5's table although the object behind it is freed, and HDF5
 // reads that object the next time it walks its open ids. H5Dclose removes
@@ -645,7 +682,7 @@ bool never_closed(int fd) {
 std::string cannot_open(const std::string& path, const std::string& otherwise) {
   std::error_code ec;
   if (!std::filesystem::exists(std::filesystem::u8path(path), ec) && !ec)
-    return "there is no file \"" + path + "\"";
+    return "there is no file \"" + path + "\"" + RunLog::what_is_beside(path);
   const int fd = open_descriptor(path);
   if (fd < 0) return "cannot open \"" + path + "\": " + std::strerror(errno);
   std::string why = "cannot open \"" + path + "\" " + otherwise;
@@ -712,8 +749,35 @@ std::string removed(const std::string& path, const FileState& made, const FileSt
 
 }  // namespace
 
+namespace {
+
+// The root's format while a run is being written: as long as "gamut/1", so that it is
+// changed in place, and no format that any reader takes.
+const char kHalfWritten[] = "gamut/~";
+
+// An object with more than eight attributes otherwise stores them elsewhere,
+// the long ones without a checksum.
+void keep_attributes_in_header(hid_t creation) {
+  need(H5Pset_attr_phase_change(creation, 65535, 65535) >= 0,
+       "cannot keep the attributes in the object header");
+}
+
+}  // namespace
+
+namespace {
+
+void need_not_writing(const std::string& path) {
+  FileState now;
+  if (state_of(path, now).empty() && KeptState::has(now)) {
+    throw Error("E1", "\"" + path + "\" is still being written; close it first");
+  }
+}
+
+}  // namespace
+
 File File::open_read(const std::string& path) {
   close_inherited();
+  need_not_writing(path);
   File f;
   // An append session that closes replaces the file by a rename, which an
   // open can meet halfway (HDF5 sees the file change under it); the file at
@@ -738,11 +802,20 @@ File File::open_read(const std::string& path) {
   if (!Id(H5Oopen(f.id_.get(), "/", H5P_DEFAULT)).valid()) {
     throw Error("E1", cannot_open(path, "as an HDF5 file: its root group cannot be read"));
   }
+  if (H5Aexists(f.id_.get(), "format") > 0) {
+    for (const RawAttr& a : f.attributes("/", "format")) {
+      if (a.value.kind() == AttrValue::Kind::Str && a.value.as_text() == kHalfWritten) {
+        throw Error("E1", "\"" + path + "\" is not finished: the program that was writing it stopped in the instant in "
+                          "which it stored a run, or is still writing it. If it stopped, delete the file and run the job again");
+      }
+    }
+  }
   return f;
 }
 
 File File::open_write(const std::string& path) {
   close_inherited();
+  need_not_writing(path);
   File f;
   f.id_ = Id(H5Fopen(path.c_str(), H5F_ACC_RDWR, H5P_DEFAULT));
   if (!f.id_.valid()) {
@@ -783,6 +856,8 @@ File File::create(const std::string& path) {
        "cannot set the library version bounds");
   f.made_ = create_exclusively(path);
   // HDF5 then writes into the file made here.
+  f.kept_ = std::make_shared<KeptState>(f.made_);
+  need(KeptState::use(fapl.get(), f.kept_), "cannot set the file driver");
   f.id_ = Id(H5Fcreate(path.c_str(), H5F_ACC_TRUNC, fcpl.get(), fapl.get()));
   if (!f.id_.valid()) {
     throw Error("", "cannot write the new file \"" + path +
@@ -790,6 +865,80 @@ File File::create(const std::string& path) {
   }
   f.descriptor_ = OwnDescriptor(f.id_.get());
   return f;
+}
+
+File File::create_marked(const std::string& path, int level, bool shuffle) {
+  need(level >= 0 && level <= 9, "a gzip level is 0 to 9, not " + std::to_string(level));
+  close_inherited();
+  check_new_name(path);
+  File f;
+  f.creates_marked_ = Marked{level, shuffle};
+  Id fcpl(H5Pcreate(H5P_FILE_CREATE));
+  H5Pset_obj_track_times(fcpl.get(), 0);
+  keep_attributes_in_header(fcpl.get());
+  Id fapl(H5Pcreate(H5P_FILE_ACCESS));
+  need(H5Pset_libver_bounds(fapl.get(), H5F_LIBVER_V110, H5F_LIBVER_V110) >= 0,
+       "cannot set the library version bounds");
+  f.made_ = create_exclusively(path);
+  // HDF5 then writes into the file made here.
+  f.id_ = Id(H5Fcreate(path.c_str(), H5F_ACC_TRUNC, fcpl.get(), fapl.get()));
+  if (!f.id_.valid()) {
+    throw Error("", "cannot write the new file \"" + path +
+                        "\" (no space left on the device?); " + f.discard(path));
+  }
+  f.descriptor_ = OwnDescriptor(f.id_.get());
+  return f;
+}
+
+FileState File::state() const {
+  void* handle = nullptr;
+  if (H5Fget_vfd_handle(id_.get(), H5P_DEFAULT, &handle) < 0 || handle == nullptr) return {};
+  return state_of(*static_cast<int*>(handle));
+}
+
+std::uint32_t File::edges() const {
+#if defined(_WIN32)
+  return 0;   // reading beside HDF5 would move its place in the file
+#else
+  void* handle = nullptr;
+  if (H5Fget_vfd_handle(id_.get(), H5P_DEFAULT, &handle) < 0 || handle == nullptr) return 0;
+  const int fd = *static_cast<int*>(handle);
+  const std::uint64_t size = state_of(fd).size, edge = std::uint64_t(1) << 20;
+  std::vector<unsigned char> bytes(static_cast<std::size_t>(std::min(size, edge)));
+  uLong sum = crc32_z(0, nullptr, 0);
+  for (const std::uint64_t from : {std::uint64_t(0), size - bytes.size()}) {
+    std::size_t have = 0;
+    while (have < bytes.size()) {
+      const ssize_t n = ::pread(fd, bytes.data() + have, bytes.size() - have,
+                                static_cast<off_t>(from + have));
+      if (n <= 0) break;
+      have += static_cast<std::size_t>(n);
+    }
+    sum = crc32_z(sum, bytes.data(), have);
+  }
+  return static_cast<std::uint32_t>(sum);
+#endif
+}
+
+void File::read_marked() {
+  reads_marked_ = true;
+  chunks_.only_checked();
+}
+
+unsigned File::superblock_version() const {
+  H5F_info2_t info;
+  return H5Fget_info2(id_.get(), &info) >= 0 ? info.super.version : 0;
+}
+
+unsigned File::header_version(const std::string& path, bool* attributes_outside) const {
+  H5O_native_info_t info;
+  if (H5Oget_native_info_by_name(id_.get(), path.c_str(), &info,
+                                 H5O_NATIVE_INFO_HDR | H5O_NATIVE_INFO_META_SIZE,
+                                 H5P_DEFAULT) < 0) {
+    return 0;
+  }
+  *attributes_outside = info.meta_size.attr.index_size > 0 || info.meta_size.attr.heap_size > 0;
+  return info.hdr.version;
 }
 
 std::string File::discard(const std::string& path) {
@@ -802,8 +951,42 @@ std::string File::discard(const std::string& path) {
   return removed(path, made, now, known);
 }
 
+bool File::is_at(const std::string& path) const {
+  FileState now;
+  if (made_.id == 0 || !state_of(path, now).empty()) return true;   // some drives give every file the number 0
+  return now.same_file(made_);
+}
+
 void File::need_not_failed() const {
   need(!failed_, "an earlier write to the file failed");
+}
+
+void File::set_format(const char* format) {
+  Id object = open_object(id_.get(), "/", &failed_);
+  Id attr(H5Aopen(object.get(), "format", H5P_DEFAULT));
+  Id type(H5Aget_type(attr.get()));
+  need(type.valid() && H5Tget_size(type.get()) == std::strlen(kHalfWritten) &&
+           H5Awrite(attr.get(), type.get(), format) >= 0,
+       "cannot write the attribute \"format\"");
+}
+
+void File::whole() {
+  // The mark is on the disk while the rest is written over the last whole state (kept_state.hpp).
+  set_format(kHalfWritten);
+  flush();
+  kept_->marked();
+  set_format("gamut/1");
+  flush();
+  failed_ = !kept_->whole();
+  need(!failed_, "cannot write the file");
+}
+
+bool File::go_back() {
+  const std::shared_ptr<KeptState> state = kept_;
+  state->go_back();
+  descriptor_ = OwnDescriptor();   // before its number is free, as its destructor would
+  *this = File();
+  return !state->broken();
 }
 
 void File::flush() {
@@ -1383,6 +1566,7 @@ std::size_t check_chunks_touched(const std::string& path, const DsetInfo& info,
 bool File::read_here(hid_t dset, const std::string& path, const DsetInfo& info,
                      const std::vector<Selection>& sel) const {
   if (!info.chunked || info.shape.empty()) return false;
+  if (reads_marked_) return true;
   const std::size_t touched = check_chunks_touched(path, info, sel);
   need_written(dset, path, info);
   return !chunks_.stored_whole(dset, path, info) || touched > kMaxChunksByHdf5;
@@ -1496,7 +1680,9 @@ void File::read(const std::string& path, DType mem,
   if (read_here(dset.get(), path, info, sel)) {
     std::vector<hsize_t> count;
     const std::vector<Runs> runs = runs_of(path, info.shape, sel, &count);
-    const std::size_t n = checked_product(path, count, kMaxDatasetElements);
+    // The caller of a marked file has made room for what it asks.
+    const std::size_t n = checked_product(
+        path, count, reads_marked_ ? std::numeric_limits<std::size_t>::max() / 16 : kMaxDatasetElements);
     need_bytes(n);
     if (n == 0) return;
     chunks_.read(dset.get(), path, info, memory_type(mem), dtype_size(mem), runs, out, n, threads);
@@ -1514,6 +1700,22 @@ void File::read(const std::string& path, DType mem,
   need(H5Dread(dset.get(), memory_type(mem), memspace.get(), space.get(),
                H5P_DEFAULT, out) >= 0,
        "cannot read \"" + path + "\"");
+}
+
+void File::read_runs(const std::string& path, DType mem, const std::vector<Runs>& runs, void* out,
+                     std::size_t out_bytes, int threads) const {
+  Id dset;
+  const DsetInfo info = opened(path, &dset, false);
+  need(reads_marked_ && info.is_dataset && info.chunked, "\"" + path + "\" is not an array");
+  std::size_t n = 1;
+  for (const Runs& axis : runs) {
+    std::size_t count = 0;
+    for (const auto& r : axis) count += static_cast<std::size_t>(r.second);
+    n *= count;
+  }
+  need(out_bytes == n * dtype_size(mem), "\"" + path + "\": the buffer does not fit the selection");
+  if (n == 0) return;
+  chunks_.read(dset.get(), path, info, memory_type(mem), dtype_size(mem), runs, out, n, threads);
 }
 
 std::vector<double> File::read_f64(const std::string& path) const {
@@ -1568,11 +1770,12 @@ std::vector<std::string> File::read_strings(const std::string& path, std::size_t
 
 // --- writing ---------------------------------------------------------
 
-void File::make_group(const std::string& path) {
+void File::make_group(const std::string& path, bool short_attributes) {
   if (path == "/" || exists(path)) return;
   make_group(parent_of(path));
   Id gcpl(H5Pcreate(H5P_GROUP_CREATE));
   H5Pset_obj_track_times(gcpl.get(), 0);
+  if (creates_marked_ && !short_attributes) keep_attributes_in_header(gcpl.get());
   Id group(H5Gcreate2(id_.get(), path.c_str(), H5P_DEFAULT, gcpl.get(),
                       H5P_DEFAULT));
   need(group.valid(), "cannot create the group \"" + path + "\"");
@@ -1643,6 +1846,12 @@ void File::write_attr(const std::string& path, const std::string& name,
   need(attr.valid(), "cannot create the attribute \"" + name + "\"");
   need(H5Awrite(attr.get(), mtype, data) >= 0,
        "cannot write the attribute \"" + name + "\"");
+}
+
+void File::remove_attr(const std::string& path, const std::string& name) {
+  Id object = open_object(id_.get(), path, &failed_);
+  need(H5Aexists(object.get(), name.c_str()) <= 0 || H5Adelete(object.get(), name.c_str()) >= 0,
+       "cannot remove the attribute \"" + name + "\"");
 }
 
 void File::write_int32_attr(const std::string& path, const std::string& name,
@@ -1810,8 +2019,36 @@ void File::create_dataset(const std::string& path, DType dtype,
     const hsize_t limit = maxshape.empty() ? shape[i] : maxshape[i];
     if (limit != H5S_UNLIMITED && fitted[i] > limit) fitted[i] = limit == 0 ? 1 : limit;
   }
-  Id dcpl = make_dcpl(fitted, filters);
-  if (scale_properties) {
+  bool empty = false;
+  for (const hsize_t n : shape) empty = empty || n == 0;
+  const bool marked = creates_marked_ && !empty;
+  if (marked) {
+    fitted = marked_chunk(dtype == DType::String ? string_size : dtype_size(dtype), shape);
+  }
+  Id dcpl = make_dcpl(fitted, marked ? FilterPipeline() : filters);
+  if (creates_marked_) keep_attributes_in_header(dcpl.get());
+  if (marked) {
+    if (dtype != DType::String) {
+      need(H5Pset_fill_value(dcpl.get(), file_type(dtype), netcdf_fill_bytes(dtype).data()) >= 0,
+           "cannot set the fill value");
+    }
+    if (shape.empty()) {
+      need(H5Pset_layout(dcpl.get(), H5D_COMPACT) >= 0 &&
+               H5Pset_alloc_time(dcpl.get(), H5D_ALLOC_TIME_EARLY) >= 0,
+           "cannot store a single value in the object header");
+      H5Pset_fill_time(dcpl.get(), H5D_FILL_TIME_ALLOC);
+    } else {
+      // Mandatory filters: a chunk one of them cannot process is an error,
+      // never stored without it.
+      const std::size_t item = dtype == DType::String ? string_size : dtype_size(dtype);
+      const unsigned level = static_cast<unsigned>(creates_marked_->level);
+      need((!creates_marked_->shuffle || item == 1 || H5Pset_shuffle(dcpl.get()) >= 0) &&
+               H5Pset_filter(dcpl.get(), H5Z_FILTER_DEFLATE, H5Z_FLAG_MANDATORY, 1, &level) >= 0 &&
+               H5Pset_fletcher32(dcpl.get()) >= 0,
+           "cannot set the filters");
+    }
+  }
+  if (scale_properties && !creates_marked_) {
     // A dataset that will be a dimension scale (the `row` coordinate
     // variable) gets the creation order every scale has (section 9.4).
     H5Pset_attr_creation_order(dcpl.get(),
@@ -1847,8 +2084,11 @@ void File::write(const std::string& path, DType mem,
   }
   std::vector<hsize_t> shape(static_cast<std::size_t>(rank));
   if (rank > 0) H5Sget_simple_extent_dims(space.get(), shape.data(), nullptr);
-  chunks_.before_write(dset.get(), path, shape, [&] { return described(dset.get(), false); },
-                       start, count);
+  // A marked file is only written once, each chunk whole.
+  if (!creates_marked_) {
+    chunks_.before_write(dset.get(), path, shape, [&] { return described(dset.get(), false); },
+                         start, count);
+  }
   Id memspace;
   if (rank == 0) {
     memspace = Id(H5Screate(H5S_SCALAR));
@@ -1861,7 +2101,111 @@ void File::write(const std::string& path, DType mem,
   need(written(H5Dwrite(dset.get(), memory_type(mem), memspace.get(), space.get(),
                         H5P_DEFAULT, data)),
        "cannot write \"" + path + "\"");
+  if (!creates_marked_) chunks_.after_write(path, start, count);
+}
+
+void File::write_chunks(const std::string& path, DType mem, const std::vector<hsize_t>& start,
+                        const std::vector<hsize_t>& count, const void* data, int threads) {
+  if (!creates_marked_ || start.empty() || H5Tequal(memory_type(mem), file_type(mem)) <= 0) {
+    write(path, mem, start, count, data);
+    return;
+  }
+  Id dset(open_dataset(path));
+  const DsetInfo info = described(dset.get(), false);
+  const std::vector<hsize_t>& chunk = info.chunk;
+  std::size_t axis = 0;
+  while (axis + 1 < chunk.size() && chunk[axis] == 1) ++axis;
+  const std::size_t item = dtype_size(mem);
+  std::size_t below = item;   // bytes of one entry of `axis`
+  for (std::size_t a = axis + 1; a < chunk.size(); ++a) below *= static_cast<std::size_t>(chunk[a]);
+  const std::size_t whole = static_cast<std::size_t>(chunk[axis]) * below;
+  const std::size_t bytes = static_cast<std::size_t>(count[axis]) * below;
+  need(info.chunked && start[axis] % chunk[axis] == 0 &&
+           (count[axis] % chunk[axis] == 0 || start[axis] + count[axis] == info.shape[axis]),
+       "\"" + path + "\": the block is not of whole chunks");
+  const std::size_t n = (bytes + whole - 1) / whole;
+  std::vector<std::vector<unsigned char>> stored(n);
+  std::atomic<std::size_t> next{0};
+  std::atomic<bool> failed{false};
+  const auto* from = static_cast<const unsigned char*>(data);
+  const auto work = [&] {
+    try {
+      std::vector<unsigned char> padded;
+      for (std::size_t k = next.fetch_add(1); k < n && !failed; k = next.fetch_add(1)) {
+        const unsigned char* values = from + k * whole;
+        const std::size_t have = std::min(whole, bytes - k * whole);
+        if (have < whole) {
+          // Past the edge of the array a chunk holds the fill value.
+          const std::vector<unsigned char> fill = netcdf_fill_bytes(mem);
+          padded.resize(whole);
+          std::memcpy(padded.data(), values, have);
+          for (std::size_t at = have; at < whole; at += item) {
+            std::memcpy(padded.data() + at, fill.data(), item);
+          }
+          values = padded.data();
+        }
+        stored[k] = encode_checked(values, whole, item, creates_marked_->shuffle,
+                                   creates_marked_->level);
+      }
+    } catch (const std::exception&) {
+      failed = true;
+    }
+  };
+  std::vector<std::thread> pool;
+  try {
+    for (std::size_t t = 1; t < std::min<std::size_t>(static_cast<std::size_t>(threads), n); ++t) {
+      pool.emplace_back(work);
+    }
+  } catch (...) {
+    // Fewer threads than asked: this one and those running finish.
+  }
+  work();
+  for (std::thread& t : pool) t.join();
+  need(!failed, "cannot compress \"" + path + "\": out of memory");
+  std::vector<hsize_t> offset = start;
+  for (const std::vector<unsigned char>& c : stored) {
+    need(written(H5Dwrite_chunk(dset.get(), H5P_DEFAULT, 0, offset.data(), c.size(), c.data())),
+         "cannot write \"" + path + "\"");
+    offset[axis] += chunk[axis];
+  }
+}
+
+bool File::write_unfilled(const std::string& path, DType mem, hsize_t row, hsize_t rows, hsize_t room, const void* data) {
+  Id dset(open_dataset(path));
+  auto known = unfilled_.find(path);
+  if (known == unfilled_.end()) {
+    const DsetInfo info = described(dset.get(), false);
+    const std::size_t n = info.filters.size();
+    Unfilled u;
+    u.shuffle = n == 2 && info.filters[0].first == H5Z_FILTER_SHUFFLE;
+    u.fits = info.chunked && (n == 1 || u.shuffle) && info.filters[n - 1].first == H5Z_FILTER_DEFLATE &&
+             H5Tequal(memory_type(mem), file_type(mem)) > 0;
+    u.entry = dtype_size(mem);
+    for (std::size_t a = 1; a < info.shape.size(); ++a) {
+      u.fits = u.fits && info.chunk[a] == info.shape[a];
+      u.entry *= static_cast<std::size_t>(info.shape[a]);
+    }
+    u.shape = info.shape;
+    u.rows = info.chunked ? info.chunk[0] : 0;
+    known = unfilled_.emplace(path, std::move(u)).first;
+  }
+  Unfilled& u = known->second;
+  if (!u.fits || row % u.rows != 0 || rows > room || room >= u.rows) return false;
+  const std::size_t whole = static_cast<std::size_t>(u.rows) * u.entry;
+  const std::vector<unsigned char> c = stored_quickly(static_cast<const unsigned char*>(data), static_cast<std::size_t>(rows) * u.entry,
+                                                      static_cast<std::size_t>(room) * u.entry, whole, dtype_size(mem), u.shuffle);
+  // One that is almost full is as large as its values, or larger, which readers refuse.
+  if (c.size() >= whole) return false;
+  u.shape[0] = row + rows;
+  need(H5Dset_extent(dset.get(), u.shape.data()) >= 0, "cannot resize \"" + path + "\"");
+  chunks_.resized(path, u.shape);
+  std::vector<hsize_t> start(u.shape.size(), 0), count = u.shape;
+  start[0] = row;
+  count[0] = rows;
+  need(written(H5Dwrite_chunk(dset.get(), H5P_DEFAULT, 0, start.data(), c.size(), c.data())),
+       "cannot write \"" + path + "\"");
   chunks_.after_write(path, start, count);
+  return true;
 }
 
 void File::write_strings(const std::string& path, hsize_t start,
@@ -1881,7 +2225,9 @@ void File::write_strings(const std::string& path, hsize_t start,
     std::memcpy(&buffer[i * item], values[i].data(), values[i].size());
   }
   const hsize_t count = values.size();
-  chunks_.before_write(dset.get(), path, info.shape, [&] { return info; }, {start}, {count});
+  if (!creates_marked_) {
+    chunks_.before_write(dset.get(), path, info.shape, [&] { return info; }, {start}, {count});
+  }
   Id type(H5Dget_type(dset.get()));
   Id space(H5Dget_space(dset.get()));
   need(H5Sselect_hyperslab(space.get(), H5S_SELECT_SET, &start, nullptr,
@@ -1891,7 +2237,7 @@ void File::write_strings(const std::string& path, hsize_t start,
   need(written(H5Dwrite(dset.get(), type.get(), memspace.get(), space.get(),
                         H5P_DEFAULT, buffer.data())),
        "cannot write \"" + path + "\"");
-  chunks_.after_write(path, {start}, {count});
+  if (!creates_marked_) chunks_.after_write(path, {start}, {count});
 }
 
 void File::set_extent(const std::string& path,
@@ -1913,8 +2259,12 @@ void File::make_scale(const std::string& path, hsize_t length, bool unlimited) {
   // Attribute creation order tracked and indexed gives the scale a
   // version 2 object header, so its REFERENCE_LIST lives in the heap and
   // a scale can carry more than 4085 attachments (spec section 9.4).
-  H5Pset_attr_creation_order(dcpl.get(),
-                             H5P_CRT_ORDER_TRACKED | H5P_CRT_ORDER_INDEXED);
+  if (creates_marked_) {
+    keep_attributes_in_header(dcpl.get());
+  } else {
+    H5Pset_attr_creation_order(dcpl.get(),
+                               H5P_CRT_ORDER_TRACKED | H5P_CRT_ORDER_INDEXED);
+  }
   H5Pset_obj_track_times(dcpl.get(), 0);
   // One chunk, which holds nothing, or more where HDF5's limit of 4 GiB for
   // a chunk asks it.
@@ -1935,6 +2285,15 @@ void File::set_scale_length(const std::string& path, hsize_t length) {
   Id dset(open_dataset(path));
   const std::string name = scale_name_attribute(length);
   if (H5Aexists(dset.get(), "NAME") > 0) {
+    // In place where it is as long: an object gives out 65,535 numbers for attributes, one for each made.
+    Id old(H5Aopen(dset.get(), "NAME", H5P_DEFAULT));
+    Id kept(H5Aget_type(old.get()));
+    if (kept.valid() && H5Tget_class(kept.get()) == H5T_STRING && H5Tis_variable_str(kept.get()) == 0 &&
+        H5Tget_size(kept.get()) == name.size() + 1) {
+      need(H5Awrite(old.get(), kept.get(), name.c_str()) >= 0, "cannot write the NAME of \"" + path + "\"");
+      return;
+    }
+    old = Id();
     need(H5Adelete(dset.get(), "NAME") >= 0,
          "cannot replace the NAME of \"" + path + "\"");
   }
@@ -1990,6 +2349,33 @@ void File::attach_scale(const std::string& dataset, const std::string& scale,
        "cannot attach \"" + scale + "\" to \"" + dataset +
            "\"; the scale's REFERENCE_LIST was lost and the file must be "
            "discarded");
+}
+
+void File::attach_scales(const std::string& dataset, const std::vector<std::string>& scales) {
+  if (!creates_marked_) {
+    for (std::size_t axis = 0; axis < scales.size(); ++axis) {
+      attach_scale(dataset, scales[axis], static_cast<unsigned>(axis));
+    }
+    return;
+  }
+  if (scales.empty()) return;
+  // As H5DSattach_scale writes it: for each axis a list of one reference.
+  std::vector<hobj_ref_t> refs(scales.size());
+  std::vector<hvl_t> lists(scales.size());
+  for (std::size_t axis = 0; axis < scales.size(); ++axis) {
+    need_scale(scales[axis]);
+    need(H5Rcreate(&refs[axis], id_.get(), scales[axis].c_str(), H5R_OBJECT, -1) >= 0,
+         "cannot refer to the dimension \"" + scales[axis] + "\"");
+    lists[axis].len = 1;
+    lists[axis].p = &refs[axis];
+  }
+  Id d(open_dataset(dataset));
+  Id type(H5Tvlen_create(H5T_STD_REF_OBJ));
+  const hsize_t n = scales.size();
+  Id space(H5Screate_simple(1, &n, nullptr));
+  Id attr(H5Acreate2(d.get(), "DIMENSION_LIST", type.get(), space.get(), H5P_DEFAULT, H5P_DEFAULT));
+  need(attr.valid() && H5Awrite(attr.get(), type.get(), lists.data()) >= 0,
+       "cannot attach the dimensions of \"" + dataset + "\"");
 }
 
 void File::detach_scale(const std::string& dataset, const std::string& scale,

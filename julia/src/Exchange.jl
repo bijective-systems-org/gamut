@@ -38,12 +38,15 @@ cs(value) = throw(GamutError("", "text is required, not $(typeof(value))"))
 
 const NAME_SIZE = 256        # GAMUT_EXCHANGE_NAME_SIZE
 const TEXT_SIZE = 65536      # GAMUT_EXCHANGE_TEXT_SIZE
+const LONG_NAME_SIZE = 1025    # GAMUT_EXCHANGE_LONG_NAME_SIZE
+const CATEGORY_SIZE = 4097   # GAMUT_EXCHANGE_CATEGORY_SIZE
 # The collections names lists: GAMUT_EXCHANGE_SUPPORTS, _QUANTITIES,
-# _CORRESPONDENCES, _AXES, _ROW_LABELS, _MESH_LABELS
-const SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 3, 4, 5, 6
+# _CORRESPONDENCES, _AXES, _ROW_LABELS, _MESH_LABELS, _FRAMES
+const SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS, FRAMES = 1, 2, 3, 4, 5, 6, 7
+const SAME = "gamut_same"    # the origin or the axis of the parent, for the core
 # Why a value is missing: GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED,
-# _WITHHELD, _UNSPECIFIED
-const PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0x00, 0x01, 0x02, 0x03, 0x04
+# _WITHHELD, _UNSPECIFIED, _NOT_APPLICABLE
+const PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED, NOT_APPLICABLE = 0x00, 0x01, 0x02, 0x03, 0x04, 0x05
 # The readers identify names: GAMUT_EXCHANGE_V1_DATA, _V1_MODEL, _STUDY, _CONTRACT
 const V1_DATA, V1_MODEL, STUDY, CONTRACT = 1, 2, 3, 5
 
@@ -51,7 +54,7 @@ const ROLES = Dict(1 => "row", 2 => "sites", 3 => "axis", 4 => "samples", 5 => "
                    6 => "cell_samples")
 const ROLE_CODES = Dict(v => k for (k, v) in ROLES)
 const AXIS_KINDS = Dict(1 => "coordinates", 2 => "labels", 3 => "index")
-const SUPPORT_KINDS = Dict(1 => "fixed", 2 => "changing", 3 => "moving")
+const SUPPORT_KINDS = Dict(1 => "fixed", 2 => "changing", 3 => "moving", 4 => "position_fields")
 const TYPES = Dict(4 => Int64, 5 => Float32, 6 => Float64)
 const CODE_TYPES = Dict(3 => Int32, 4 => Int64)      # a label's code width: GAMUT_INT32, GAMUT_INT64
 const ROW_VALUES, SITE_VALUES, CELL_VALUES = 1, 2, 3
@@ -59,16 +62,25 @@ const NOTE_TEXT, NOTE_INT64, NOTE_FLOAT64 = 1, 2, 3
 
 # --- the core -----------------------------------------------------------------------------
 
+# Held for each call and each release, so that no task releases what another is in the
+# middle of reading. The core takes one call at a time in any case.
+const TURN = ReentrantLock()
+
 # A status-returning exchange call: @call name (argument types...) arguments...
 # Returns the error structure, whose message may carry a notice on success.
 macro call(name, types, args...)
     quote
         local err = Ref{CError}()
-        local status = ccall(GamutFile.sym($(QuoteNode(name))), Cint, ($(types.args...), Ref{CError}),
-                             $(map(esc, args)...), err)
+        local status = @lock TURN ccall(GamutFile.sym($(QuoteNode(name))), Cint, ($(types.args...), Ref{CError}),
+                                        $(map(esc, args)...), err)
         GamutFile.check(status, err)
         err
     end
+end
+
+# Runs `body`, which reads through pointers into what x holds.
+macro held(x, body)
+    return esc(:(GC.@preserve $x @lock TURN $body))
 end
 
 notice(err) = GamutFile.text(err[].message)
@@ -294,9 +306,11 @@ view releases nothing.
 """
 mutable struct Study
     handle::Ptr{Cvoid}
-    owner::Union{Nothing,Contract,Request}
+    owner::Any                  # a contract, a request or an open study that it is a view of, or nothing
+    writer::Any                 # what adds a column to it, while one is being added
+    turn::ReentrantLock         # held for a whole column
     function Study(h::Ptr{Cvoid}, owner=nothing)
-        s = new(h, owner)
+        s = new(h, owner, nothing, ReentrantLock())
         return owner === nothing ? owns!(s) : s
     end
 end
@@ -322,9 +336,12 @@ end
 
 """    release(x)    Releases a study, contract or request once; later calls do nothing."""
 function release(x::Union{Study,Contract,Request})
-    h, x.handle = x.handle, C_NULL
-    view = x isa Study && x.owner !== nothing
-    h == C_NULL || view || ccall(GamutFile.sym(free_symbol(x)), Cvoid, (Ptr{Cvoid},), h)
+    @lock TURN begin
+        h, x.handle = x.handle, C_NULL
+        view = x isa Study && x.owner !== nothing
+        x isa Study && x.writer !== nothing && GamutFile.release(x.writer)      # it refers to this one
+        h == C_NULL || view || ccall(GamutFile.sym(free_symbol(x)), Cvoid, (Ptr{Cvoid},), h)
+    end
     return nothing
 end
 
@@ -406,7 +423,7 @@ end
 
 # A label's ordered dictionary, one entry per call of entry_at(position, buffer, length).
 function dictionary(entry_at, n)
-    buf, len = zeros(UInt8, NAME_SIZE), Ref{Csize_t}(0)
+    buf, len = zeros(UInt8, CATEGORY_SIZE), Ref{Csize_t}(0)
     return String[(entry_at(p, buf, len); String(buf[1:len[]])) for p in 0:n-1]
 end
 
@@ -447,58 +464,8 @@ function operation(op::COperation)
                      repr=op.repr == C_NULL ? nothing : unsafe_string(op.repr))
 end
 
-# --- opening ------------------------------------------------------------------------------
-
-"""
-    Exchange.identify(path)
-
-The reader a file declares, from its root alone: `V1_DATA` or `V1_MODEL`
-(`gamut/1`, `GamutFile.open`), `STUDY` (`open_study`) or `CONTRACT`
-(`open_contract`). Nothing else is checked: open the file before using it.
-"""
-function identify(path::AbstractString)
-    reader = Ref{Cint}(0)
-    @call gamut_exchange_identify (Cstring, Ref{Cint}) cs(path) reader
-    return Int(reader[])
-end
-
-"""    Exchange.new_study()    An empty study to build; with a function, released after it."""
-function new_study()
-    out = Ref{Ptr{Cvoid}}(C_NULL)
-    @call gamut_exchange_new (Ref{Ptr{Cvoid}},) out
-    return Study(out[])
-end
-new_study(f::Function) = with(f, new_study())
-
-"""
-    Exchange.open_study(path)
-
-A study or prediction file, checked against `gamut/2`, as a study the
-builders refuse. With a function, released after it.
-"""
-function open_study(path::AbstractString)
-    out = Ref{Ptr{Cvoid}}(C_NULL)
-    @call gamut_exchange_open (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
-    return Study(out[])
-end
-open_study(f::Function, path::AbstractString) = with(f, open_study(path))
-
-"""    Exchange.open_contract(path)    A model contract file, checked against `gamut/2`. Opening it runs nothing."""
-function open_contract(path::AbstractString)
-    out = Ref{Ptr{Cvoid}}(C_NULL)
-    @call gamut_exchange_open_contract (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
-    return Contract(out[])
-end
-open_contract(f::Function, path::AbstractString) = with(f, open_contract(path))
-
-# --- building -----------------------------------------------------------------------------
-
-"""    set_text!(study, key, value)    "file_id", "title", "marking", ...; `nothing` removes it."""
-set_text!(s::Study, key, value) =
-    (@call gamut_exchange_set_text (Ptr{Cvoid}, Cstring, Ptr{UInt8}) s cs(key) opt(value); nothing)
-
-"""    set_notes!(study, entries)    Replaces all public notes: text, Int64 or Float64 values."""
-function set_notes!(s::Study, entries::AbstractDict)
+# Notes as the core takes them, and the texts that they point to.
+function notes_in(entries)
     keep, notes = String[], CNote[]
     for (k, v) in entries
         key = cs(k)
@@ -516,11 +483,187 @@ function set_notes!(s::Study, entries::AbstractDict)
                                  "nothing is converted"))
         end
     end
+    return keep, notes
+end
+
+# A successful join stands even if copying its remarks fails.
+function with_remarks(f, remarks)
+    remarks === nothing && return f(C_NULL)
+    remarks isa Vector{String} ||
+        throw(GamutError("", "remarks: a Vector{String} or nothing is required, not $(typeof(remarks))"))
+    empty!(remarks)
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    try
+        return f(out)
+    finally
+        if out[] != C_NULL
+            try
+                Base.append!(remarks, GamutFile.take_strings(out[]))
+            catch e
+                empty!(remarks)
+                @warn "The file was written but its join remarks could not be read" exception = e
+            end
+        end
+    end
+end
+
+# The options of one call as the core takes them, `nothing` leaving one at its
+# default: NULL when none is given.
+function with_options(f; options...)
+    for key in (:marking, :marking_from)
+        value = get(options, key, nothing)
+        value isa Union{Nothing,AbstractString} || throw(GamutError("", "$key must be text"))
+    end
+    given = [k => v for (k, v) in options if v !== nothing && v !== false]
+    isempty(given) && return f(C_NULL)
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    @call gamut_exchange_options_new (Ref{Ptr{Cvoid}},) out
+    try
+        for (key, value) in given
+            if key === :notes
+                keep, notes = notes_in(GamutFile.named("notes", value))
+                GC.@preserve keep @call gamut_exchange_options_set_notes (Ptr{Cvoid}, Ptr{CNote}, Int64) out[] notes length(notes)
+                continue
+            end
+            text = value isa AbstractString ? value : string(value isa Bool ? Int(value) : int64(value, String(key)))
+            @call gamut_exchange_options_set (Ptr{Cvoid}, Cstring, Cstring) out[] cs(String(key)) cs(text)
+        end
+        return f(out[])
+    finally
+        ccall(GamutFile.sym(:gamut_exchange_options_release), Cvoid, (Ptr{Cvoid},), out[])
+    end
+end
+
+# --- opening ------------------------------------------------------------------------------
+
+"""
+    Exchange.repack(source, path; complete=String[], memory=nothing, for_reader=nothing, compression=nothing)
+
+Writes the study or model at `source` again to a new file at `path` as Gamut
+stores it, every value checked: a file that netCDF, xarray, h5py or
+h5repack saved, one of version 3.0 to compress, or one for a reader that has
+Gamut 3.0. `complete` names arrays you know to be wholly written where the
+file does not show it; a refusal lists them. Returns the core's notice.
+"""
+function repack(source::AbstractString, path::AbstractString; complete=String[], memory=nothing,
+                for_reader=nothing, compression=nothing)
+    strs, ptrs = ordered(complete, "complete")
+    err = with_options(; memory, for_reader, compression) do o
+        GC.@preserve strs begin
+            @call gamut_exchange_repack (Cstring, Cstring, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}) cs(source) cs(path) ptrs length(ptrs) o
+        end
+    end
+    return notice(err)
+end
+
+"""
+    Exchange.identify(path)
+
+The reader a file declares, from its root alone: `V1_DATA` or `V1_MODEL`
+(`gamut/1`, `GamutFile.open`), `STUDY` (`open_study`) or `CONTRACT`
+(`open_contract`). Nothing else is checked: open the file before using it.
+"""
+function identify(path::AbstractString)
+    reader = Ref{Cint}(0)
+    @call gamut_exchange_identify (Cstring, Ref{Cint}) cs(path) reader
+    return Int(reader[])
+end
+
+"""
+    Exchange.new_study()
+
+An empty study to build; with a function, released after it. One larger than memory is
+written by column, from `GamutFile.create` with `n_rows`.
+"""
+function new_study()
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    @call gamut_exchange_new (Ref{Ptr{Cvoid}},) out
+    return Study(out[])
+end
+new_study(f::Function) = with(f, new_study())
+
+"""
+    Exchange.open_study(path; check="as_read", memory=nothing)
+
+A study or prediction file as a study the builders refuse. With a function,
+released after it. The values stay in the file, open until the study is
+released, and each is checked before it is returned; `validate` checks the
+rest. `check="all"` checks the whole file first and brings it into memory.
+`memory` bounds the bytes that values may take together, half of the
+computer's memory unless given.
+"""
+function open_study(path::AbstractString; check=nothing, memory=nothing)
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    with_options(; check, memory) do o
+        @call gamut_exchange_open_with (Cstring, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) cs(path) o out
+    end
+    return Study(out[])
+end
+open_study(f::Function, path::AbstractString; options...) = with(f, open_study(path; options...))
+
+"""    validate(study)    Checks every value of the study."""
+validate(s::Study) = (@call gamut_exchange_validate (Ptr{Cvoid},) s; nothing)
+
+"""    checked(study)    Whether every value of the study has been checked."""
+function checked(s::Study)
+    all = Ref{Cint}(0)
+    @call gamut_exchange_checked (Ptr{Cvoid}, Ref{Cint}) s all
+    return all[] != 0
+end
+
+"""    Exchange.open_contract(path; memory=nothing)    A model contract file, checked against `gamut/2`. Opening it runs nothing."""
+function open_contract(path::AbstractString; memory=nothing)
+    out = Ref{Ptr{Cvoid}}(C_NULL)
+    with_options(; memory) do o
+        @call gamut_exchange_open_contract_with (Cstring, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) cs(path) o out
+    end
+    return Contract(out[])
+end
+open_contract(f::Function, path::AbstractString; options...) = with(f, open_contract(path; options...))
+
+# --- building -----------------------------------------------------------------------------
+
+"""    set_text!(study, key, value)    "file_id", "title", "marking", ...; `nothing` removes it."""
+set_text!(s::Study, key, value) =
+    (@call gamut_exchange_set_text (Ptr{Cvoid}, Cstring, Ptr{UInt8}) s cs(key) opt(value); nothing)
+
+"""    set_long_name!(study, name, long_name)    A name for people, such as "L/D", for a support, axis, quantity, label or correspondence; `nothing` removes it."""
+set_long_name!(s::Study, name, long_name) =
+    (@call gamut_exchange_set_long_name (Ptr{Cvoid}, Cstring, Ptr{UInt8}) s cs(name) opt(long_name); nothing)
+
+"""
+    set_description!(study, name, description)
+
+What a support, axis, quantity, label or correspondence is, in words of at most
+4096 bytes; `nothing` removes it. Say what its name and units leave open: a sign
+convention, gauge or absolute pressure, a coordinate frame, what a mean or a
+standard deviation was taken over.
+"""
+set_description!(s::Study, name, description) =
+    (@call gamut_exchange_set_description (Ptr{Cvoid}, Cstring, Ptr{UInt8}) s cs(name) opt(description); nothing)
+
+"""    set_notes!(study, entries)    Replaces all public notes of a study, or of the predictions of a request: text, Int64 or Float64 values."""
+function set_notes!(s::Union{Study,Request}, entries::AbstractDict)
+    keep, notes = notes_in(entries)
     GC.@preserve keep begin
-        @call gamut_exchange_set_notes (Ptr{Cvoid}, Ptr{CNote}, Int64) s notes length(notes)
+        if s isa Study
+            @call gamut_exchange_set_notes (Ptr{Cvoid}, Ptr{CNote}, Int64) s notes length(notes)
+        else
+            @call gamut_exchange_request_set_notes (Ptr{Cvoid}, Ptr{CNote}, Int64) s notes length(notes)
+        end
     end
     return nothing
 end
+
+"""
+    set_text!(request, key, value)
+
+What you say of a request's predictions in words: key "source" for the program
+that computed them, "title", "license", "references" or "note"; `nothing`
+removes it. The predictions published from here on have it.
+"""
+set_text!(r::Request, key, value) =
+    (@call gamut_exchange_request_set_text (Ptr{Cvoid}, Cstring, Ptr{UInt8}) r cs(key) opt(value); nothing)
 
 """    set_revision!(study, revision; parent=nothing)"""
 function set_revision!(s::Study, revision; parent=nothing)
@@ -740,11 +883,69 @@ function set_component!(s::Study, name, vector, axis)
 end
 
 """
+    add_frame!(study, name; parent=nothing, origin=nothing, x_axis=nothing, y_axis=nothing, z_axis=nothing,
+               cylindrical_axis=nothing)
+
+A right-handed coordinate frame. `origin` and the axes, given in the frame `parent`, are each the
+name of a vector, or "same" for that of the parent. The parent and the vectors can come after it,
+and what names the frame cannot. `GamutFile.add_frame!` takes numbers too, and a description.
+"""
+function add_frame!(s::Study, name; parent=nothing, origin=nothing, x_axis=nothing, y_axis=nothing, z_axis=nothing,
+                    cylindrical_axis=nothing)
+    part(x) = opt(x == "same" ? SAME : x)
+    @call gamut_exchange_add_frame (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}) s cs(name) opt(parent) part(origin) part(x_axis) part(y_axis) part(z_axis) opt(cylindrical_axis)
+    return nothing
+end
+
+"""
+    set_support_frame!(study, support, frame, coordinates)
+
+Says which frame the points of a support are in and which of its coordinates they have, as
+`["x", "z"]`; two `nothing`s clear both.
+"""
+function set_support_frame!(s::Study, support, frame, coordinates)
+    joined = coordinates === nothing ? nothing : join(ordered_names(coordinates, "$support coordinates"), "/")
+    @call gamut_exchange_set_support_frame (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Ptr{UInt8}) s cs(support) opt(frame) opt(joined)
+    return nothing
+end
+
+"""
+    set_frame_component!(study, name, vector, frame, direction)
+
+Says along which direction of a frame a quantity is given: "x", "y", "z", "r" or "theta", or "-z" for
+the opposite of one. `vector` names the vector that it is a component of, `nothing` for one by itself.
+Three `nothing`s clear them.
+"""
+function set_frame_component!(s::Study, name, vector, frame, direction)
+    @call gamut_exchange_set_frame_component (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Ptr{UInt8}, Ptr{UInt8}) s cs(name) opt(vector) opt(frame) opt(direction)
+    return nothing
+end
+
+"""
+    set_reference_values!(study, name, values)
+
+Says what a quantity, or every component of a vector, was made with: the names of constants, of
+quantities with one value per row or of vectors of them, by words such as `"area"`, as a Dict or a
+named tuple. They replace those that it had, and none clears them.
+"""
+function set_reference_values!(s::Study, name, values)
+    values isa Union{AbstractDict,NamedTuple} ||
+        throw(GamutError("", "$name reference values: a Dict or a named tuple is required, not $(typeof(values))"))
+    words, w = ordered([string(k) for k in keys(values)], "$name reference values")
+    names, n = ordered(collect(Any, Base.values(values)), "$name reference values")
+    GC.@preserve words names begin
+        @call gamut_exchange_set_reference_values (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Ptr{Ptr{UInt8}}, Int64) s cs(name) w n length(w)
+    end
+    return nothing
+end
+
+"""
     add_row_label!(study, name, role, categories, codes)
 
 One category per row, after the rows: `codes[r]` is the 0-based position
 of row `r`'s entry in the ordered vector or tuple `categories`. Role
-"group", "categorical", "split" or "status". The codes are an `Int32` or
+"group", "split", "status", or for a category "categorical", "design" or
+"condition" where it was set and "result" where it was found. The codes are an `Int32` or
 `Int64` vector, the width stored. A contract layout gives its dictionary
 and no codes, `Int32[]` or `Int64[]`.
 """
@@ -805,61 +1006,119 @@ end
 # --- new files ----------------------------------------------------------------------------
 
 """
-    Exchange.create(study, path)
+    Exchange.create(study, path; compression=nothing)
 
-Publishes the study at a new path. Returns the core's notice after
+Publishes the study at a new path. `compression` is the gzip level 0 to 9, 4
+unless given. For a receiver with Gamut 3.0, write the file and then `repack` it with
+`for_reader="3.0"`. Returns the core's notice after
 publication ("" when it has none); a failure raises and publishes nothing.
 """
-create(s::Study, path::AbstractString) =
-    notice(@call gamut_exchange_create (Ptr{Cvoid}, Cstring) s cs(path))
+function create(s::Study, path::AbstractString; compression=nothing)
+    err = with_options(; compression) do o
+        @call gamut_exchange_create_with (Ptr{Cvoid}, Cstring, Ptr{Cvoid}) s cs(path) o
+    end
+    return notice(err)
+end
 
 """
-    Exchange.create_revision(base, batch, revision, path)
+    Exchange.create_revision(base, batch, revision, path; title=nothing, license=nothing, references=nothing,
+                             source=nothing, notes=nothing, compression=nothing, marking=nothing, marking_from=nothing,
+                             fill_missing_results=false, strict=false, remarks=nothing)
 
 Publishes revision `revision` of `base` at a new path: its rows, then the
-rows of `batch`, a study of the same declarations without an identity.
+rows of `batch`, a study with matching declarations. If the markings differ,
+give `marking` or take one with `marking_from="base"` or `"batch"`.
+To fill absent floating-point result columns with NaN (unspecified),
+give `fill_missing_results=true`.
 Returns `(appended, notice)`, the rows `batch` added and the core's notice
 after publication; a failure raises and publishes nothing. Neither study
 changes.
+
+`strict=true` refuses unresolved comparisons before writing.
+To keep the comparisons and choices, pass a `Vector{String}` as `remarks`.
+The call empties it, and it holds the remarks once the file is published.
+They are separate from the notice. The default `nothing` opts out.
+
+The new file has one title, license, references and source. Where `batch` says another
+than `base`, give the text that holds for all rows, such as
+`source="solver A for runs 1 to 40, solver B for 41 to 60"`. `notes` are added to those of
+`base`, and one with the key of an old one takes its place; a note of `batch` that `base`
+lacks, or has with another text, must be among them.
 """
-function create_revision(base::Study, batch::Study, revision, path::AbstractString)
+function create_revision(base::Study, batch::Study, revision, path::AbstractString; title=nothing, license=nothing,
+                         references=nothing, source=nothing, notes=nothing, compression=nothing,
+                         marking=nothing, marking_from=nothing, fill_missing_results::Bool=false, strict::Bool=false,
+                         remarks=nothing)
     appended = Ref{Int64}(-1)
-    err = @call gamut_exchange_create_revision (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Ref{Int64}) base batch int64(revision, "revision") cs(path) appended
+    err = with_remarks(remarks) do r
+        with_options(; title, license, references, source, notes, compression, marking, marking_from,
+                     fill_missing_results, strict) do o
+            @call gamut_exchange_create_revision_with (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Ptr{Cvoid}, Ref{Int64}, Ptr{Ptr{Cvoid}}) base batch int64(revision, "revision") cs(path) o appended r
+        end
+    end
     return (appended=appended[], notice=notice(err))
 end
 
-# An operation's numbers: named arrays kept in their type and packed in C
-# order with their size. An empty dictionary is C_NULL.
-function tree(numbers::AbstractDict, what)
-    isempty(numbers) && return C_NULL
-    out = Ref{Ptr{Cvoid}}(C_NULL)
-    @call gamut_tree_new (Ref{Ptr{Cvoid}},) out
-    t = out[]
-    try
-        for (key, a) in numbers
-            GamutFile.one_key(key)
-            a isa AbstractArray && ndims(a) >= 1 && eltype(a) in (UInt8, Int32, Int64, Float64) ||
-                throw(GamutError("", "$what numbers $(repr(key)): an array of UInt8, Int32, Int64 or " *
-                                     "Float64 is required, not $(typeof(a)); nothing is converted"))
-            buf = GamutFile.c_order(a)
-            shape = Int64[size(a)...]
-            @call gamut_tree_set_array (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64, Cint, Ptr{Int64}) t cs(key) DTYPE[eltype(a)] buf length(buf) ndims(a) shape
+"""
+    Exchange.add_results(base, results, revision, path; assume_same_study=false, missing=nothing, status=Dict(),
+                         title=nothing, license=nothing, references=nothing, source=nothing, notes=nothing,
+                         compression=nothing, marking=nothing, marking_from=nothing, strict=false, remarks=nothing)
+
+Publishes revision `revision` of `base` at a new path with the results that
+another study, `results`, holds for some of its rows: quantities
+`base` lacks, and values it is missing. Nothing it holds changes. `results`
+names the study it was computed from in "computed_from_version_id".
+If that version is a contributor, unknown or absent, verify the rows and
+give `assume_same_study=true`. A known contradiction is still refused.
+`missing`, a reason code such
+as `NOT_OBSERVED`, says why a new quantity misses the rows `results` lacks.
+`status` gives rows of `results` another category of the status label. The texts and `notes` are those of
+the new file, as in [`create_revision`](@ref). For `marking_from` use `"base"` or `"results"`.
+`strict` and `remarks` work as they do there.
+
+Returns `(values, repeated, compared, status, notice)`: how many values `base` did
+not have, how many it had and was given again, how many inputs and row labels both
+hold, which agree (with none, only the row IDs say that a result is in its row),
+and the category of the status label for each row of `results`, or `nothing` without such a label. A row
+that was filled in can still say that it failed.
+"""
+function add_results(base::Study, results::Study, revision, path::AbstractString; assume_same_study=false, missing=nothing,
+                     status=Dict{Int64,String}(), title=nothing, license=nothing, references=nothing, source=nothing,
+                     notes=nothing, compression=nothing, marking=nothing, marking_from=nothing, strict::Bool=false,
+                     remarks=nothing)
+    added, repeated, compared = Ref{Int64}(0), Ref{Int64}(0), Ref{Int64}(0)
+    err = with_remarks(remarks) do r
+        changed = collect(Int64, keys(status))
+        strs, ptrs = ordered([status[row] for row in changed], "status categories")
+        with_options(; title, license, references, source, notes, compression, marking, marking_from, strict) do o
+            GC.@preserve strs begin
+                @call gamut_exchange_add_results (Ptr{Cvoid}, Ptr{Cvoid}, Int64, Cstring, Cint, Cint, Ptr{Int64}, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ref{Int64}, Ref{Int64}, Ptr{Ptr{Cvoid}}) base results int64(revision, "revision") cs(path) assume_same_study something(missing, 0) changed ptrs length(changed) o added repeated compared r
+            end
         end
-    catch
-        ccall(GamutFile.sym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)
-        rethrow()
     end
-    return t
+    now = nothing
+    for name in names(base, ROW_LABELS)
+        label = row_label(base, name)
+        label.role == "status" || continue
+        category = Dict(zip(rows(base), (label.categories[c+1] for c in label.codes)))
+        merge!(category, status)
+        now = Dict(row => category[row] for row in rows(results))
+    end
+    return (values=added[], repeated=repeated[], compared=compared[], status=now, notice=notice(err))
 end
 
+# An operation's numbers, an empty dictionary as C_NULL.
+tree(numbers::AbstractDict) = isempty(numbers) ? C_NULL : GamutFile.to_tree(numbers; bytes=true)
+
 """
-    create_contract(layout, model_id, revision, operations, path; parent=nothing)
+    create_contract(layout, model_id, revision, operations, path; parent=nothing, compression=nothing)
 
 Publishes a model contract at a new path. The study `layout`, without rows
 or identity, declares the quantities, and each `Operation` binds
 them by name. Returns the core's notice after publication.
 """
-function create_contract(layout::Study, model_id, revision, operations, path::AbstractString; parent=nothing)
+function create_contract(layout::Study, model_id, revision, operations, path::AbstractString; parent=nothing,
+                         compression=nothing)
     operations isa Union{AbstractVector,Tuple} && all(op -> op isa Operation, operations) ||
         throw(GamutError("", "operations: an ordered vector of Operation values is required"))
     keep, trees, ops = Any[], Ptr{Cvoid}[], COperation[]
@@ -870,7 +1129,7 @@ function create_contract(layout::Study, model_id, revision, operations, path::Ab
             inputs = ordered(op.inputs, "$(op.name) inputs")
             results = ordered(first.(op.results), "$(op.name) results")
             outputs = ordered(last.(op.results), "$(op.name) outputs")
-            t = tree(something(op.numbers, Dict{String,Any}()), op.name)
+            t = tree(something(op.numbers, Dict{String,Any}()))
             t == C_NULL || push!(trees, t)
             push!(keep, name, type, description, inputs, results, outputs)
             push!(ops, COperation(pointer(name), pointer(type),
@@ -879,11 +1138,13 @@ function create_contract(layout::Study, model_id, revision, operations, path::Ab
                                   pointer(outputs[2]), length(results[2]), t))
         end
         id = cs(model_id)
-        spec = Ref(CContractSpec(handle(layout), pointer(id), int64(revision, "revision"),
-                                 parent === nothing ? 0 : 1, parent === nothing ? 0 : int64(parent, "parent"),
-                                 pointer(ops), length(ops)))
-        err = GC.@preserve layout keep ops id begin
-            @call gamut_exchange_create_contract (Ref{CContractSpec}, Cstring) spec cs(path)
+        err = @held layout GC.@preserve keep ops id begin
+            spec = Ref(CContractSpec(handle(layout), pointer(id), int64(revision, "revision"),
+                                     parent === nothing ? 0 : 1, parent === nothing ? 0 : int64(parent, "parent"),
+                                     pointer(ops), length(ops)))
+            with_options(; compression) do o
+                @call gamut_exchange_create_contract_with (Ref{CContractSpec}, Cstring, Ptr{Cvoid}) spec cs(path) o
+            end
         end
         return notice(err)
     finally
@@ -895,7 +1156,7 @@ end
 
 # --- inspecting ---------------------------------------------------------------------------
 
-"""    text(study, key)    "file_id", "marking", "title", ...; `nothing` when absent."""
+"""    text(study, key)    "file_id", "marking", "title", ..., "format_version", "version_id", "created" or "written_with"; `nothing` when absent."""
 function text(s::Study, key)
     buf, n, present = zeros(UInt8, TEXT_SIZE), Ref{Csize_t}(0), Ref{Cint}(0)
     @call gamut_exchange_get_text (Ptr{Cvoid}, Cstring, Ptr{UInt8}, Csize_t, Ref{Csize_t}, Ref{Cint}) s cs(key) buf TEXT_SIZE n present
@@ -940,11 +1201,11 @@ function rows(s::Study)
     return ids
 end
 
-"""    names(study, what)    The names of the SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS or MESH_LABELS."""
+"""    names(study, what)    The names of the SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS or FRAMES."""
 function names(s::Study, what::Integer)
-    what in (SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS) ||
-        throw(GamutError("", "names lists SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS or " *
-                             "MESH_LABELS, not $what"))
+    what in (SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS, FRAMES) ||
+        throw(GamutError("", "names lists SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, " *
+                             "MESH_LABELS or FRAMES, not $what"))
     n, buf, out = Ref{Int64}(0), zeros(UInt8, NAME_SIZE), String[]
     @call gamut_exchange_count (Ptr{Cvoid}, Cint, Ref{Int64}) s what n
     for i in 0:n[]-1
@@ -958,6 +1219,8 @@ function names(s::Study, what::Integer)
             @call gamut_exchange_mesh_label (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Cint}, Ptr{Int64}, Ptr{Cint}, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL C_NULL C_NULL C_NULL
         elseif what == CORRESPONDENCES
             @call gamut_exchange_correspondence (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{Int64}) s i buf NAME_SIZE C_NULL 0 C_NULL 0 C_NULL
+        elseif what == FRAMES
+            @call gamut_exchange_frame (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s i buf NAME_SIZE C_NULL 0 C_NULL 0 C_NULL 0 C_NULL 0 C_NULL 0 C_NULL 0
         else
             @call gamut_exchange_axis (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{Cint}, Ptr{UInt8}, Csize_t, Ptr{Int64}) s i buf NAME_SIZE C_NULL C_NULL 0 C_NULL
         end
@@ -1034,20 +1297,66 @@ declares, each part `nothing` when not declared, or `nothing` without one.
 """
 function relation(s::Study, name)
     present, has_q, q = Ref{Cint}(0), Ref{Cint}(0), Ref{Cdouble}(0)
-    of, statistic, method, wrt = (zeros(UInt8, NAME_SIZE) for _ in 1:4)
-    @call gamut_exchange_quantity_relation (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Cint}, Ref{Cdouble}, Ptr{UInt8}, Csize_t) s find(s, QUANTITIES, name) present of NAME_SIZE statistic NAME_SIZE method NAME_SIZE has_q q wrt NAME_SIZE
+    of, statistic, wrt = (zeros(UInt8, NAME_SIZE) for _ in 1:3)
+    method = zeros(UInt8, LONG_NAME_SIZE)
+    @call gamut_exchange_quantity_relation (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Cint}, Ref{Cdouble}, Ptr{UInt8}, Csize_t) s find(s, QUANTITIES, name) present of NAME_SIZE statistic NAME_SIZE method LONG_NAME_SIZE has_q q wrt NAME_SIZE
     present[] == 0 && return nothing
-    # C writes "" for a part not declared; the core never holds an empty one.
-    part(buf) = (t = from_buffer(buf); isempty(t) ? nothing : t)
-    return (of=from_buffer(of), statistic=part(statistic), q=has_q[] == 0 ? nothing : q[], method=part(method),
-            with_respect_to=part(wrt))
+    return (of=from_buffer(of), statistic=stated(statistic), q=has_q[] == 0 ? nothing : q[], method=stated(method),
+            with_respect_to=stated(wrt))
 end
 
-"""    component(study, name)    `(vector, axis)` of a field's vector component, or `nothing`."""
+# C writes "" for a part not declared; the core never holds an empty one.
+stated(buf) = (t = from_buffer(buf); isempty(t) ? nothing : t)
+
+"""    component(study, name)    `(vector, axis)` of a field's vector component, or `nothing`. Refused for a direction of a frame, which `frame_component` gives."""
 function component(s::Study, name)
     present, vector, axis = Ref{Cint}(0), zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE)
     @call gamut_exchange_quantity_component (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s find(s, QUANTITIES, name) present vector NAME_SIZE axis NAME_SIZE
     return present[] == 0 ? nothing : (vector=from_buffer(vector), axis=from_buffer(axis))
+end
+
+"""
+    frame(study, name)
+
+`(parent, origin, x_axis, y_axis, z_axis, cylindrical_axis)` of a frame, each `nothing` when not
+stated. The origin and each axis are the name of a vector, or "same" for that of the parent.
+"""
+function frame(s::Study, name)
+    parent, origin, x, y, z, about = (zeros(UInt8, NAME_SIZE) for _ in 1:6)
+    @call gamut_exchange_frame (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s find(s, FRAMES, name) C_NULL 0 parent NAME_SIZE origin NAME_SIZE x NAME_SIZE y NAME_SIZE z NAME_SIZE about NAME_SIZE
+    part(buf) = (t = stated(buf); t == SAME ? "same" : t)
+    return (parent=stated(parent), origin=part(origin), x_axis=part(x), y_axis=part(y), z_axis=part(z), cylindrical_axis=stated(about))
+end
+
+"""    support_frame(study, name)    `(frame, coordinates)` of a support, or `nothing`."""
+function support_frame(s::Study, name)
+    present, frame, coordinates = Ref{Cint}(0), zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE)
+    @call gamut_exchange_support_frame (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s find(s, SUPPORTS, name) present frame NAME_SIZE coordinates NAME_SIZE
+    return present[] == 0 ? nothing : (frame=from_buffer(frame), coordinates=String.(split(from_buffer(coordinates), "/")))
+end
+
+"""
+    frame_component(study, name)
+
+`(vector, frame, direction)` of any component, or `nothing` for a quantity that is none. The vector is
+`nothing` for one by itself, and the frame where the direction is a coordinate of its support.
+"""
+function frame_component(s::Study, name)
+    present, vector, frame, direction = Ref{Cint}(0), zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE)
+    @call gamut_exchange_quantity_frame_component (Ptr{Cvoid}, Int64, Ref{Cint}, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s find(s, QUANTITIES, name) present vector NAME_SIZE frame NAME_SIZE direction NAME_SIZE
+    return present[] == 0 ? nothing : (vector=stated(vector), frame=stated(frame), direction=from_buffer(direction))
+end
+
+"""    reference_values(study, name)    What a quantity was made with, the names by the producer's words."""
+function reference_values(s::Study, name)
+    i, n, out = find(s, QUANTITIES, name), Ref{Int64}(0), Dict{String,String}()
+    @call gamut_exchange_reference_value_count (Ptr{Cvoid}, Int64, Ref{Int64}) s i n
+    for k in 0:n[]-1
+        word, of = zeros(UInt8, NAME_SIZE), zeros(UInt8, NAME_SIZE)
+        @call gamut_exchange_reference_value (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t) s i k word NAME_SIZE of NAME_SIZE
+        out[from_buffer(word)] = from_buffer(of)
+    end
+    return out
 end
 
 """    run_group(study, name)    The group row label a time input names as its run group, or `nothing`."""
@@ -1093,8 +1402,10 @@ end
     support(study, name)
 
 `(units, site_ids, points)` of a fixed support, points sites × dimensions.
+It leaves out the cells of a mesh: `GamutFile.mesh(GamutFile.OpenStudy(study), name)`
+gives points and cells together, for a support of any kind.
 `support_info` names the kind of any support: read a moving one with
-`moving_support`, a changing one with `catalog`.
+`moving_support` and a changing one with `catalog`.
 """
 function support(s::Study, name)
     i = find(s, SUPPORTS, name)
@@ -1121,8 +1432,8 @@ end
     support_info(study, name)
 
 `(kind, units, instances, sites, samples, dimensions)` of any support:
-kind "fixed", "moving" or "changing", its stored instances (none on a
-fixed support) and site IDs, the sites its rows select in all (on a
+kind "fixed", "moving", "changing" or "position_fields", its stored instances
+(on a moving or changing support alone) and site IDs, the sites its rows select in all (on a
 changing support alone), and the coordinates per site.
 """
 support_info(s::Study, name) = support_at(s, find(s, SUPPORTS, name))
@@ -1192,7 +1503,7 @@ function selection(s::Study, support, rows)
     return (instance_ids=ids, row_offsets=offsets)
 end
 
-"""    cells(study, support)    `(ids, types, offsets, node_ids)` of a fixed or moving support's cells, or `nothing`."""
+"""    cells(study, support)    `(ids, types, offsets, node_ids)` of the cells of a support that is not changing, or `nothing`."""
 function cells(s::Study, name)
     i = find(s, SUPPORTS, name)
     n, refs = Ref{Int64}(0), Ref{Int64}(0)
@@ -1238,9 +1549,9 @@ function axis(s::Study, name)
         positions = Vector{Float64}(undef, n[])
         @call gamut_exchange_axis_coordinates (Ptr{Cvoid}, Int64, Ptr{Float64}, Int64) s i positions length(positions)
     elseif k == "labels"
-        label, len = zeros(UInt8, NAME_SIZE), Ref{Csize_t}(0)
+        label, len = zeros(UInt8, CATEGORY_SIZE), Ref{Csize_t}(0)
         positions = map(0:n[]-1) do p
-            @call gamut_exchange_axis_label (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ref{Csize_t}) s i p label NAME_SIZE len
+            @call gamut_exchange_axis_label (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ref{Csize_t}) s i p label CATEGORY_SIZE len
             String(label[1:len[]])
         end
     elseif k == "index"
@@ -1263,7 +1574,7 @@ function row_label(s::Study, name)
     role, n, dtype, count = zeros(UInt8, NAME_SIZE), Ref{Int64}(0), Ref{Cint}(0), Ref{Int64}(0)
     @call gamut_exchange_row_label (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Int64}, Ref{Cint}, Ref{Int64}) s i C_NULL 0 role NAME_SIZE n dtype count
     categories = dictionary(n[]) do p, buf, len
-        @call gamut_exchange_row_label_category (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ref{Csize_t}) s i p buf NAME_SIZE len
+        @call gamut_exchange_row_label_category (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ref{Csize_t}) s i p buf CATEGORY_SIZE len
     end
     codes = Vector{code_type(dtype[])}(undef, count[])
     @call gamut_exchange_row_label_codes (Ptr{Cvoid}, Int64, Cint, Ptr{Cvoid}, Int64, Ptr{Int64}) s i dtype[] codes length(codes) C_NULL
@@ -1283,7 +1594,7 @@ function mesh_label(s::Study, name)
     on, role, n, dtype, count = zeros(UInt8, NAME_SIZE), Ref{Cint}(0), Ref{Int64}(0), Ref{Cint}(0), Ref{Int64}(0)
     @call gamut_exchange_mesh_label (Ptr{Cvoid}, Int64, Ptr{UInt8}, Csize_t, Ptr{UInt8}, Csize_t, Ref{Cint}, Ref{Int64}, Ref{Cint}, Ref{Int64}) s i C_NULL 0 on NAME_SIZE role n dtype count
     categories = dictionary(n[]) do p, buf, len
-        @call gamut_exchange_mesh_label_category (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ref{Csize_t}) s i p buf NAME_SIZE len
+        @call gamut_exchange_mesh_label_category (Ptr{Cvoid}, Int64, Int64, Ptr{UInt8}, Csize_t, Ref{Csize_t}) s i p buf CATEGORY_SIZE len
     end
     codes = Vector{code_type(dtype[])}(undef, count[])
     @call gamut_exchange_mesh_label_codes (Ptr{Cvoid}, Int64, Ptr{UInt8}, Cint, Cint, Ptr{Cvoid}, Int64, Ptr{Int64}) s i on role[] dtype[] codes length(codes) C_NULL
@@ -1356,7 +1667,7 @@ end
 """    attribution(study)    What a prediction claims made it, an `Attribution`, or `nothing` for any other study."""
 function attribution(s::Study)
     out = Ref{Ptr{CAttribution}}(C_NULL)
-    claim = GC.@preserve s begin
+    claim = @held s begin
         @call gamut_exchange_attribution_view (Ptr{Cvoid}, Ref{Ptr{CAttribution}}) s out
         if out[] == C_NULL
             nothing
@@ -1373,21 +1684,21 @@ end
 # --- contracts ----------------------------------------------------------------------------
 
 """    identity(contract)    The model's `(file_id, revision)`."""
-identity(c::Contract) = GC.@preserve c (v = load(c); (unsafe_string(v.file_id), v.revision))
+identity(c::Contract) = @held c (v = load(c); (unsafe_string(v.file_id), v.revision))
 
-parent_revision(c::Contract) = GC.@preserve c (v = load(c); v.has_parent == 0 ? nothing : v.parent_revision)
+parent_revision(c::Contract) = @held c (v = load(c); v.has_parent == 0 ? nothing : v.parent_revision)
 
 """    layout(contract)    A view of the declarations, with the model's marking and notes."""
-layout(c::Contract) = Study(load(c).layout, c)
+layout(c::Contract) = @held c Study(load(c).layout, c)
 
 """    operations(contract)    Each operation's binding in name order, numbers `nothing`."""
 operations(c::Contract) =
-    GC.@preserve c (v = load(c); Operation[operation(unsafe_load(v.operations, k)) for k in 1:v.n_operations])
+    @held c (v = load(c); Operation[operation(unsafe_load(v.operations, k)) for k in 1:v.n_operations])
 
 """    numbers(contract, operation)    A copy of the operation's data, which only the application interprets."""
 function numbers(c::Contract, operation_name)
     want = cs(operation_name)
-    found = GC.@preserve c begin
+    found = @held c begin
         v = load(c)
         k = findfirst(j -> unsafe_string(unsafe_load(v.operations, j).name) == want, 1:v.n_operations)
         if k === nothing
@@ -1401,31 +1712,40 @@ function numbers(c::Contract, operation_name)
     return found
 end
 
-"""    copy(contract, path)    Publishes the whole contract unchanged at a new path; returns the core's notice."""
-function copy(c::Contract, path::AbstractString)
-    live(c)
-    err = GC.@preserve c begin
-        @call gamut_exchange_create_contract (Ptr{CContractSpec}, Cstring) c.view cs(path)
+"""    copy(contract, path; compression=nothing)    Publishes the whole contract unchanged at a new path; returns the core's notice."""
+function copy(c::Contract, path::AbstractString; compression=nothing)
+    err = with_options(; compression) do o
+        @held c begin
+            live(c)
+            @call gamut_exchange_create_contract_with (Ptr{CContractSpec}, Cstring, Ptr{Cvoid}) c.view cs(path) o
+        end
     end
     return notice(err)
 end
 
 """
-    prepare_request(contract, query, rows, result_id, result_revision)
+    prepare_request(contract, query, rows, result_id, result_revision; use_model_constants=false, strict=false, marking=nothing, marking_from=nothing)
 
 Checks a request to apply every operation to the rows of `query` whose
 Int64 IDs `rows` holds, in that order, for a result identified as
 `(result_id, result_revision)`. Nothing is computed. With a function,
-the request is released after it.
+the request is released after it. A query that states another value of a constant
+than the contract, or another support or axis of a result, is refused;
+`use_model_constants=true` asks for the contract's. `remarks` says what else to look at,
+such as inputs outside the contract's bounds. All but the status of the rows is
+also shown as a warning when the request is made, and `strict=true` refuses it.
+For differing markings, give `marking` or set `marking_from` to `"model"` or `"query"`.
 """
-function prepare_request(c::Contract, query::Study, rows, result_id, result_revision)
+function prepare_request(c::Contract, query::Study, rows, result_id, result_revision; use_model_constants=false, strict=false, marking=nothing, marking_from=nothing)
     r = ids_of(rows, "row IDs")
     out = Ref{Ptr{Cvoid}}(C_NULL)
-    @call gamut_exchange_prepare_request (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Int64}, Int64, Cstring, Int64, Ref{Ptr{Cvoid}}) c query r length(r) cs(result_id) int64(result_revision, "result_revision") out
+    with_options(; strict, use_model_constants, marking, marking_from) do o
+        @call gamut_exchange_prepare_request_with (Ptr{Cvoid}, Ptr{Cvoid}, Ptr{Int64}, Int64, Cstring, Int64, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) c query r length(r) cs(result_id) int64(result_revision, "result_revision") o out
+    end
     return Request(out[])
 end
-prepare_request(f::Function, c::Contract, query::Study, rows, result_id, result_revision) =
-    with(f, prepare_request(c, query, rows, result_id, result_revision))
+prepare_request(f::Function, c::Contract, query::Study, rows, result_id, result_revision; use_model_constants=false, strict=false, marking=nothing, marking_from=nothing) =
+    with(f, prepare_request(c, query, rows, result_id, result_revision; use_model_constants, strict, marking, marking_from))
 
 # --- requests -----------------------------------------------------------------------------
 
@@ -1436,20 +1756,40 @@ A view of the selected study: the requested rows in order, each input with
 the contract's declaration and the query's values, the supports, axes and
 labels they use, and the contract's constants. Read-only, without identity.
 """
-inputs(r::Request) = Study(load(r).inputs, r)
+inputs(r::Request) = @held r Study(load(r).inputs, r)
+
+"""
+    remarks(request)
+
+What to look at, a sentence each. First what `use_model_constants` accepted: a constant,
+or a support or axis of a result, that is another in the query. Then inputs
+outside the contract's bounds, and descriptions and reference shapes that differ.
+Last, how many of the requested rows have each category of the query's status label.
+"""
+function remarks(r::Request)
+    out = String[]
+    while true
+        remark = @held r begin
+            p = ccall(GamutFile.sym(:gamut_exchange_request_remark), Ptr{UInt8}, (Ptr{Cvoid}, Int64), live(r), length(out))
+            p == C_NULL ? nothing : unsafe_string(p)
+        end
+        remark === nothing && return out
+        push!(out, remark)
+    end
+end
 
 """    rows(request)    The requested row IDs in the requested order."""
-rows(r::Request) = GC.@preserve r (v = load(r); copied(v.rows, v.n_rows))
+rows(r::Request) = @held r (v = load(r); copied(v.rows, v.n_rows))
 
-model(r::Request) = GC.@preserve r (v = load(r); (unsafe_string(v.model_id), v.model_revision))
-query(r::Request) = GC.@preserve r (v = load(r); (unsafe_string(v.query_id), v.query_revision))
-result(r::Request) = GC.@preserve r (v = load(r); (unsafe_string(v.result_id), v.result_revision))
+model(r::Request) = @held r (v = load(r); (unsafe_string(v.model_id), v.model_revision))
+query(r::Request) = @held r (v = load(r); (unsafe_string(v.query_id), v.query_revision))
+result(r::Request) = @held r (v = load(r); (unsafe_string(v.result_id), v.result_revision))
 
 """    expected(request)    Each result in the contract layout's order, as an answer declares it."""
 function expected(r::Request)
-    GC.@preserve r begin
+    out = @held r begin
         v = load(r)
-        out = map(1:v.n_answers) do k
+        map(1:v.n_answers) do k
             a = unsafe_load(v.answers, k)
             dims = Tuple{String,String,Int64}[(ROLES[Int(d.role)], unsafe_string(d.name), d.extent)
                                               for d in (unsafe_load(a.dimensions, j) for j in 1:a.rank)]
@@ -1461,14 +1801,14 @@ function expected(r::Request)
 end
 
 """
-    publish(request, rows, answers, path)
+    publish(request, rows, answers, path; compression=nothing)
 
 Publishes one `Answer` per result, in any order, for the request's
 rows in its order, with an attribution naming both sources and every
 binding. Returns the core's notice after publication. A refusal publishes
 nothing and leaves the request as it was, to answer again.
 """
-function publish(r::Request, rows, answers, path::AbstractString)
+function publish(r::Request, rows, answers, path::AbstractString; compression=nothing)
     ids = ids_of(rows, "row IDs")
     answers isa Union{AbstractVector,Tuple} ||
         throw(GamutError("", "answers: a vector of Answer values is required, not $(typeof(answers))"))
@@ -1499,8 +1839,10 @@ function publish(r::Request, rows, answers, path::AbstractString)
                              length(dimensions), isempty(entities) ? C_NULL : pointer(entities),
                              length(entities), DTYPE[T], length(buf), pointer(buf)))
     end
-    err = GC.@preserve keep given begin
-        @call gamut_exchange_publish_prediction (Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{CAnswer}, Int64, Cstring) r ids length(ids) given length(given) cs(path)
+    err = with_options(; compression) do o
+        GC.@preserve keep given begin
+            @call gamut_exchange_publish_prediction_with (Ptr{Cvoid}, Ptr{Int64}, Int64, Ptr{CAnswer}, Int64, Cstring, Ptr{Cvoid}) r ids length(ids) given length(given) cs(path) o
+        end
     end
     return notice(err)
 end

@@ -23,21 +23,20 @@ libraries for Python, MATLAB, Julia, C++, C and Rust.
 
 ---
 
-Gamut is an open file format for exchanging engineering studies and models
-with their definitions intact. Study files describe runs, parameters,
-results, units and relationships, including fields on shared or varying
-meshes. Those definitions travel with the data, so another person or tool
-can inspect the study without reconstructing its meaning from filenames
-and separate notes.
+Gamut is an open file format for sharing simulation results, experimental
+data and models. A study identifies each run, gives quantities their units
+and can name the coordinate frame or mesh they use. The next engineer can
+read these definitions directly from the file.
 
 Libraries for Python, MATLAB, Julia, C++, C and Rust use one core to read
 and write the format, so each reads what another wrote, value for value.
-A model file holds its interface and state as data. You can inspect the
-inputs, outputs and units without the model software. To predict, your
-application supplies an evaluator for the recorded type. Gamut checks
-the inputs and answers and writes the predictions as an ordinary study.
-The [model example](https://github.com/bijective-systems-org/gamut/blob/main/docs/guide/07-models.md) shares one fit across five
-languages.
+
+A model file declares the inputs, outputs and units. Anyone can inspect
+these and any stored parameters. Making a prediction requires an
+evaluator for the declared model type. Gamut checks the inputs and
+answers against the interface and writes the prediction as a new study.
+[Compare a prediction with a measurement](https://bijective-systems-org.github.io/gamut/guide/compare.html)
+or [use one fit across five languages](https://github.com/bijective-systems-org/gamut/blob/main/docs/guide/07-models.md).
 
 <p align="center">
   <picture>
@@ -56,58 +55,79 @@ either format. They leave the file unchanged and run no model.
 [Read the report](https://bijective-systems-org.github.io/gamut/inspect.html)
 or [write your first study](#first-file).
 
-## Which format fits the study?
-
-Gamut 3.0 includes both formats in one installation.
-
-- Use [`gamut/1`](https://github.com/bijective-systems-org/gamut/blob/main/SPEC.md) for run tables and studies with up to one mesh
-  per run. This is the default. It supports appending rows, compression
-  and reading selected parts of large fields.
-- Choose [`gamut/2`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md) to put several
-  supports on a row. A pressure field can live on wing cells, a temperature
-  field on probe sites and a spectrum on a frequency axis without a mesh.
-  A model can take fields and scalars together. A prediction records the
-  model and query revisions its producer names.
-
-Both formats carry units and distribution markings. Applications convert
-units and decide how to handle a marking. Gamut 3.0 reads a `gamut/2`
-study into memory and stores it uncompressed. Check the
-[limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits) before choosing it for
-large campaigns. Opening a file leaves its format unchanged.
-
 ## First file
 
-Install with `python -m pip install bijective-gamut`. This example
-writes one input and one result for each of three runs.
+The examples here use **Gamut 3.1 or later**. Install the Python package
+with `python -m pip install bijective-gamut`. For an earlier version, use
+the examples from the [matching release](https://github.com/bijective-systems-org/gamut/releases).
+
+This example writes one input and one result for each of three runs,
+prints what the file holds and reads the result back.
 
 ```python
 import gamut
 
-# Values at the same position belong to the same run.
-alpha = [0.0, 2.0, 4.0]
-cl = [0.0, 0.22, 0.44]
-
-with gamut.create(
-    "first.gamut",
-    writer="example sweep",
-    parameters={"alpha": {"units": "degree", "role": "condition"}},
-    scalars={"cl": "1"},
-) as study:
-    study.add_runs({"alpha": alpha, "cl": cl})
+with gamut.create("first.gamut", source="example sweep",
+                  inputs={"alpha": {"units": "degree", "role": "condition"}},
+                  results={"cl": "1"}) as study:
+    for alpha, cl in ((0.0, 0.0), (2.0, 0.22), (4.0, 0.44)):
+        study.add_run({"alpha": alpha, "cl": cl})
 
 with gamut.open("first.gamut") as study:
-    lift = study.get_scalar("cl")
+    print(study)
+    lift = study.values("cl")
 
 print("cl:", " ".join(f"{value:.2f}" for value in lift))
 ```
 
 ```text
+Study 'first.gamut' (gamut/2)
+  rows      3, IDs 0, 1, 2
+  inputs    alpha  degree  one per row, condition
+  results   cl     1       one per row
+  source    example sweep
 cl: 0.00 0.22 0.44
 ```
 
 [First file](https://bijective-systems-org.github.io/gamut/first-file.html)
 shows how to inspect and validate the file and runs the same example in
 MATLAB, Julia, C++ and Rust.
+
+## A field on a mesh
+
+A run can bring a mesh with values at its nodes or in its cells, as arrays or
+as a PyVista mesh. Here `points` and `cells` are arrays, and `solve` stands for
+the solver. One mesh is declared for all runs, and stored once:
+
+```python
+ring = gamut.Mesh(points, cells, point_data={"surface": surface})
+with gamut.create("cylinder.gamut", source="example sweep",
+                  inputs={"gamma": {"units": "m2 s-1", "role": "condition"}},
+                  results={"cp": {"units": "1", "at": "node"}},
+                  mesh_labels={"surface": {"at": "node", "categories": ["field", "wall"]}},
+                  meshes={"mesh": "m"}) as study:
+    for gamma in np.linspace(0.0, 3.5, 8):
+        study.add_run({"gamma": gamma, "cp": solve(gamma)}, mesh=ring)
+```
+
+With PyVista installed, this plots the fifth run:
+
+```python
+import gamut
+
+with gamut.open("cylinder.gamut") as study:
+    ring = study.mesh(row=4).to_pyvista()
+
+ring.plot(scalars="cp", cpos="xy")
+```
+
+[One mesh](https://bijective-systems-org.github.io/gamut/guide/02-one-mesh.html)
+has the whole program and the plot.
+
+New studies use `gamut/2`. A run can have several meshes, values over
+frequency and a reason for each missing value. You can still open
+`gamut/1` files. For an older reader, choose
+[`format="gamut/1"`](https://bijective-systems-org.github.io/gamut/concepts/formats.html).
 
 For a full study, see the
 [capsule aeroheating dataset](https://huggingface.co/datasets/bijective/capsule-aeroheating).
@@ -141,9 +161,9 @@ another approach is faster.
 |---|---|
 | Python 3.11 or later | `pip install bijective-gamut` |
 | MATLAB R2023b or later | open `Gamut.mltbx` from the [latest release](https://github.com/bijective-systems-org/gamut/releases/latest) |
-| Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.0.2")`, with `GAMUT_LIBRARY` set to the 3.0.2 library file |
-| C++ and C | Extract the `gamut-core-3.0.2` archive for your platform from the [release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.0.2), or build and install with CMake. Then use `find_package(gamut 3.0 REQUIRED)` and link `gamut::gamut`. Include `gamut/gamut.hpp` (C++17) or `gamut/gamut.h` (C) |
-| Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.0.2" }`, with `GAMUT_LIB_DIR` set to the 3.0.2 archive's `lib/` directory |
+| Julia 1.10 or later | `Pkg.add(url="https://github.com/bijective-systems-org/gamut", subdir="julia", rev="v3.1.0")`, with `GAMUT_LIBRARY` set to the 3.1.0 library file |
+| C++ and C | Extract the `gamut-core-3.1.0` archive for your platform from the [release](https://github.com/bijective-systems-org/gamut/releases/tag/v3.1.0), or build and install with CMake. Link `gamut::gamut`. For the study headers `gamut/study.hpp` (C++17) or `gamut/study.h` (C), use a core from 3.1 or later and `find_package(gamut 3.1 REQUIRED)` |
+| Rust 1.70 or later | `bijective-gamut = { git = "https://github.com/bijective-systems-org/gamut", tag = "v3.1.0" }`, with `GAMUT_LIB_DIR` set to the 3.1.0 archive's `lib/` directory |
 
 In Python, install `bijective-gamut`, then `import gamut`; the PyPI project
 named `gamut` is a different package. [Installing](https://bijective-systems-org.github.io/gamut/install.html) has
@@ -153,7 +173,12 @@ agents a plain-text overview.
 ## Moving to Gamut 3
 
 The [migration notes](https://github.com/bijective-systems-org/gamut/blob/main/CHANGELOG.md) cover changes to the model interface
-and the removal of unit conversion. For an existing file, the native
+and the removal of unit conversion. Gamut 3.1 reads files written by 3.0.
+Before updating a program, check [what changed for existing programs](https://github.com/bijective-systems-org/gamut/blob/main/CHANGELOG.md#what-changed-for-existing-programs).
+See [Earlier calls](https://bijective-systems-org.github.io/gamut/reference/earlier-calls.html)
+to match each call to its counterpart in the new study interface.
+
+For an existing file, the native
 [`exchange_migrate` tool](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md) reports what
 can be represented before writing a separate file. Keep the original.
 

@@ -8,6 +8,7 @@
 // select rows by ID and spans of the other dimensions, keeping values and
 // reasons together and refusing a bad selection without writing anything.
 // Files are broken with plain HDF5 calls, as exchange_tests does.
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -29,6 +30,7 @@
 #include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -329,8 +331,8 @@ void test_builder_rules() {
     return c;
   };
 
-  // Codes: 0 to 4 only, netCDF's ubyte fill value among those refused.
-  CHECK(add({1, 2, kNan, 4, 5, 6}, hole(2, 5)) == "X12");
+  // Codes: 0 to 5 only, netCDF's ubyte fill value among those refused.
+  CHECK(add({1, 2, kNan, 4, 5, 6}, hole(2, 6)) == "X12");
   CHECK(std::string(err.path) == "quantity/q");
   CHECK(add({1, 2, kNan, 4, 5, 6}, hole(2, 255)) == "X12");
   // A missing value is NaN, never a number, an infinity or the fill value.
@@ -392,7 +394,8 @@ std::string broken(const std::string& source, const std::string& name,
 std::string opened(const std::string& path, std::string* where = nullptr) {
   gamut_error err;
   gamut_exchange* s = nullptr;
-  const int status = gamut_exchange_open(path.c_str(), &s, &err);
+  const int status = gamut_exchange_open(path.c_str(), &s, &err) != 0
+                         ? 1 : gamut_exchange_validate(s, &err);
   gamut_exchange_release(s);
   if (where != nullptr) *where = status == 0 ? std::string() : std::string(err.path);
   return outcome(status, err);
@@ -491,13 +494,14 @@ bool remove_dataset(hid_t f, const char* name, const std::vector<const char*>& s
 }
 
 void test_wire() {
+  const gamut_test::Writing old("3.0");
   gamut_error err;
   const std::string good = file("missing_source.nc");
   CHECK(gamut_exchange_create(fixture().get(), good.c_str(), &err) == 0);
   std::string where;
   CHECK(opened(broken(good, "missing_copy.nc", [](hid_t) { return true; })) == "ok");
 
-  // Codes outside 0 to 4, netCDF's ubyte fill value among them; 4 beside
+  // Codes outside 0 to 4, that of version 3.1 and netCDF's ubyte fill value among them; 4 beside
   // a NaN is another valid reason.
   CHECK(opened(broken(good, "code_7.nc", [](hid_t f) {
           return edit_code(f, "/gamut_reason_stress", 5, 7);
@@ -726,12 +730,13 @@ void test_append() {
 // sites: each row costs 8 bytes of row ID, 256 of values and, masked, 32 of
 // reasons.
 void test_reason_bytes() {
+  const gamut_test::Writing old("3.0");
   namespace ex = gamut_core::exchange;
   ex::Study node;
   ex::Support mesh;
   mesh.name = "mesh";
   mesh.units = "m";
-  mesh.site_ids.resize(32);
+  mesh.site_ids.edit().resize(32);
   node.supports.push_back(mesh);
   ex::Quantity q;
   q.name = "temp";
@@ -815,6 +820,7 @@ Study eval_study(const char* file_id, int64_t revision, const std::vector<int64_
 }
 
 void test_evaluate() {
+  const gamut_test::Writing old("3.0");
   gamut_error err;
   const std::string model_path = file("model.nc");
   const gamut_test::OneOperation op{"conduct", "test.temp/1", {"temp_left"}, {"temp_right"},
@@ -1025,8 +1031,11 @@ void check_block_refusals(const gamut_exchange* s) {
         s, index, rows, n_rows, spans, n_spans, extents.data(), extents_room, values.data(),
         values_room, reasons_room < 0 ? nullptr : reasons.data(), reasons_room, &n, &missing,
         &err);
-    CHECK(status == 0 || (extents == std::vector<int64_t>(4, -7) &&
-                          values == std::vector<double>(72, -7.0) && reasons == Codes(72, 9) &&
+    // A value refused as it was read leaves no value: NaN and code 0.
+    const bool held = values == std::vector<double>(72, -7.0) && reasons == Codes(72, 9);
+    const bool none = std::all_of(values.begin(), values.end(),
+                                  [](double v) { return v == -7.0 || std::isnan(v); });
+    CHECK(status == 0 || (extents == std::vector<int64_t>(4, -7) && (held || none) &&
                           n == -7 && missing == -7));
     return outcome(status, err);
   };
@@ -1197,7 +1206,7 @@ void test_unspecified() {
   const double finite[] = {1, 2, 3};
   const double infinite[] = {1, kInf, 3};
   const int64_t ints[] = {1, 2, 3};
-  CHECK(typed(s, "q", GAMUT_FLOAT64, f64, {0, 5, 0}) == "X12");
+  CHECK(typed(s, "q", GAMUT_FLOAT64, f64, {0, 6, 0}) == "X12");
   CHECK(typed(s, "q", GAMUT_FLOAT64, f64, {0, 255, 0}) == "X12");
   CHECK(typed(s, "q", GAMUT_FLOAT64, finite, c64) == "X12");
   CHECK(typed(s, "q", GAMUT_FLOAT64, infinite, c64) == "X12");
@@ -1225,10 +1234,10 @@ void test_unspecified() {
   CHECK(n == 3 && missing == 1 && r32 == c32 && same_bits(v32, f32, 3));
   CHECK(same(data_of(read.get(), "complete"), Values{{1, 2, 3}, Codes(3, 0)}));
 
-  // A reader refuses the unknown code 5. It accepts 2 as a different
+  // A reader refuses the unknown code 6. It accepts 2 as a different
   // declaration and must report it exactly as written.
-  CHECK(opened(broken(path, "unspecified_5.nc", [](hid_t f) {
-          return edit_code(f, "/gamut_reason_f64", 1, 5);
+  CHECK(opened(broken(path, "unspecified_6.nc", [](hid_t f) {
+          return edit_code(f, "/gamut_reason_f64", 1, 6);
         })) == "X12");
   const Study failed = open_study(broken(path, "unspecified_2.nc", [](hid_t f) {
     return edit_code(f, "/gamut_reason_f64", 1, GAMUT_EXCHANGE_FAILED);

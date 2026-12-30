@@ -28,6 +28,7 @@
 #include "gamut/exchange.h"
 #include "one_operation.hpp"
 #include "scratch_dir.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -221,7 +222,8 @@ Study open_study(const std::string& path) {
 std::string opened_study(const std::string& path, std::string* where = nullptr) {
   gamut_error err;
   gamut_exchange* s = nullptr;
-  const int status = gamut_exchange_open(path.c_str(), &s, &err);
+  const int status = gamut_exchange_open(path.c_str(), &s, &err) != 0
+                         ? 1 : gamut_exchange_validate(s, &err);
   gamut_exchange_release(s);
   if (where != nullptr) *where = err.path;
   return outcome(status, err);
@@ -559,7 +561,8 @@ void test_public_notes() {
   CHECK(gamut_exchange_set_notes(layout.get(), entries, 2, &err) != 0);
   CHECK(gamut_exchange_set_notes(layout.get(), nullptr, 1, &err) != 0);
   CHECK(gamut_exchange_set_notes(layout.get(), nullptr, -1, &err) != 0);
-  CHECK(gamut_exchange_set_notes(layout.get(), &label, 1025, &err) != 0);
+  // More than any version takes, so the count is refused before a note is read.
+  CHECK(gamut_exchange_set_notes(layout.get(), &label, 65535 - 64 + 1, &err) != 0);
   CHECK(notes_of(layout.get()) == 1);
   int kind = -1;
   char key[16] = "key", text[16] = "text";
@@ -733,9 +736,10 @@ void test_widths() {
   CHECK(gamut_exchange_support_sites_nd(v->layout, on_right, d, ids, 2, points, 6, &err) == 0);
   CHECK(ids[1] == 5 && points[5] == 6);
 
-  // Only the input comes from the query. Turned around, the same change to
-  // z is a disagreement in the input; so is another width of left.
-  CHECK(prepare(c.get(), make(one, 7, 1).get(), {row}).outcome == "ok");
+  // The query states another support of the result than the model, which is
+  // not passed over (the option use_model_constants does). Turned around, the same
+  // change to z is a disagreement in the input; so is another width of left.
+  CHECK(prepare(c.get(), make(one, 7, 1).get(), {row}).outcome == "P2");
   ContractArgs reverse;
   reverse.op.inputs = {"flux_right"};
   reverse.op.results = {"temp_left"};
@@ -759,8 +763,8 @@ void test_widths() {
   p = prepare(component.get(), make(one, 6, 1).get(), {row});
   CHECK(p.outcome == "P2" && p.where == "quantity/flux_right");
 
-  // Cells are part of a support: the input's gains none in the query; the
-  // result's is not read there.
+  // Cells are part of a support: neither the input's nor the result's gains
+  // any in the query.
   const int64_t cell = 12, offsets[] = {0, 1};
   const uint8_t vertex = 1;
   const auto meshed = [&](const char* support, const int64_t* node) {
@@ -771,7 +775,7 @@ void test_widths() {
   };
   p = prepare(c.get(), meshed("left", &left).get(), {row});
   CHECK(p.outcome == "P2" && p.where == "support/left");
-  CHECK(prepare(c.get(), meshed("right", right).get(), {row}).outcome == "ok");
+  CHECK(prepare(c.get(), meshed("right", right).get(), {row}).outcome == "P2");
 
   // The prediction keeps each support's width, and no builder adds cells.
   p = checked_request(c.get(), make(one, 6, 1).get(), {row});
@@ -793,10 +797,11 @@ void test_widths() {
 // What the C interface decides of a contract it is given, each count before
 // its array is read. A few of the core's rules, reached through it.
 void test_contract_refusals() {
+  const gamut_test::Writing old("3.0");
   const Study layout = build(Spec());
   std::string where;
 
-  // The identity is given apart from the layout, which has none of its own.
+  // The identity is given apart from the layout, whose own is not the model's.
   ContractArgs a;
   a.id = nullptr;
   CHECK(create(layout.get(), a, "no_id.nc", &where) == "M5");
@@ -809,7 +814,7 @@ void test_contract_refusals() {
   Spec identified;
   identified.file_id = "layout";
   identified.revision = 1;
-  CHECK(create(build(identified).get(), ContractArgs(), "identified.nc") == "error");
+  CHECK(create(build(identified).get(), ContractArgs(), "identified.nc") == "ok");
 
   // A layout holds no observation; a type is 1 to 255 bytes of UTF-8.
   Spec observed;
@@ -945,8 +950,10 @@ void test_contract_file_rules() {
     });
   };
   CHECK(opened_contract(unstored("data_at_limit.nc", "abcdef")) == "X5");
-  CHECK(opened_contract(unstored("data_past_limit.nc", "abcdefg"), &where) == "X11");
-  CHECK(where == "gamut_operators/conduct/data/w");
+  if (gamut_test::g_for_3_0) {
+    CHECK(opened_contract(unstored("data_past_limit.nc", "abcdefg"), &where) == "X11");
+    CHECK(where == "gamut_operators/conduct/data/w");
+  }
 
   // M1 and X2: what the file holds.
   const std::string unlabeled = broken(
@@ -1093,14 +1100,14 @@ void test_prediction() {
   const Prepared single = checked_request(c.get(), built.get(), {kBig});
   if (single.request != nullptr) CHECK(inputs_of(single.request.get()).rows.size() == 1);
 
-  // A received prediction holds no note and is apart from its sources.
+  // A received prediction can hold words from version 3.1 on, and is apart from its sources.
   const std::string source = file("result.nc");
   CHECK(opened_study(broken(source, "prediction_keyed_note.nc", [](hid_t f) {
           return text_attr(f, "/", "gamut_note_extra", "data");
-        })) == "P7");
+        })) == (gamut_test::g_for_3_0 ? "P7" : "ok"));
   CHECK(opened_study(broken(source, "prediction_note.nc", [](hid_t f) {
           return text_attr(f, "/", "note", "extra");
-        })) == "P7");
+        })) == (gamut_test::g_for_3_0 ? "P7" : "ok"));
   CHECK(opened_study(broken(source, "own_model.nc", [](hid_t f) {
           return text_attr(f, "/", "gamut_model_id", "forecast");
         })) == "P5");
@@ -1204,9 +1211,11 @@ void test_answer_refusals() {
   CHECK(direct(ids, -1, sites, 2, values, 4) == "error");
   CHECK(direct(ids, 2, sites, -1, values, 4) == "error");
   CHECK(direct(ids, 2, sites, 2, values, -1) == "error");
-  CHECK(direct(ids, kTooManyRows, sites, 2, values, 4) == "X11");
-  CHECK(direct(ids, 2, sites, kTooManyRows, values, 4) == "X11");
-  CHECK(direct(ids, 2, sites, 2, nullptr, kTooManyValues) == "X11");
+  // Not what was asked for, whatever version the file will have.
+  const char* over = "P9";
+  CHECK(direct(ids, kTooManyRows, sites, 2, values, 4) == over);
+  CHECK(direct(ids, 2, sites, kTooManyRows, values, 4) == over);
+  CHECK(direct(ids, 2, sites, 2, nullptr, kTooManyValues) == over);
   // A size mismatch is knowable before reading even the first ID.
   CHECK(direct(nullptr, 3, sites, 2, values, 4) == "P9");
   CHECK(direct(ids, 2, nullptr, 3, values, 4) == "P9");
@@ -1359,7 +1368,7 @@ void test_request_refusals() {
   const int64_t row = 10;
   gamut_exchange_request* out = nullptr;
   CHECK(outcome(gamut_exchange_prepare_request(c.get(), query.get(), &row, kTooManyRows,
-                                               "forecast", 1, &out, &err), err) == "X11");
+                                               "forecast", 1, &out, &err), err) == (gamut_test::g_for_3_0 ? "X11" : "P3"));
   CHECK(out == nullptr);
   CHECK(outcome(gamut_exchange_prepare_request(c.get(), query.get(), &row, -1, "forecast", 1,
                                                &out, &err), err) == "error");
@@ -1424,6 +1433,7 @@ void test_distinct_sources() {
 // read. A result on an axis brings the axis into the prediction, which no
 // builder or edited file then extends.
 void test_fixed_axes() {
+  const gamut_test::Writing old("3.0");
   std::string where;
   CHECK(create(build(Spec()).get(), ContractArgs(), "plain_fields.nc") == "ok");
   Spec on_axis;

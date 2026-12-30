@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include <zlib.h>
+
 #include "chunk.hpp"
 #include "h5.hpp"
 #include "gamut/gamut.h"
@@ -208,7 +210,7 @@ void test_capi_basics() {
   const double one = 1.0;
   const int64_t shape[] = {1};
   CHECK(gamut_tree_set_array(tree, "dense/bias", GAMUT_FLOAT64, &one, 1, 0, shape, &e) != 0);
-  CHECK(std::strcmp(e.message, "dense/bias: an array has 1 to 8 axes, and 0 were given") == 0);
+  CHECK(std::strcmp(e.message, "dense/bias: an array has 1 to 32 axes, and 0 were given") == 0);
   gamut_tree_free(tree);
 }
 
@@ -553,6 +555,27 @@ void test_create_preserves_existing_file() {
 
 }  // namespace
 
+// A chunk that is not full is a zlib stream of its shuffled bytes, whatever it holds.
+void test_stored_quickly() {
+  using gamut_core::internal::stored_quickly;
+  for (const std::size_t item : {std::size_t{1}, std::size_t{4}, std::size_t{8}}) {
+    for (const std::size_t n : {std::size_t{1}, std::size_t{2}, std::size_t{11}, std::size_t{300}, std::size_t{4096}, std::size_t{70000}}) {
+      for (const std::size_t room : {std::size_t{1}, n / 2 + 1, n > 12 ? n - 12 : n, n}) {
+        const std::size_t used = room > 1 ? room - 1 : room;
+        std::vector<unsigned char> data(used * item), want(n * item, 0), got(n * item);
+        for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<unsigned char>(i * 31 + i / 7);
+        for (std::size_t i = 0; i < used; ++i) {
+          for (std::size_t b = 0; b < item; ++b) want[b * n + i] = data[i * item + b];
+        }
+        const auto c = stored_quickly(data.data(), data.size(), room * item, n * item, item, item > 1);
+        uLongf size = static_cast<uLongf>(got.size());
+        CHECK(uncompress(got.data(), &size, c.data(), static_cast<uLong>(c.size())) == Z_OK && size == got.size() && got == want);
+        CHECK(c.size() == stored_quickly(data.data(), item, room * item, n * item, item, item > 1).size());
+      }
+    }
+  }
+}
+
 int main() {
   const std::vector<std::pair<const char*, std::function<void()>>> tests = {
       {"selection", test_selection},
@@ -560,6 +583,7 @@ int main() {
       {"sha256", test_sha256_support_id_example},
       {"names", test_names},
       {"leading_chunk", test_leading_chunk},
+      {"stored_quickly", test_stored_quickly},
       {"concept_paths", test_concept_paths},
       {"format_f64", test_format_f64},
       {"comma_locale", test_numbers_in_a_comma_locale},

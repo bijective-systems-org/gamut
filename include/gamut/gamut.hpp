@@ -483,7 +483,8 @@ class Study {
   // "table", "shared" or "changing".
   std::string type() const { return info("type"); }
   // group: "parameters", "arrays", "labels", "scalars", "constants",
-  // "node_fields", "cell_fields", "node_labels", "cell_labels".
+  // "node_fields", "cell_fields", "node_labels", "cell_labels".  By alphabet: the order
+  // in which a model reads its inputs is that of OpenStudy::names("inputs").
   std::vector<std::string> names(const std::string& group) const {
     gamut_error e{};
     detail::Strings s;
@@ -790,7 +791,8 @@ inline Study open(const std::string& path, const std::string& mode, int threads)
   return s;
 }
 
-// Adds src's runs to dst; returns how many.  A marked source whose
+// Adds src's runs to dst and returns how many. In gamut/2, one revision
+// keeps the distinct row IDs and the common marking. In gamut/1 a marked source whose
 // marking is not dst's is refused (E27); with `marking`, the caller states
 // the result's marking, which dst then carries.
 inline int64_t append(const std::string& dst, const std::string& src) {

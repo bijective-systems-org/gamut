@@ -6,6 +6,8 @@
 
 #include <string>
 
+#include "storage.hpp"
+
 namespace gamut_core {
 namespace exchange {
 
@@ -18,6 +20,15 @@ enum class ReaderKind { LegacyData, LegacyModel, Study, Contract };
 // the retired draft marker gamut_draft is refused (X1). Reads the root
 // once, leaving dataset contents and nested groups to the selected reader.
 ReaderKind identify(const std::string& path);
+ReaderKind identify(const std::string& path, const ReadOptions& options);
+
+// Whether the root of the file says that it is gamut/2; false for one that cannot
+// be read. No marking notice.
+bool declares_exchange(const std::string& path);
+// Check every value within the reader's budget and return the first rule broken, if any.
+// If valid, a reader advisory may still apply.
+std::optional<Error> first_error(const std::string& path, std::optional<Error>& warning,
+                                 std::uint64_t memory = default_memory());
 
 }  // namespace exchange
 }  // namespace gamut_core

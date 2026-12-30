@@ -13,9 +13,9 @@ convention.
 
 ## The layout
 
-The run table is at the root: one dataset per parameter, label and
-scalar, each over the `row` dimension, with its role and, but for a
-label, its units as attributes; an array is rows × its length, its values
+The run table is at the root: one dataset per input, label and result
+with one value per run, each over the `row` dimension, with its role and, but for a
+label, its units as attributes; an input with several values is rows × its length, its values
 along a dimension of its own. A label stores its codes there and its
 names under `categories`; a constant is a dataset of one value. A mesh is the group `mesh`, holding the coordinates, the
 cells in VTK's arrays (types, offsets, connectivity), the mesh labels,
@@ -50,22 +50,22 @@ against 0.49 MB written at once and 32 MB without. `write_copy` brings
 such a file back to 0.49 MB.
 
 Results and coordinates are stored at the precision they were given,
-float32 or float64, and converted only when asked; parameters are float64,
+float32 or float64, and converted only when asked; inputs are float64,
 or int64 for counts. A writer may round a result's mantissa to
 fewer bits, recording how many it kept as netCDF-C does for the same
 algorithm; it is off by default.
 
-A `gamut/2` file is stored differently: its values are uncompressed and
-it is written and read whole, so rows are added by writing a new file
-([exchanging studies](../guide/exchange.md)).
+A `gamut/2` file of version 3.1 is stored in the same way, at gzip level 4,
+with a checksum for each chunk. Rows and results are added by writing a new
+file ([add runs or results](../guide/exchange.md)).
 
 ## When a write fails
 
-Every check of a batch's own data is made before its first write, so a
-batch refused for its data adds nothing and changes no run (opening a file
+Every check of a run's own data is made before its first write, so a
+run refused for its data adds nothing and changes no run (opening a file
 to append and closing it can still change its bytes and metadata). HDF5
-does not keep a file consistent on disk while it is written, so runs are
-appended to a copy beside the file that replaces it when the file closes:
+does not keep a file consistent on disk while it is written, so runs added
+to an existing file go to a copy beside the file that replaces it when the file closes:
 a write that fails (a full disk) or a writer stopped partway loses that
 session's runs and leaves the file as it was.
 

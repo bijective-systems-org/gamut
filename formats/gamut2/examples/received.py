@@ -3,7 +3,7 @@
     python received.py FILE
 
 Use the installed gamut package and small, trusted local files.
-Gamut checks the whole file. The report omits observations and operator
+Gamut checks the whole file first. The report omits observations and operator
 data. The script exits 0 after the report and 1 for a file it cannot
 inspect, including gamut/1.
 """
@@ -22,7 +22,10 @@ try:
         sys.exit("A gamut/1 file. Open it with gamut.open.")
     if reader not in (exchange.STUDY, exchange.CONTRACT):
         sys.exit(f"This package has no reader for code {reader}.")
-    opened = (exchange.open_study if reader == exchange.STUDY else exchange.open_contract)(path)
+    if reader == exchange.STUDY:
+        opened = exchange.open_study(path, check="all")   # every value, before the report
+    else:
+        opened = exchange.open_contract(path)
 except exchange.ExchangeError as e:
     sys.exit(f"Stopped. {e}")
 

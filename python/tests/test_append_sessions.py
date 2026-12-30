@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import textwrap
-import threading
 import time
 import warnings
 
@@ -194,7 +193,7 @@ def replaced_by_its_twin(p):
     was = os.stat(p)
     shutil.copy2(p, p + ".new")
     with h5py.File(p + ".new", "r+") as f:
-        f["cl"][0] = 41.0
+        h5py.h5a.open(f.id, b"writer").write(np.array(b"u", h5py.string_dtype("utf-8", 1)))
     os.utime(p + ".new", ns=(was.st_atime_ns, was.st_mtime_ns))
     assert os.stat(p + ".new").st_size == was.st_size
     os.replace(p + ".new", p)
@@ -205,7 +204,7 @@ def changed_in_place(p):
     size = os.path.getsize(p)
     time.sleep(0.05)                              # longer than a step of the file's clock
     with h5py.File(p, "r+", locking=False) as f:
-        f["cl"][0] = 42.0
+        h5py.h5a.open(f.id, b"writer").write(np.array(b"u", h5py.string_dtype("utf-8", 1)))
     assert os.path.getsize(p) == size
 
 
@@ -216,6 +215,8 @@ CHANGES = [replaced_by_another, replaced_by_an_append_without_the_lock, changed_
 def test_a_file_changed_while_it_is_appended_to_is_kept(tmp_path, change):
     p = str(tmp_path / "f.gamut")
     table(p, 2)
+    with pytest.importorskip("h5py").File(p, "r+"):
+        pass                                      # its size is from here on what h5py leaves
     s = gamut.open(p, mode="a")
     s.add_run({"a": 9.0, "member": "m0", "cl": 9.0})
     change(p)
@@ -412,42 +413,3 @@ def test_a_link_to_the_file_is_followed_and_a_new_link_is_not(tmp_path):
         os.remove(link)
         os.symlink(str(tmp_path / "g.gamut"), link)
     assert values(p) == [0.0, 1.0, 9.0, 8.0] and values(link) == [0.0]
-
-
-@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc")
-def test_a_file_replaced_while_its_bytes_are_compared_is_kept(tmp_path):
-    # A time that moved alone has the bytes read, which takes a while.
-    p, new = str(tmp_path / "b.gamut"), str(tmp_path / "new.gamut")
-    with gamut.create(p, writer="t", parameters={"a": "1"}, scalars={"cl": "1"}) as s:
-        s.add_runs({"a": np.random.default_rng(1).random(4_000_000), "cl": np.zeros(4_000_000)})
-    table(new, 5)
-    s = gamut.open(p, mode="a")
-    s.add_run({"a": 9.0, "cl": 9.0})
-    os.utime(p, (1.0, 1.0))
-    started = threading.Event()
-
-    def being_read():
-        for n in os.listdir("/proc/self/fd"):
-            try:
-                if os.readlink(f"/proc/self/fd/{n}") == p:
-                    return True
-            except OSError:
-                pass
-        return False
-
-    def replace():
-        started.set()
-        end = time.monotonic() + 60
-        while time.monotonic() < end:             # open twice in a row: not only to look at its time
-            if being_read() and not time.sleep(0.001) and being_read():
-                os.replace(new, p)
-                return
-
-    replacing = threading.Thread(target=replace)
-    replacing.start()
-    started.wait()
-    with pytest.raises(gamut.GamutError, match="replaced or changed"):
-        s.close()
-    replacing.join()
-    assert values(p) == [0.0, 1.0, 2.0, 3.0, 4.0]
-    assert len(beside(p, ".appended-")) == 1

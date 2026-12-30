@@ -1,50 +1,56 @@
-# A sweep on one mesh: eight runs written, a ninth added, then read.
+# Fields on one mesh shared by every run: eight runs written, a ninth
+# added, then read.
 #
-# Potential flow past a cylinder at nine values of circulation, on one ring
-# of quadrilaterals. The Python, MATLAB and C++ examples of this name are
-# the same program and print the same lines. Positions
-# (runs, nodes, cells) are 1-based; the node numbers inside cells stay
-# 0-based, as in VTK and every other language.
+# Flow past a cylinder with circulation (potential flow): every run uses the
+# same mesh, so node k is the same point in every run, and a field reads as
+# one block of runs x nodes. examples/02_one_mesh.py is the same program in
+# Python and prints the same lines. Positions count from 1, also those of the
+# points of a cell.
 using GamutFile
 using Printf
 
+# A ring of quadrilaterals around a unit cylinder: 48 points round, 12 out.
 n_theta, n_r = 48, 12
 theta = range(0, 2π; length=n_theta + 1)[1:end-1]
 radius = exp10.(range(0, log10(6); length=n_r))
-t = vec([θ for θ in theta, ρ in radius])                 # around each ring first
+t = vec([θ for θ in theta, ρ in radius])                # around each ring first
 r = vec([ρ for θ in theta, ρ in radius])
 points = hcat(r .* cos.(t), r .* sin.(t))
-quads = [[j * n_theta + i, j * n_theta + (i + 1) % n_theta,
-          (j + 1) * n_theta + (i + 1) % n_theta, (j + 1) * n_theta + i]
-         for i in 0:n_theta-1, j in 0:n_r-2]
-cells = (fill(UInt8(9), length(quads)),                  # VTK quadrilateral
-         collect(0:4:4 * length(quads)),
-         reduce(vcat, vec(quads)))
-surface = Int64.(1:length(t) .<= n_theta)                 # 1 ("wall") on the first ring
-solve(gamma) = 1 .- ((cos.(t) .* (1 .- 1 ./ r .^ 2)) .^ 2 .+           # stands for the solver
-                     (-sin.(t) .* (1 .+ 1 ./ r .^ 2) .+ gamma ./ (2π .* r)) .^ 2)
+node(i, j) = (j - 1) * n_theta + mod1(i, n_theta)
+quads = [[node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1)]
+         for i in 1:n_theta, j in 1:n_r-1]
+cells = (fill(9, length(quads)),                         # VTK type 9, a quadrilateral
+         1:4:4 * length(quads) + 1,                      # where each cell starts
+         reduce(vcat, vec(quads)))                       # the points of the cells
+surface = [k <= n_theta ? "wall" : "field" for k in eachindex(t)]     # the first ring is the wall
 
-GamutFile.create("cylinder.gamut"; writer="example sweep", mesh="shared", per="fixed",
-              coordinates=(units="m", axes=2),
-              parameters=Dict("gamma" => (units="m2 s-1", role="design")),
-              mesh_labels=Dict("surface" => (at="node", categories=["field", "wall"])),
-              fields=Dict("cp" => (units="1", at="node"))) do study
-    GamutFile.set_mesh!(study; points, cells, labels=Dict("surface" => surface))
-    for gamma in range(0, 3.5; length=8)
-        GamutFile.add_run!(study, Dict("gamma" => gamma); fields=Dict("cp" => solve(gamma)))
+# Stands for the solver: cp at every node for one value of circulation.
+function solve(gamma)
+    u_theta = -sin.(t) .* (1 .+ 1 ./ r .^ 2) .+ gamma ./ (2π .* r)
+    u_r = cos.(t) .* (1 .- 1 ./ r .^ 2)
+    return 1 .- (u_r .^ 2 .+ u_theta .^ 2)               # free stream speed 1
+end
+
+cylinder = GamutFile.Mesh(points, cells; point_data=(; surface))
+GamutFile.create("cylinder.gamut"; source="example sweep",
+                 inputs=(gamma=(units="m2 s-1", role="condition"),),
+                 results=(cp=(units="1", at="node"),),
+                 mesh_labels=(surface=(at="node", categories=["field", "wall"]),),
+                 meshes=(mesh="m",)) do study
+    for gamma in range(0.0, 3.5; length=8)
+        GamutFile.add_run!(study, (; gamma, cp=solve(gamma)); mesh=cylinder)
     end
 end
 
 GamutFile.open("cylinder.gamut"; mode="a") do study
-    GamutFile.add_run!(study, Dict("gamma" => 4.0); fields=Dict("cp" => solve(4.0)))
+    GamutFile.add_run!(study, (gamma=4.0, cp=solve(4.0)))
 end
 
 GamutFile.open("cylinder.gamut") do study
-    println(study.type, " mesh, ", study.row_count, " runs, ", size(GamutFile.get_points(study), 1), " nodes")
-    wall = findfirst(==("wall"), GamutFile.categories(study, "surface")) - 1   # the code that means "wall"
-    on_wall = findall(==(wall), vec(GamutFile.get_mesh_label(study, "surface")))
-    lowest = minimum(GamutFile.get_field(study, "cp"; nodes=on_wall); dims=2)  # runs × wall nodes; each run's lowest
+    println(study.n_rows, " runs, ", GamutFile.describe(study, "mesh").n_points, " nodes")
+    on_wall = GamutFile.values(study, "surface") .== "wall"          # true or false for each node
+    lowest = minimum(GamutFile.values(study, "cp"; nodes=on_wall); dims=2)   # runs x wall nodes; each run's lowest
     println("lowest cp on the wall, by run: ", join((@sprintf("%.2f", v) for v in lowest), " "))
-    top = GamutFile.get_field(study, "cp"; nodes=[13])                         # node 13, the top, in every run
+    top = GamutFile.values(study, "cp"; nodes=13)                    # node 13, the top, in every run
     println("cp at the top of the cylinder, run by run: ", join((@sprintf("%.2f", v) for v in top), " "))
 end

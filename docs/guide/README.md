@@ -2,7 +2,8 @@
 
 Start with [First file](../first-file.md) to write, read and inspect a
 three-run table. Continue with [Run tables](01-run-tables.md), which adds
-a second input and run status. Then pick the example that fits your study.
+a second input and run status, and [One mesh](02-one-mesh.md), which stores a
+field and plots one run. Then pick the example that fits your study.
 [Run the examples](#run-the-examples) covers the complete programs.
 
 | | Example | For a study with | Languages |
@@ -16,22 +17,47 @@ a second input and run status. Then pick the example that fits your study.
 | 7 | [Models](07-models.md) | a fitted model to share and evaluate on new inputs | Python, MATLAB, Julia, C++, Rust |
 | 8 | [Reading parts](08-reading-parts.md) | selected runs, regions and units | Python, MATLAB, Julia, C++, Rust |
 | 9 | [Combining files](09-combining-files.md) | runs from several files, or a subset of one | Python, MATLAB, Julia, C++, Rust |
-| 10 | [VTK](10-vtk.md) | a folder of VTK files to bring in, or to write back out | Python, command line |
+| 10 | [VTK and PyVista](10-vtk.md) | PyVista meshes, or a folder of VTK files, to bring in or write back out | Python, command line |
+| 11 | [Several meshes](11-several-meshes.md) | several meshes in one run, forces and their axes, values over frequency, or your own run numbers | Python; the forces in all five |
+| 12 | [Missing values](12-missing-values.md) | runs that lack a result or a mesh, and why; what only some runs have | Python, MATLAB, Julia, C++, Rust |
+| 13 | [Frames](13-frames.md) | forces and coefficients along named axes, reference areas, or bodies that move | Python, MATLAB, Julia, C++, Rust |
+| | [Studies larger than memory](large-studies.md) | data written by column, each field in parts, and read a part at a time | Python |
+| | [Models, predictions and revisions](exchange.md) | results that arrive later, and models that take or give fields | Python |
+| | [Comparing a model with measurements](compare.md) | an experiment, a fit and an independent comparison | Python |
 
-These examples use `gamut/1`, the default format. For several supports per
-run or a model that takes fields as inputs, see
-[coupled studies in `gamut/2`](exchange.md).
+New studies use `gamut/2`. Examples 7 to 9 choose `gamut/1` for the
+earlier model, selection and extraction calls. The VTK folder tools
+also use `gamut/1`. For irregular data, such as several meshes in a
+run, values over axes or gaps with a reason, start with
+[several meshes](11-several-meshes.md) and [missing values](12-missing-values.md).
+[Two formats](../concepts/formats.md) says which format to choose.
+
+The calls in every example:
+
+| To do this | Call |
+|---|---|
+| Write a study | `gamut.create(path, ...)` with `inputs`, `results` and `meshes`, then `study.add_run(values, mesh=...)` |
+| Write it [by column](12-missing-values.md#what-only-some-runs-have), for data in arrays or tables (`gamut/2`) | `gamut.create(path, format="gamut/2", n_rows=n)`, then `add_quantity`, `add_label` and `add_mesh` |
+| Open a file of either format | `gamut.open(path)` |
+| See what it holds | `print(study)`, `study.names("results")`, `study.describe(name)` |
+| Read a quantity for all or some runs | `study.values(name, rows=...)` |
+| See [why values are missing](12-missing-values.md) | `study.reasons(name)` |
+| Get the mesh of one run, with its values | `study.mesh(row=...)` |
+| Plot it | `study.mesh(row=...).to_pyvista().plot(scalars=name)` |
+
+A few pages use an earlier call where only that one does the task, and say so.
+[Earlier calls](../reference/earlier-calls.md) lists them.
 
 ## Run the examples
 
 The code on each page comes from a complete program in the Gamut source.
 [Install Gamut](../install.md) for your language first, then get the source
-from the tag that matches the installed version. For 3.0.2, extract the
-[ZIP archive](https://github.com/bijective-systems-org/gamut/archive/refs/tags/v3.0.2.zip)
+from the tag that matches the installed version. For 3.1.0, extract the
+[ZIP archive](https://github.com/bijective-systems-org/gamut/archive/refs/tags/v3.1.0.zip)
 or clone the tag.
 
 ```bash
-git clone --depth 1 --branch v3.0.2 https://github.com/bijective-systems-org/gamut.git gamut-3.0.2
+git clone --depth 1 --branch v3.1.0 https://github.com/bijective-systems-org/gamut.git gamut-3.1.0
 ```
 
 Keep the source folder whole. Some programs use helper files beside them,
@@ -49,7 +75,7 @@ On macOS or Linux:
 ```bash
 mkdir run_table
 cd run_table
-GAMUT_SOURCE="/path/to/gamut-3.0.2"
+GAMUT_SOURCE="/path/to/gamut-3.1.0"
 ```
 
 In PowerShell on Windows:
@@ -57,7 +83,7 @@ In PowerShell on Windows:
 ```powershell
 mkdir run_table
 cd run_table
-$GAMUT_SOURCE = "C:\path\to\gamut-3.0.2"
+$GAMUT_SOURCE = "C:\path\to\gamut-3.1.0"
 ```
 
 The Julia, C++ and Rust commands also use `GAMUT_CORE`, the extracted
@@ -82,7 +108,7 @@ Make the empty folder MATLAB's current folder. Add the programs to the path
 and call one by name, which leaves the current folder unchanged.
 
 ```matlab
-addpath('/path/to/gamut-3.0.2/examples/matlab')
+addpath('/path/to/gamut-3.1.0/examples/matlab')
 run_table
 ```
 
@@ -170,6 +196,9 @@ For another example, replace `01_run_table.py` in Python or every
 | 8 | `08_selecting_parts.py` | `parts` |
 | 9 | `09_combining_files.py` | `combining` |
 | 10 | `10_vtk.py`, with the [`vtk` extra](10-vtk.md) | |
+| 11 | `11_several_meshes.py` | `forces`, its last part |
+| 12 | `12_missing_values.py` | `missing` |
+| 13 | `13_frames.py` | `frames` |
 
 The [reference](../reference/command-line.md) has the command line and
 each language's spelling of the same calls. [How it works](../concepts/README.md)

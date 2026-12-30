@@ -21,6 +21,7 @@
 #include "study.hpp"
 #include "types.hpp"
 #include "value.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -401,6 +402,7 @@ void test_binding_refusals() {
 }
 
 void test_limits() {
+  const gamut_test::Writing old("3.0");
   CHECK(checked([](ex::Contract& c) {
           c.operations.at("stiffness").repr = std::string(ex::kMaxReprBytes + 1, 'r');
         }) == "X11");
@@ -513,6 +515,7 @@ ex::Contract at_entry_limit() {
 // Every key counts once, at any depth and of any kind, across all
 // operations; the data groups and the dimension scales count nothing.
 void test_data_entries() {
+  const gamut_test::Writing old("3.0");
   CHECK(std::size_t(2 * 128 * (1 + 255)) == ex::kMaxDataEntries);
   const ex::Contract c = at_entry_limit();
   CHECK(outcome([&] { ex::validate_contract(c); }) == "ok");
@@ -550,6 +553,7 @@ void test_data_entries() {
 // each kind in the other, at their stored widths. Exactly at the limit,
 // then one byte past it.
 void test_data_bytes() {
+  const gamut_test::Writing old("3.0");
   const std::uint64_t mib = std::uint64_t(1) << 20;
   std::vector<std::string> items(2046);
   items.push_back(std::string(mib, 's'));
@@ -591,7 +595,7 @@ void test_equality() {
     quantity(b, "span").lower = -0.0;
     CHECK(!ex::same_contract(a, b));
   }
-  CHECK(!same_after([](ex::Contract& c) { c.layout.axes[0].coordinates.push_back(1.5); }));
+  CHECK(!same_after([](ex::Contract& c) { c.layout.axes[0].coordinates.edit().push_back(1.5); }));
   CHECK(!same_after([](ex::Contract& c) {
     quantity(c, "temperature").values = ex::QuantityValues::none(DType::Float64);
   }));
@@ -713,6 +717,7 @@ void check_view(const ex::Contract& c, const std::string& path, const std::strin
 }
 
 void test_storage() {
+  const gamut_test::Writing old("3.0");
   const gamut_test::ScratchDir scratch("exchange_operations");
   const std::string path = scratch.file("model.nc");
   auto c = example();
@@ -836,6 +841,7 @@ bool bytes_at(const gamut_tree* t, const char* key, const std::vector<std::int64
 // int8 still means a boolean, a scalar is never uint8, and a gamut/1 model
 // file refuses the bytes before it changes.
 void test_bytes() {
+  const gamut_test::Writing old("3.0");
   const gamut_test::ScratchDir scratch("exchange_bytes");
   const std::string path = scratch.file("bytes.nc");
   const std::vector<unsigned char> raw = {0, 128, 255, 1};
@@ -1168,13 +1174,22 @@ void test_fields_refused() {
           c.layout.quantities.push_back(field("ghost", "K", "nowhere"));
           conduct(c).inputs.push_back("ghost");
         }) == "X3");
-  // A field keeps the study's rules: no input role, no precision declaration
-  // here, and no observation.
+  // A field an operation takes may have a role with its limits, from version
+  // 3.1 on; a field it gives has none.
+  const auto ranged = [](const char* name) {
+    return [name](ex::Contract& c) {
+      quantity(c, name).role = ex::kConditionRole;
+      quantity(c, name).lower = 200;
+      quantity(c, name).upper = 400;
+    };
+  };
+  CHECK(fields_checked(ranged("wall_temperature")) == (gamut_test::g_for_3_0 ? "X2" : "ok"));
+  CHECK(fields_checked(ranged("outlet_temperature")) == (gamut_test::g_for_3_0 ? "X2" : "M6"));
   CHECK(fields_checked([](ex::Contract& c) {
           quantity(c, "wall_temperature").role = ex::kConditionRole;
-          quantity(c, "wall_temperature").lower = 200;
-          quantity(c, "wall_temperature").upper = 400;
-        }) == "X2");
+        }) == "M6");
+  // A field keeps the study's rules: no precision declaration here, and no
+  // observation.
   CHECK(fields_checked([](ex::Contract& c) { quantity(c, "outlet_temperature").round_bits = 20; }) ==
         "M6");
   CHECK(fields_checked([](ex::Contract& c) { c.layout.rows = {1}; }) == "M6");
@@ -1189,7 +1204,7 @@ void test_supports_refused() {
   CHECK(fields_checked([](ex::Contract& c) {
           c.layout.supports.push_back(boundary("unused", "m", {1}, {}));
         }) == "M6");
-  CHECK(fields_checked([](ex::Contract& c) { support(c, "inlet_wall").site_ids.clear(); }) ==
+  CHECK(fields_checked([](ex::Contract& c) { support(c, "inlet_wall").site_ids.edit().clear(); }) ==
         "M6");
   // Geometry a row selects has no meaning without rows.
   for (const ex::SupportKind kind : {ex::SupportKind::Moving, ex::SupportKind::Changing}) {
@@ -1209,7 +1224,7 @@ void test_supports_refused() {
           c.layout.mesh_labels.push_back(m);
         }) == "M6");
   // The study still checks site identity and coordinate units.
-  CHECK(fields_checked([](ex::Contract& c) { support(c, "inlet_wall").site_ids[1] = kBig; }) ==
+  CHECK(fields_checked([](ex::Contract& c) { support(c, "inlet_wall").site_ids.edit()[1] = kBig; }) ==
         "X7");
   CHECK(fields_checked([](ex::Contract& c) { support(c, "outlet_wall").units = ""; }) == "X9");
 }
@@ -1229,7 +1244,7 @@ void test_fields_storage() {
   conduct(c).outputs["face_flux"] = "qf";
   ex::publish_contract(c, path, nullptr, 0);
   const ex::Contract back = ex::read_contract(path);
-  CHECK(ex::same_contract(c, back));
+  CHECK(ex::same_contract(c, gamut_test::without_places(back)));
 
   const auto* flux = back.layout.find_quantity("face_flux");
   CHECK(flux && flux->association == ex::Association::Cell && flux->support == "outlet_wall" &&
@@ -1242,7 +1257,7 @@ void test_fields_storage() {
   std::swap(conduct(changed).inputs[0], conduct(changed).inputs[2]);
   CHECK(!ex::same_contract(c, changed));
   changed = c;
-  auto& inlet_ids = support(changed, "inlet_wall").site_ids;
+  auto& inlet_ids = support(changed, "inlet_wall").site_ids.edit();
   std::swap(inlet_ids[0], inlet_ids[2]);
   CHECK(!ex::same_contract(c, changed));
 
@@ -1273,7 +1288,7 @@ void test_fields_storage() {
           std::string(view->operations[0].inputs[0]) == "wall_temperature");
     const std::string copy = scratch.file("copy.nc");
     CHECK(gamut_exchange_create_contract(view, copy.c_str(), &err) == 0);
-    CHECK(ex::same_contract(c, ex::read_contract(copy)));
+    CHECK(ex::same_contract(c, gamut_test::without_places(ex::read_contract(copy))));
   }
   gamut_exchange_contract_release(handle);
   CHECK(outcome([&] { ex::read_study(path); }) == "M1");

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <initializer_list>
 #include <optional>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #include "file_state.hpp"
+#include "kept_state.hpp"
 #include "types.hpp"
 
 namespace gamut_core {
@@ -190,6 +192,13 @@ class ChunkStore {
   bool stored_whole(hid_t dset, const std::string& path, const DsetInfo& info);
   // True when a chunk of its shape is not stored.
   bool unwritten(hid_t dset, const std::string& path, const DsetInfo& info);
+  // In a marked gamut/2 file (formats/gamut2/SPEC.md 3.2) every chunk is
+  // stored, has passed shuffle (or not), gzip and Fletcher32, and is refused
+  // (V3) when it is missing, skipped a filter or fails its checksum. Such a
+  // dataset is always read here.
+  void only_checked() { checked_only_ = true; }
+  // Also reads chunks with a Fletcher32 checksum, which gamut/1 has not.
+  void allow_checksums() { checksums_ = true; }
   // Reads `runs` (one list per axis) of the chunked dataset `dset` into
   // `out`, `elements` values of `mem_type` (`mem_size` bytes each),
   // decoding in up to `threads` threads.
@@ -216,6 +225,7 @@ class ChunkStore {
     bool chunked = true;                       // false: known, and left to HDF5
     bool filtered = false;
     bool all_whole = false;                    // unfiltered, every stored chunk whole
+    bool checked = false;                      // stored as only_checked says
     std::vector<int> filter_ids;
     std::vector<StoredChunk> stored;           // by cell
   };
@@ -226,6 +236,8 @@ class ChunkStore {
   static void fetch(hid_t dset, const std::string& path, const Dataset& d, StoredChunk& c,
                     const std::vector<hsize_t>& offset, std::vector<unsigned char>& raw,
                     unsigned* mask);
+  bool checked_only_ = false;
+  bool checksums_ = false;
   // Buffers kept between reads, so a read of one chunk allocates nothing.
   std::vector<unsigned char> take();
   void give(std::vector<unsigned char>&& v);
@@ -299,6 +311,21 @@ class File {
   static File open_read(const std::string& path);
   static File open_write(const std::string& path);
   static File create(const std::string& path);
+  // A new file that stores every dataset as a marked gamut/2 file does
+  // (formats/gamut2/SPEC.md 3.2), whoever creates it here: HDF5 1.10
+  // structures, chunks with gzip at `level` and Fletcher32, after shuffle
+  // when `shuffle`, netCDF's fill values, attributes in the object headers.
+  static File create_marked(const std::string& path, int level, bool shuffle);
+  // From here on, reads this file as a marked gamut/2 file: whatever its
+  // size, and every chunk checked (V3).
+  void read_marked();
+  // From here on, reads datasets with Fletcher32 checksums as well.
+  void allow_checksums() { chunks_.allow_checksums(); }
+  // The version of the file's superblock; and of the object header at
+  // `path`, 0 when it cannot be read, with whether attributes are stored
+  // outside it.
+  unsigned superblock_version() const;
+  unsigned header_version(const std::string& path, bool* attributes_outside) const;
 
   hid_t get() const { return id_.get(); }
   // Both refuse a file that has failed, and a failure of either makes it one.
@@ -314,9 +341,27 @@ class File {
   // for a file with many objects (the cache holds up to 32 MB by default).
   // HDF5 offers no call that frees a cache it could not write out.
   bool failed() const { return failed_; }
+  // For a gamut/1 file whose runs are kept as they come (Writer::keep).  whole() puts all on
+  // the disk.  From then on the file there stays as it is until the next whole(), or close().
+  void whole();
+  // Whether whole() put a state on the disk.  go_back() leaves a file that failed at the last one, and is
+  // false where the disk took neither the next state nor that one back.
+  bool has_whole_state() const { return kept_ != nullptr && kept_->any(); }
+  bool go_back();
   // Releases a file that `create` made at `path` and that cannot be finished,
   // and removes it, unless it is no longer the file there. Says which.
   std::string discard(const std::string& path);
+  // That this file, open to be read, is the one `writer` made, so that
+  // discard() may remove it.
+  void made_by(const File& writer) { made_ = writer.made_; }
+  // Whether the file that `create` made is still the one at `path`, or that cannot be told.  One that is not
+  // can have been moved, or be gone: state().named.
+  bool is_at(const std::string& path) const;
+  // Its size and when it was last written, as the system says now.
+  FileState state() const;
+  // A checksum of its first and last bytes as they are stored now, where a
+  // marked file keeps what says which file it is.
+  std::uint32_t edges() const;
 
   // The kind of the last link of `path`, stopping at the first link that
   // is not hard, so nothing below a soft or external link is touched.
@@ -376,6 +421,10 @@ class File {
   void read(const std::string& path, DType mem,
             const std::vector<Selection>& sel, void* out,
             std::size_t out_bytes, int threads = 1) const;
+  // The same for an array of a marked file without an extent 0, each axis's
+  // positions given as rising runs.
+  void read_runs(const std::string& path, DType mem, const std::vector<Runs>& runs, void* out,
+                 std::size_t out_bytes, int threads) const;
   // The selected element count and per-axis counts, without reading.
   std::vector<std::int64_t> selected_shape(
       const std::string& path, const std::vector<Selection>& sel) const;
@@ -388,7 +437,9 @@ class File {
                                         std::size_t max_bytes = kMaxDatasetBytes) const;
 
   // --- writing -------------------------------------------------------
-  void make_group(const std::string& path);
+  // `short_attributes`: the group gets many attributes and none is long. A
+  // marked file then lets HDF5 index them, which keeps many of them fast.
+  void make_group(const std::string& path, bool short_attributes = false);
   void write_attr(const std::string& path, const std::string& name,
                   const AttrValue& value);
   // A scalar int32 attribute, for the one attribute spec section 9.2 lets
@@ -396,6 +447,8 @@ class File {
   void write_int32_attr(const std::string& path, const std::string& name, std::int32_t value);
   void replace_attr(const std::string& path, const std::string& name,
                     const AttrValue& value);
+  // Nothing where there is none.
+  void remove_attr(const std::string& path, const std::string& name);
   void write_raw_string_attr(const std::string& path, const std::string& name,
                              const std::string& bytes);
   // `maxshape` empty means fixed; `chunk` empty means contiguous;
@@ -411,7 +464,16 @@ class File {
   void write(const std::string& path, DType mem,
              const std::vector<hsize_t>& start,
              const std::vector<hsize_t>& count, const void* data);
+  // The same in a file of create_marked for a block of whole chunks whose
+  // values are consecutive in the array, compressed in up to `threads`
+  // threads. Each chunk is written once.
+  void write_chunks(const std::string& path, DType mem, const std::vector<hsize_t>& start,
+                    const std::vector<hsize_t>& count, const void* data, int threads);
   // Writes strings into a one-dimensional string dataset from `start`.
+  // The rows of the last chunk from its first, `row`, on, while more will come: the dataset ends with them,
+  // and they are stored without compressing them (stored_quickly), with room for `room` rows.  False, and
+  // nothing is written, for a dataset that is stored in another way or where that takes too much.
+  bool write_unfilled(const std::string& path, DType mem, hsize_t row, hsize_t rows, hsize_t room, const void* data);
   void write_strings(const std::string& path, hsize_t start,
                      const std::vector<std::string>& values);
   void set_extent(const std::string& path, const std::vector<hsize_t>& shape);
@@ -429,6 +491,10 @@ class File {
   void need_scale(const std::string& path) const;
   void attach_scale(const std::string& dataset, const std::string& scale,
                     unsigned axis);
+  // scales[k] to axis k, for every axis of a dataset that has none yet. A
+  // marked file gets the DIMENSION_LIST alone, without the scales' reverse
+  // index.
+  void attach_scales(const std::string& dataset, const std::vector<std::string>& scales);
   // Before a dataset with an attached scale is deleted, so the scale's
   // REFERENCE_LIST does not keep a reference to it.
   void detach_scale(const std::string& dataset, const std::string& scale,
@@ -477,9 +543,27 @@ class File {
     return status >= 0;
   }
 
+  struct Unfilled {           // what write_unfilled needs to know of a dataset
+    bool fits = false, shuffle = false;
+    std::size_t entry = 0;    // bytes of a row
+    hsize_t rows = 0;         // of a chunk
+    std::vector<hsize_t> shape;
+  };
+  std::map<std::string, Unfilled> unfilled_;
+
+  // How datasets are created in a marked file, set by create_marked.
+  struct Marked {
+    int level;
+    bool shuffle;
+  };
+  std::optional<Marked> creates_marked_;
+  bool reads_marked_ = false;
+
+  std::shared_ptr<KeptState> kept_;   // of a file that `create` made
   Id id_;
   OwnDescriptor descriptor_;   // when open to write
   FileState made_;             // the file `create` made
+  void set_format(const char* format);
   mutable bool failed_ = false;
   mutable ChunkStore chunks_;
   mutable std::set<std::string> inside_;   // datasets checked to hold their own values
@@ -487,6 +571,20 @@ class File {
   mutable bool object_index_built_ = false;
 };
 
+// The chunk of an array of `item` bytes an element in a marked file: about
+// kChunkBytes, or one element where that is larger. The last axes are kept
+// whole as far as they fit, so a chunk is consecutive values.
+std::vector<hsize_t> marked_chunk(std::size_t item, const std::vector<hsize_t>& shape);
+// netCDF's default fill value for `dtype`, in its stored bytes.
+std::vector<unsigned char> netcdf_fill_bytes(DType dtype);
+
+// Whether a chunked dataset has the filters of a marked file: shuffle of its
+// element size or not, gzip at level 0 to 9, Fletcher32, in this order.
+bool checked_filters(const DsetInfo& info);
+// Stores `chunk`, `whole` bytes of elements of `item` bytes, as a chunk of a
+// marked file: shuffled or not, one gzip stream at `level`, its checksum.
+std::vector<unsigned char> encode_checked(const unsigned char* chunk, std::size_t whole,
+                                          std::size_t item, bool shuffle, int level);
 // Refuses a dataset with a filter this reader does not undo (E20).
 void check_filters(const DsetInfo& info, const std::string& path);
 // Refuses to make a file by a name Windows takes for something else.

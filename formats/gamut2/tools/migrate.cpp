@@ -102,17 +102,17 @@ core::Geometry geometry_at(const ex::Study& study, const ex::Support& mesh, std:
   if (mesh.cells) {
     cells = ex::instance_cells(mesh, k);
     const auto& c = *mesh.cells;
-    g.types = portion(c.types, cells);
-    g.offsets = portion(c.offsets, {cells.first, cells.count + 1});
+    g.types = portion(c.types.held(), cells);
+    g.offsets = portion(c.offsets.held(), {cells.first, cells.count + 1});
     const auto first = g.offsets.front();
     const auto count = g.offsets.back() - first;
-    g.connectivity = portion(c.node_ids, {static_cast<std::size_t>(first),
+    g.connectivity = portion(c.node_ids.held(), {static_cast<std::size_t>(first),
                                           static_cast<std::size_t>(count)});
     for (auto& offset : g.offsets) offset -= first;
   }
   for (const auto& l : study.mesh_labels) {
     const auto span = l.association == ex::Association::Cell ? cells : sites;
-    g.labels.emplace(l.name, portion(l.codes, span));
+    g.labels.emplace(l.name, portion(l.codes.held(), span));
   }
   return g;
 }
@@ -275,7 +275,7 @@ void write_legacy(ex::Projection actual, const ex::LegacyPlan& source, const str
           batch.run_geometry.push_back(geometry_at(study, *mesh, static_cast<std::size_t>(k)));
         }
       }
-      std::vector<double>().swap(mesh->points);  // the batch now holds the positions
+      mesh->points = {};  // the batch now holds the positions
     }
     if (model) {
       for (const auto& entry : model->operations) {
@@ -309,7 +309,14 @@ std::vector<string> arguments(int argc, char** argv) {
 #endif
 }
 
-int run(const std::vector<string>& args) {
+int run(std::vector<string> args) {
+  // For the tests of restoring what the program of Gamut 3.0 lifted. A file for its reader is
+  // lifted and then written by gamut repack.
+  if (args.size() >= 2 && args[0] == "--for-reader") {
+    if (args[1] != "3.0" && args[1] != "3.1") throw runtime_error("--for-reader is 3.0 or 3.1");
+    ex::set_writing_version(args[1] == "3.0" ? ex::Version::V3_0 : ex::Version::V3_1);
+    args.erase(args.begin(), args.begin() + 2);
+  }
   const string command = args.empty() ? "" : args[0];
   const bool inspect = command == "inspect" && args.size() == 2;
   const bool lift = command == "lift" && args.size() == 4;
@@ -361,12 +368,25 @@ int run(const std::vector<string>& args) {
   if (const auto* c = std::get_if<ex::Contract>(&expected)) ex::validate_contract(*c);
   else ex::validate(std::get<ex::Study>(expected));
   if (restore) {
-    if (!same(actual, expected)) {
+    // A target for 3.0 cannot say which quantities are results.
+    ex::Projection held = expected;
+    if (layout(actual).version == ex::Version::V3_0) {
+      for (ex::Quantity& q : layout(held).quantities) q.result = false;
+    }
+    if (!same(actual, held)) {
       throw runtime_error(std::holds_alternative<ex::Contract>(expected)
                               ? "target differs from source model"
                               : "target differs from source study");
     }
     layout(expected).metadata.file_id.reset();
+  }
+
+  if (lift) {
+    const std::string gone = ex::left_out(layout(expected), ex::writing_version(),
+                                          std::holds_alternative<ex::Contract>(expected));
+    if (!gone.empty()) std::cerr << "exchange_migrate: " << gone << '\n';
+    std::visit([](auto& content) { content = ex::prepared(std::move(content), ex::writing_version()); },
+               expected);
   }
 
   // Compare the closed file and bind its bytes before taking the output
@@ -375,7 +395,7 @@ int run(const std::vector<string>& args) {
   char note[1024]{};
   auto write = [&](const string& staged) {
     if (lift) {
-      std::visit([&](const auto& content) { ex::write_fresh(content, staged); }, expected);
+      std::visit([&](const auto& content) { ex::write_fresh(content, staged, ex::WriteOptions()); }, expected);
     } else {
       // Release the verified target before reading the staged copy.
       write_legacy(std::move(actual), plan, staged);

@@ -6,7 +6,8 @@
 //! package (`create`, `open`, `add_run`, `get_field`, `select`, `describe`),
 //! positions count from 0, and arrays come back in C order. These read and
 //! write gamut/1 files; [`exchange`] reads and writes gamut/2 studies, model
-//! contracts and predictions with the same core.
+//! contracts and predictions with the same core. [`study`] has one set of calls
+//! for the studies of both formats: start there.
 //!
 //! ```no_run
 //! let mut study = gamut::create("polar.gamut", "example sweep", "", "")?;
@@ -22,8 +23,8 @@
 //! # Ok::<(), gamut::Error>(())
 //! ```
 //!
-//! The core is a shared library this crate links by its major version's
-//! name, `gamut3` (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`): set
+//! The core and `bijective-gamut-sys` share a version. This crate has its own.
+//! The core library is `gamut3` (`libgamut3.so`, `libgamut3.dylib`, `gamut3.dll`). Set
 //! `GAMUT_LIB_DIR` to the folder that holds it when building, and let the
 //! program find it when it runs (an rpath, or the library path).
 
@@ -39,6 +40,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use gamut_sys as sys;
 
 pub mod exchange;
+pub mod study;
 
 /// A refused call: the rule of the specification it concerns ("E7", or
 /// empty), the path of what it concerns ("node_fields/p", or empty), and a
@@ -237,6 +239,23 @@ impl Sel {
 pub struct Array<T> {
     pub shape: Vec<usize>,
     pub values: Vec<T>,
+}
+
+impl<T> Array<T> {
+    /// How many values there are in all.
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// One axis.
+impl<T> From<Vec<T>> for Array<T> {
+    fn from(values: Vec<T>) -> Array<T> {
+        Array { shape: vec![values.len()], values }
+    }
 }
 
 impl<T> Index<[usize; 2]> for Array<T> {
@@ -940,7 +959,9 @@ impl Study {
     }
 
     /// group: "parameters", "labels", "scalars", "constants", "node_fields",
-    /// "cell_fields", "node_labels", "cell_labels" (or "models").
+    /// "cell_fields", "node_labels", "cell_labels" (or "models"),
+    /// by alphabet. The order in which a model reads its inputs is that of
+    /// [`study::OpenStudy::names`] for "inputs".
     pub fn names(&self, group: &str) -> Result<Vec<String>> {
         let f = self.reader()?;
         let group = c(group)?;
@@ -1247,7 +1268,9 @@ pub fn open_append(path: &str) -> Result<Study> {
 }
 
 /// Adds the runs in `src` to `dst` and returns the count. The declarations,
-/// mesh and member geometry must agree. Both files must name the same model
+/// mesh and member geometry must agree. In `gamut/2`, one revision keeps all
+/// row IDs. Use distinct IDs and matching markings across the studies.
+/// In `gamut/1`, both files must name the same model
 /// file in `evaluated_from`, or both must leave it empty or absent.
 /// If `src` carries a different portion marking, use [`append_marked`] (E27).
 pub fn append(dst: &str, src: &str) -> Result<usize> {
@@ -1257,7 +1280,7 @@ pub fn append(dst: &str, src: &str) -> Result<usize> {
     Ok(n as usize)
 }
 
-/// Like [`append`], with an explicit nonempty portion marking for the result.
+/// Like [`append`], with an explicit marking for the result in either format.
 /// Only the marking rule changes. The model references must still agree.
 pub fn append_marked(dst: &str, src: &str, marking: &str) -> Result<usize> {
     let (dst, src, marking) = (c(dst)?, c(src)?, c(marking)?);
@@ -1310,8 +1333,10 @@ unsafe extern "C" fn show_notice(path: *const c_char, text: *const c_char, _: *m
 /// and the notice's text, or `None` for the default, stderr. The core
 /// composes the text, the marking whole, once per file per process; setting
 /// a sink shows every file anew. One that does nothing turns the notice off,
-/// and the program then takes on any duty to show the marking. A panic in
-/// it is caught there.
+/// and the program then takes on any duty to show the marking. The sink also
+/// gets what a gamut/2 call has to say of its own work, such as an input
+/// outside a model's bounds; only a marking's text ends with the line
+/// `---- end of portion marking ----`. A panic in it is caught there.
 pub fn set_marking_notice(show: Option<MarkingNotice>) {
     // The function and the core's sink change together under the lock, so
     // two threads setting sinks leave the one set last in both; notices are
@@ -1563,7 +1588,7 @@ pub fn evaluate(model_path: &str, inputs: &[(&str, Column)], path: &str,
     Ok((open(path)?, warnings.take()))
 }
 
-/// The library's version ("3.0.2"). Its first number is the major
+/// The library's version ("3.1.0"). Its first number is the major
 /// version the linked library, `gamut3`, is named for.
 pub fn version() -> String {
     unsafe { CStr::from_ptr(sys::gamut_version()) }.to_string_lossy().into_owned()

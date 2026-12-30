@@ -2,7 +2,8 @@
 (formats/gamut2/include/gamut/exchange.h): gamut.exchange in an
 installed package, and Library for the examples of a source checkout,
 which load it through examples/exchange_ctypes.py with the path of their
-build. It imports nothing from the package, so they need none installed.
+build. They need no installed package: without one, only add_mesh,
+add_frame and the words of add_quantity are missing.
 
 It converts types and nothing more: every rule is the library's. Arrays
 cross as they are, never converted or flattened. Use plain native-order,
@@ -27,28 +28,49 @@ from __future__ import annotations
 
 import copyreg
 import ctypes as C
+import dataclasses
 import os
+import re
+import sys
+from collections.abc import Mapping
+from contextlib import contextmanager, suppress
 from typing import NamedTuple, Self
 
 import numpy as np
+
+try:
+    from ._lib import GamutError
+    from ._notice import shown
+except ImportError:                               # loaded by path, for an example of a source checkout
+    class GamutError(Exception):
+        """What a refusal is outside the package."""
+
+        def __init__(self, rule: str, message: str, path: str = "") -> None:
+            super().__init__(f"{rule}: {message}" if rule else message)
+            self.rule, self.message, self.path = rule, message, path
+
+    def shown(text: str) -> str:
+        return text
 
 # The format this layer reads and writes. A library reporting another, such
 # as a development build of an earlier commit, would give its functions
 # other meanings.
 FORMAT = "gamut/2"
 NAME_SIZE = 256  # GAMUT_EXCHANGE_NAME_SIZE
+LONG_NAME_SIZE = 1025  # GAMUT_EXCHANGE_LONG_NAME_SIZE
 TEXT_SIZE = 65536  # GAMUT_EXCHANGE_TEXT_SIZE
-SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS = 1, 2, 3, 4, 5, 6
-# GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD, _UNSPECIFIED
-PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED = 0, 1, 2, 3, 4
+SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, MESH_LABELS, FRAMES = 1, 2, 3, 4, 5, 6, 7
+# GAMUT_EXCHANGE_PRESENT, _NOT_OBSERVED, _FAILED, _WITHHELD, _UNSPECIFIED, _NOT_APPLICABLE
+PRESENT, NOT_OBSERVED, FAILED, WITHHELD, UNSPECIFIED, NOT_APPLICABLE = 0, 1, 2, 3, 4, 5
 REASON_NAMES = {PRESENT: "present", NOT_OBSERVED: "not observed", FAILED: "failed",
-                WITHHELD: "withheld", UNSPECIFIED: "unspecified"}
+                WITHHELD: "withheld", UNSPECIFIED: "unspecified", NOT_APPLICABLE: "not applicable"}
+_SAME = "gamut_same"                               # the origin or the axis of the parent, for the core
 _AXIS_KINDS = {1: "coordinates", 2: "labels", 3: "index"}
 _ROW_VALUES, _SITE_VALUES, _CELL_VALUES = 1, 2, 3
 _ROLES = {1: "row", 2: "sites", 3: "axis", 4: "samples", 5: "cells", 6: "cell_samples"}
 _ROLE_CODES = {name: code for code, name in _ROLES.items()}
 # GAMUT_EXCHANGE_FIXED_SUPPORT, _CHANGING_SUPPORT, _MOVING_SUPPORT
-_SUPPORT_KINDS = {1: "fixed", 2: "changing", 3: "moving"}
+_SUPPORT_KINDS = {1: "fixed", 2: "changing", 3: "moving", 4: "position_fields"}
 # The readers identify() names: GAMUT_EXCHANGE_V1_DATA, _V1_MODEL, _STUDY, _CONTRACT
 V1_DATA, V1_MODEL, STUDY, CONTRACT = 1, 2, 3, 5
 
@@ -129,8 +151,8 @@ class Operation(NamedTuple):
     """One operation of a model contract: the inputs it takes, in order, and
     each result it supplies with the application's output key. numbers maps
     keys to arrays only the application interprets. Creating a contract
-    accepts a flat dictionary of arrays. Contract.numbers also reads
-    nested entries and scalars. Use Contract.copy to preserve all entries.
+    takes numpy arrays, texts, lists of texts, bool, int, float, None and
+    dictionaries of these, and Contract.numbers returns them.
     repr is descriptive text. On readback numbers is None. An attribution
     carries neither numbers nor repr."""
 
@@ -138,7 +160,7 @@ class Operation(NamedTuple):
     type: str
     inputs: list[str]
     results: dict[str, str]
-    numbers: dict[str, np.ndarray] | None = None
+    numbers: dict | None = None
     repr: str | None = None
 
 
@@ -149,6 +171,21 @@ class Attribution(NamedTuple):
     model: tuple[str, int]
     query: tuple[str, int]
     operations: list[Operation]
+
+
+@dataclasses.dataclass(frozen=True)
+class Added:
+    """What Study.add_results wrote: how many values the study did not have,
+    how many it had and was given again, how many inputs and row labels both
+    hold, which agree (with none, only the row IDs say that a result is in its
+    row), the category of its status label for each row of the results (None
+    without such a label), and the library's notice after publication."""
+
+    values: int
+    repeated: int
+    compared: int
+    status: dict[int, str] | None
+    notice: str
 
 
 class Expected(NamedTuple):
@@ -242,6 +279,7 @@ _SPANP = C.POINTER(_Span)
 
 _TYPES = {4: np.int64, 5: np.float32, 6: np.float64}  # gamut.h
 
+_DTYPES = {np.dtype(t): code for code, t in _TYPES.items()}
 _CODES = {3: np.int32, 4: np.int64}
 
 # Arrays an operation's numbers may hold; GAMUT_UINT8 is raw bytes (gamut.h).
@@ -285,6 +323,16 @@ _SIGNATURES = {
     "gamut_exchange_set_component": (C.c_int, [_H, _S, _S, _S, _ERR]),
     "gamut_exchange_quantity_component": (
         C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _ERR]),
+    "gamut_exchange_add_frame": (C.c_int, [_H, *[_S] * 7, _ERR]),
+    "gamut_exchange_frame": (C.c_int, [_H, _I64, *[_BUF, _SZ] * 7, _ERR]),
+    "gamut_exchange_set_support_frame": (C.c_int, [_H, _S, _S, _S, _ERR]),
+    "gamut_exchange_support_frame": (C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _ERR]),
+    "gamut_exchange_set_frame_component": (C.c_int, [_H, _S, _S, _S, _S, _ERR]),
+    "gamut_exchange_quantity_frame_component": (
+        C.c_int, [_H, _I64, _INTP, _BUF, _SZ, _BUF, _SZ, _BUF, _SZ, _ERR]),
+    "gamut_exchange_set_reference_values": (C.c_int, [_H, _S, _SP, _SP, _I64, _ERR]),
+    "gamut_exchange_reference_value_count": (C.c_int, [_H, _I64, _I64P, _ERR]),
+    "gamut_exchange_reference_value": (C.c_int, [_H, _I64, _I64, _BUF, _SZ, _BUF, _SZ, _ERR]),
     "gamut_exchange_set_relation": (
         C.c_int, [_H, _S, _S, _S, _S, C.c_int, C.c_double, _S, _ERR]),
     "gamut_exchange_quantity_relation": (
@@ -335,9 +383,23 @@ _SIGNATURES = {
     "gamut_exchange_add_coordinate_axis": (C.c_int, [_H, _S, _S, _F64P, _I64, _ERR]),
     "gamut_exchange_add_index_axis": (C.c_int, [_H, _S, _I64, _ERR]),
     "gamut_exchange_add_label_axis": (C.c_int, [_H, _S, _SP, _I64, _ERR]),
-    "gamut_exchange_create": (C.c_int, [_H, _S, _ERR]),
-    "gamut_exchange_open": (C.c_int, [_S, _HP, _ERR]),
-    "gamut_exchange_create_revision": (C.c_int, [_H, _H, _I64, _S, _I64P, _ERR]),
+    "gamut_exchange_options_new": (C.c_int, [_HP, _ERR]),
+    "gamut_exchange_options_set": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_exchange_options_set_notes": (C.c_int, [_H, C.POINTER(_Note), _I64, _ERR]),
+    "gamut_exchange_options_release": (None, [_H]),
+    "gamut_exchange_create_with": (C.c_int, [_H, _S, _H, _ERR]),
+    "gamut_exchange_open_with": (C.c_int, [_S, _H, _HP, _ERR]),
+    "gamut_exchange_add_results": (
+        C.c_int, [_H, _H, _I64, _S, C.c_int, C.c_int, _I64P, _SP, _I64, _H, _I64P, _I64P,
+                  _I64P, _HP, _ERR]),
+    "gamut_exchange_repack": (C.c_int, [_S, _S, _SP, _I64, _H, _ERR]),
+    "gamut_exchange_finish_quantity": (C.c_int, [_H, _ERR]),
+    "gamut_exchange_discard_quantity": (C.c_int, [_H, _ERR]),
+    "gamut_exchange_validate": (C.c_int, [_H, _ERR]),
+    "gamut_exchange_checked": (C.c_int, [_H, _INTP, _ERR]),
+    "gamut_exchange_set_long_name": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_exchange_set_description": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_exchange_create_revision_with": (C.c_int, [_H, _H, _I64, _S, _H, _I64P, _HP, _ERR]),
     "gamut_exchange_count": (C.c_int, [_H, C.c_int, _I64P, _ERR]),
     "gamut_exchange_find": (C.c_int, [_H, C.c_int, _S, _I64P, _ERR]),
     "gamut_exchange_get_text": (C.c_int, [_H, _S, _BUF, _SZ, _SZP, _INTP, _ERR]),
@@ -375,6 +437,13 @@ _SIGNATURES = {
     "gamut_tree_new": (C.c_int, [_HP, _ERR]),
     "gamut_tree_free": (None, [_H]),
     "gamut_tree_set_array": (C.c_int, [_H, _S, C.c_int, C.c_void_p, _I64, C.c_int, _I64P, _ERR]),
+    "gamut_tree_set_null": (C.c_int, [_H, _S, _ERR]),
+    "gamut_tree_set_bool": (C.c_int, [_H, _S, C.c_int, _ERR]),
+    "gamut_tree_set_int": (C.c_int, [_H, _S, _I64, _ERR]),
+    "gamut_tree_set_float": (C.c_int, [_H, _S, C.c_double, _ERR]),
+    "gamut_tree_set_string": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_tree_set_strings": (C.c_int, [_H, _S, C.POINTER(_S), _I64, _ERR]),
+    "gamut_tree_set_dict": (C.c_int, [_H, _S, _ERR]),
     "gamut_tree_keys": (C.c_int, [_H, _S, _HP, _ERR]),
     "gamut_tree_kind": (C.c_int, [_H, _S, _INTP, _ERR]),
     "gamut_tree_scalar": (C.c_int, [_H, _S, _I64P, _F64P, _ERR]),
@@ -385,15 +454,20 @@ _SIGNATURES = {
     "gamut_strings_get": (_S, [_H, _I64]),
     "gamut_strings_free": (None, [_H]),
     "gamut_exchange_identify": (C.c_int, [_S, _INTP, _ERR]),
-    "gamut_exchange_create_contract": (C.c_int, [C.POINTER(_ContractSpec), _S, _ERR]),
-    "gamut_exchange_open_contract": (C.c_int, [_S, _HP, _ERR]),
+    "gamut_exchange_create_contract_with": (
+        C.c_int, [C.POINTER(_ContractSpec), _S, _H, _ERR]),
+    "gamut_exchange_open_contract_with": (C.c_int, [_S, _H, _HP, _ERR]),
     "gamut_exchange_contract_view": (
         C.c_int, [_H, C.POINTER(C.POINTER(_ContractSpec)), _ERR]),
     "gamut_exchange_contract_release": (None, [_H]),
-    "gamut_exchange_prepare_request": (C.c_int, [_H, _H, _I64P, _I64, _S, _I64, _HP, _ERR]),
+    "gamut_exchange_prepare_request_with": (
+        C.c_int, [_H, _H, _I64P, _I64, _S, _I64, _H, _HP, _ERR]),
+    "gamut_exchange_request_remark": (C.c_char_p, [_H, _I64]),
     "gamut_exchange_request_view": (C.c_int, [_H, C.POINTER(C.POINTER(_RequestInfo)), _ERR]),
-    "gamut_exchange_publish_prediction": (
-        C.c_int, [_H, _I64P, _I64, C.POINTER(_Answer), _I64, _S, _ERR]),
+    "gamut_exchange_request_set_text": (C.c_int, [_H, _S, _S, _ERR]),
+    "gamut_exchange_request_set_notes": (C.c_int, [_H, C.POINTER(_Note), _I64, _ERR]),
+    "gamut_exchange_publish_prediction_with": (
+        C.c_int, [_H, _I64P, _I64, C.POINTER(_Answer), _I64, _S, _H, _ERR]),
     "gamut_exchange_request_release": (None, [_H]),
     "gamut_exchange_attribution_view": (
         C.c_int, [_H, C.POINTER(C.POINTER(_Attribution)), _ERR]),
@@ -413,18 +487,33 @@ def safe_message(text: str | bytes) -> str:
     return safe(text).replace("\\x5C", "\\")
 
 
-class ExchangeError(Exception):
-    """A call the library refused: the gamut/2 rule ("P2") when one applies,
-    the path of what it refuses ("quantity/T_left"), and its message."""
+# Python's names for what the library's messages name in C.
+_SPOKEN = {"new": "new_study", "typed_block": "block", "quantity_block": "block",
+           "quantity_values": "quantity", "quantity_values_with_reasons": "block", "quantity_typed_values": "block",
+           "quantity_info": "describe", "quantity_dimension": "describe", "quantity_dtype": "dtype",
+           "support_sites": "support", "support_catalog": "catalog", "support_selection": "selection",
+           "changing_cell_info": "changing_cells", "begin_quantity": "add_quantity", "finish_quantity": "add_quantity",
+           "discard_quantity": "add_quantity", "begin_moving_support": "add_mesh", "begin_changing_support": "add_mesh",
+           "finish_support": "add_mesh", "discard_support": "add_mesh",
+           "row_positions": "gamut.open(path).mesh", "position_field_support": "gamut.open(path).mesh"}
+
+
+def _spoken(message: str) -> str:
+    return re.sub(r"gamut_exchange_([a-z_]+)", lambda m: _SPOKEN.get(m[1], m[1]), message)
+
+
+class ExchangeError(GamutError):
+    """A call of `gamut.exchange` that the library refused: a `GamutError`
+    whose `rule` is that of gamut/2 ("P2") when one applies, and `path` what
+    it refuses ("quantity/T_left")."""
+
+    __module__ = "gamut.exchange"
 
     def __init__(self, call: str, err: _Error):
-        self.call = call
-        self.rule = err.rule.decode("ascii", "replace")
-        self.path = err.path.decode("utf-8", "replace")
-        self.message = err.message.decode("utf-8", "replace")
-        where = (f" [{safe(err.rule)}]" if err.rule else "") + (
-            f" at {safe(err.path)}" if err.path else "")
-        super().__init__(f"{call}{where}: {safe_message(err.message)}")
+        self.call = call                          # the C function
+        super().__init__(err.rule.decode("ascii", "replace"),
+                         shown(_spoken(err.message.decode("utf-8", "replace"))),
+                         err.path.decode("utf-8", "replace"))
 
     def __reduce__(self) -> tuple:
         # Exception rebuilds by calling the class with the one text it holds,
@@ -477,6 +566,11 @@ def _not_plain(a, what: str, *dtypes: str) -> TypeError:
         f"a {type(a).__module__}.{type(a).__name__}".replace("a builtins.", "a "))
     if isinstance(a, np.ma.MaskedArray):
         advice = "a mask would be dropped: give missing values by their reason codes, a uint8 array"
+    elif getattr(getattr(a, "dtype", None), "kind", "") == "c" or isinstance(a, complex):
+        advice = ("a complex value is two numbers: store the real and the imaginary part, for example on "
+                  "a label axis with those names")
+    elif getattr(getattr(a, "dtype", None), "kind", "") in ("U", "S", "T"):
+        advice = "text is stored as the categories of a label"
     else:
         whole = getattr(getattr(a, "dtype", None), "kind", "") in ("i", "u", "b")
         to = "int64" if whole and "int64" in dtypes else dtypes[-1]
@@ -654,7 +748,7 @@ class Library:
             elif kind.value == _TREE_DICT:
                 out[key] = self._numbers(tree, path)
             elif kind.value == _TREE_NUMBERS:
-                dtype, rank, shape = C.c_int(), C.c_int(), (_I64 * 8)()
+                dtype, rank, shape = C.c_int(), C.c_int(), (_I64 * 32)()
                 self.call("gamut_tree_array_info", tree, at, C.byref(dtype), C.byref(rank), shape,
                           len(shape))
                 if dtype.value not in _TREE_ARRAYS:
@@ -668,31 +762,53 @@ class Library:
                                  "code with a library from the same checkout.")
         return out
 
-    def _tree(self, numbers: dict[str, np.ndarray]) -> int | None:
-        """A gamut_tree holding the named arrays, for the caller to free, or
-        None, an empty dictionary, when there are none."""
+    def _tree(self, numbers: dict) -> int | None:
+        """A gamut_tree holding `numbers`, for the caller to free, or None,
+        an empty dictionary, when there are none."""
         if type(numbers) is not dict:
-            raise TypeError("numbers: supply a dictionary of arrays")
+            raise TypeError("numbers: supply a dictionary")
         if not numbers:
             return None
         h = _H()
         self.call("gamut_tree_new", C.byref(h))
         try:
-            for key, a in numbers.items():
-                what = f"numbers {key}"
-                if isinstance(key, str) and "/" in key:   # a path into dictionaries to the core
-                    raise ValueError(f"{what}: a key holds no '/'")
-                if type(a) is not np.ndarray or a.dtype not in _NUMBERS:
-                    raise TypeError(f"{what}: a native uint8, int32, int64 or float64 array "
-                                    "is required")
-                _array(a, a.dtype, a.ndim, what)
-                shape = np.array(a.shape, dtype=np.int64)
-                self.call("gamut_tree_set_array", h, _text(key, "numbers key"), _NUMBERS[a.dtype],
-                          a.ctypes.data, a.size, a.ndim, _i64p(shape))
+            self._fill_tree(h, numbers, "")
         except BaseException:
             self._fn["gamut_tree_free"](h)
             raise
         return h.value
+
+    def _fill_tree(self, h, numbers: dict, prefix: str) -> None:
+        for key, a in numbers.items():
+            what = f"numbers {prefix}{key}"
+            if isinstance(key, str) and "/" in key:   # a path into dictionaries to the core
+                raise ValueError(f"{what}: a key holds no '/'")
+            at = _text(prefix + key if isinstance(key, str) else key, "numbers key")
+            if a is None:
+                self.call("gamut_tree_set_null", h, at)
+            elif type(a) is bool:
+                self.call("gamut_tree_set_bool", h, at, a)
+            elif type(a) is int:
+                self.call("gamut_tree_set_int", h, at, _int64(a, what))
+            elif type(a) is float:
+                self.call("gamut_tree_set_float", h, at, a)
+            elif type(a) is str:
+                self.call("gamut_tree_set_string", h, at, _text(a, what))
+            elif type(a) is list and all(type(x) is str for x in a):
+                items = (_S * max(len(a), 1))(*[_text(x, what) for x in a])
+                self.call("gamut_tree_set_strings", h, at, items, len(a))
+            elif type(a) is dict:
+                self.call("gamut_tree_set_dict", h, at)
+                self._fill_tree(h, a, f"{prefix}{key}/")
+            elif type(a) is np.ndarray and (a.dtype in _NUMBERS or a.dtype == bool):
+                _array(a, a.dtype, a.ndim, what)
+                shape = np.array(a.shape, dtype=np.int64)
+                self.call("gamut_tree_set_array", h, at, _NUMBERS.get(a.dtype, 2),
+                          a.ctypes.data, a.size, a.ndim, _i64p(shape))
+            else:
+                raise TypeError(f"{what}: a native bool, uint8, int32, int64 or float64 array, a "
+                                "text, a list of texts, a bool, int or float, None or a "
+                                "dictionary of these is required")
 
     def new_study(self) -> Study:
         """An empty study to build."""
@@ -700,19 +816,42 @@ class Library:
         self.call("gamut_exchange_new", C.byref(h))
         return Study(self, h)
 
-    def open_study(self, path: str | os.PathLike[str]) -> Study:
-        """A gamut/2 study or prediction file, checked, as a study the
-        builders refuse."""
+    def open_study(self, path: str | os.PathLike[str], *, check: str = "as_read",
+                   memory: int | None = None) -> Study:
+        """A gamut/2 study or prediction file as a study the builders
+        refuse. Its values stay in the file and each is checked before it is
+        returned; check="all" checks the whole file first and brings it into
+        memory. `memory` bounds the bytes that values may take together, half
+        of the computer's memory unless given."""
         h = _H()
-        self.call("gamut_exchange_open", _path(path), C.byref(h))
+        with _Options(self, check=check, memory=memory) as options:
+            self.call("gamut_exchange_open_with", _path(path), options, C.byref(h))
         return Study(self, h)
 
-    def open_contract(self, path: str | os.PathLike[str]) -> Contract:
+    def open_contract(self, path: str | os.PathLike[str], *,
+                      memory: int | None = None) -> Contract:
         """A gamut/2 model contract file, checked. Opening it runs
         nothing."""
         h = _H()
-        self.call("gamut_exchange_open_contract", _path(path), C.byref(h))
+        with _Options(self, memory=memory) as options:
+            self.call("gamut_exchange_open_contract_with", _path(path), options, C.byref(h))
         return Contract(self, h)
+
+    def repack(self, source: str | os.PathLike[str], path: str | os.PathLike[str], *,
+               complete: tuple[str, ...] = (), memory: int | None = None,
+               for_reader: str | None = None, compression: int | None = None) -> str:
+        """Writes the study or model at `source` again to a new file at
+        `path` as Gamut stores it, every value checked: a file that netCDF,
+        xarray, h5py or h5repack saved, one of version 3.0 to compress, or
+        one for a reader that has Gamut 3.0 (for_reader="3.0"). `complete`
+        names arrays that you know to be wholly written where the file does
+        not show it; a refusal lists them. Returns the library's notice
+        after publication."""
+        names = _names(complete, "complete")
+        with _Options(self, memory=memory, for_reader=for_reader, compression=compression) as options:
+            err = self.call("gamut_exchange_repack", _path(source), _path(path), _strings(names),
+                            len(names), options)
+        return err.message.decode("utf-8", "replace")
 
     def identify(self, path: str | os.PathLike[str]) -> int:
         """The reader a file declares, from its root alone: V1_DATA or
@@ -722,6 +861,76 @@ class Library:
         reader = C.c_int()
         self.call("gamut_exchange_identify", _path(path), C.byref(reader))
         return reader.value
+
+
+@contextmanager
+def _remarks(lib: Library, lines: list[str] | None):
+    """Take one call's remarks. Never install a process-wide callback."""
+    if lines is None:
+        yield None
+        return
+    if type(lines) is not list:
+        raise TypeError("remarks must be a list")
+    lines.clear()
+    handle = _H()
+    try:
+        yield C.byref(handle)
+        # The file already exists. Losing the report must not invite
+        # a second append, even if the caller also closed stderr.
+        with suppress(Exception):
+            lines.extend(lib._fn["gamut_strings_get"](handle, k).decode("utf-8", "replace")
+                         for k in range(lib._fn["gamut_strings_count"](handle)))
+            return
+        lines.clear()
+        with suppress(Exception):
+            print("gamut: the join succeeded but its remarks could not be read", file=sys.stderr)
+    finally:
+        lib._fn["gamut_strings_free"](handle)
+
+
+class _Options:
+    """The options of one call as the library takes them; None leaves one at
+    its default."""
+
+    def __init__(self, lib: Library, **options):
+        self._lib, self._handle = lib, None
+        for key in ("fill_missing_results", "strict"):
+            if key in options:
+                if type(options[key]) is not bool:
+                    raise TypeError(f"{key} must be True or False")
+                if not options[key]:
+                    del options[key]
+        self._given = {k: v for k, v in options.items() if v is not None}
+
+    def __enter__(self) -> C.c_void_p | None:
+        if not self._given:
+            return None
+        self._handle = _H()
+        self._lib.call("gamut_exchange_options_new", C.byref(self._handle))
+        try:
+            for key, value in self._given.items():
+                if key == "notes":
+                    if not isinstance(value, Mapping):
+                        raise TypeError(f"notes gives each by its key, as {{\"setup\": \"...\"}}, not {type(value).__name__}")
+                    self._lib.call("gamut_exchange_options_set_notes", self._handle, _notes(value), len(value))
+                    continue
+                if key in ("marking", "marking_from") and not isinstance(value, str):
+                    raise TypeError(f"{key} must be text")
+                if type(value) is bool:
+                    value = int(value)
+                elif not isinstance(value, str):
+                    value = _int64(value, key)
+                self._lib.call("gamut_exchange_options_set", self._handle, _text(key, key),
+                               _text(str(value), key))
+        except BaseException:
+            self.__exit__()
+            raise
+        return self._handle
+
+    def __exit__(self, *exc) -> None:
+        if self._handle is not None:
+            self._lib._fn["gamut_exchange_options_release"](self._handle)
+            self._handle = None
 
 
 class _Handle:
@@ -754,7 +963,9 @@ class _Handle:
         """Release the handle once. Releasing a view leaves its owner open."""
         h, self._h = self._h, None
         if h is not None and self._owner is None:
-            self._lib._fn[self._release](h)
+            freed = C.c_void_p(h.value)
+            h.value = None                        # also where a call that a signal handler interrupted holds it
+            self._lib._fn[self._release](freed)
 
     def _live(self) -> C.c_void_p:
         if self._owner is not None:
@@ -766,17 +977,49 @@ class _Handle:
 
 def _study(value, what: str) -> C.c_void_p:
     """The handle of a study given to another call."""
-    if not isinstance(value, Study):
-        raise TypeError(f"{what}: a study of gamut.exchange is required (new_study or open_study), "
-                        f"not a {type(value).__module__}.{type(value).__name__}")
-    return value.handle
+    given = getattr(value, "_exchange", value)    # that of a study from gamut.open
+    if not isinstance(given, Study):
+        kind = " (a gamut/1 study)" if getattr(value, "_exchange", value) is None else ""
+        raise TypeError(f"{what}: a study of gamut.exchange is required (new_study or open_study), or a gamut/2 one of "
+                        f"gamut.open, not a {type(value).__module__}.{type(value).__name__}{kind}")
+    return given.handle
 
 
 class Study(_Handle):
     """One in-memory study. A contract's layout or a request's inputs
-    give a read-only view of the study held by that owner."""
+    give a read-only view of the study held by that owner.
+
+    `print(study)`, `values`, `reasons` and `mesh` are those of `gamut.OpenStudy`, by the same
+    names. A row is chosen by its ID, as in the other calls here."""
+
+    def __str__(self) -> str:
+        return repr(self) if self._h is None else str(self._shared())
+
+    def _shared(self, **part):
+        from ._open import OpenStudy
+        # `rows` are IDs in the calls beside these, so a position would pass for one.
+        for position, number in (("rows", "row_ids"), ("row", "row_id")):
+            if part.get(position) is not None:
+                raise GamutError("", f"a study of gamut.exchange has its rows by their IDs: give {number}, or read the "
+                                        f"file with gamut.open, where {position} counts from 0")
+        return OpenStudy(self)
+
+    def values(self, name: str, **part):
+        """The values of a quantity, label, axis or mesh label, as
+        `gamut.OpenStudy.values` reads them, with its row_ids, nodes and cells."""
+        return self._shared(**part).values(name, **part)
+
+    def reasons(self, name: str, **part):
+        """Why values are missing, as `gamut.OpenStudy.reasons` says it."""
+        return self._shared(**part).reasons(name, **part)
+
+    def mesh(self, name: str | None = None, **which):
+        """The mesh of a row, with the values on it, as `gamut.OpenStudy.mesh`
+        reads it."""
+        return self._shared(**which).mesh(name, **which)
 
     _release, _what = "gamut_exchange_release", "study"
+    _added = None                                 # what adds columns by the words of gamut.create
 
     @property
     def handle(self) -> C.c_void_p:
@@ -796,9 +1039,42 @@ class Study(_Handle):
     def set_text(self, key: str, value: str | None) -> None:
         """Set one text of the file, or remove it with None. key is
         "file_id", "title", "license", "source", "references", "note" or
-        "marking"."""
+        "marking". A study to be saved gets a file_id and revision 1 when it
+        has none. A results file names the study it was computed from in
+        "computed_from_version_id". A study names the files it was made from,
+        such as the family of shapes of a sweep, in "derived_from_version_ids",
+        and a model's layout the studies it was trained on in
+        "trained_on_version_ids", both joined by "/"."""
         self._call("gamut_exchange_set_text", _text(key, "key"),
                    None if value is None else _text(value, key))
+
+    def set_long_name(self, name: str, long_name: str | None) -> None:
+        """A name for people, such as "L/D", for the support, axis, quantity,
+        label or correspondence `name`; None removes it. Nothing refers to
+        it."""
+        self._call("gamut_exchange_set_long_name", _text(name, "name"),
+                   _optional_text(long_name, "long name"))
+
+    def set_description(self, name: str, description: str | None) -> None:
+        """What a support, axis, quantity, label or correspondence is, in words
+        of at most 4096 bytes; None removes it. Say what its name and units leave
+        open: a sign convention, gauge or absolute pressure, a coordinate frame,
+        what a mean or a standard deviation was taken over."""
+        self._call("gamut_exchange_set_description", _text(name, "name"),
+                   _optional_text(description, "description"))
+
+    def validate(self) -> None:
+        """Checks every rule for every value, also of a study larger than
+        memory. Raises on the first violation."""
+        self._call("gamut_exchange_validate")
+
+    @property
+    def checked(self) -> bool:
+        """Whether every value has been checked: False for an opened study
+        until validate has succeeded, unless it was opened with check="all"."""
+        every = C.c_int()
+        self._call("gamut_exchange_checked", C.byref(every))
+        return bool(every.value)
 
     def set_revision(self, revision: int, parent: int | None = None) -> None:
         """Number this study, from 1, under its file_id, which is set first;
@@ -839,7 +1115,7 @@ class Study(_Handle):
 
     def set_cells(self, support: str, ids: np.ndarray, types: np.ndarray,
                   offsets: np.ndarray, node_ids: np.ndarray) -> None:
-        """Add ordered cells to a fixed or moving support. Each node ID refers to a site."""
+        """Add ordered cells to a support that is not changing. Each node ID refers to a site."""
         self._set_cells(support, ids, types, offsets, node_ids, None)
 
     def set_changing_cells(self, support: str, instance_offsets: np.ndarray, ids: np.ndarray,
@@ -877,12 +1153,81 @@ class Study(_Handle):
                    _f64p(points), points.size, _i64p(selectors), selectors.size,
                    None if group is None else _text(group, "group"))
 
-    def add_quantity(self, name: str, units: str, values: np.ndarray,
-                     support: str | None = None) -> None:
-        """A scalar quantity (values [rows]) or, on a support, a node quantity:
-        values [rows, sites] on a fixed or moving support, [samples] on a changing
-        one."""
-        self._add_values(name, units, values, (), support, None, 6)
+    def add_quantity(self, name: str, units: str, values, support: str | None = None, **words) -> None:
+        """One quantity, whole or in parts, by the words of `gamut.create`:
+
+            study.add_quantity("pressure", "Pa", values, mesh="wing", at="cell", role="result")
+
+        This is `gamut.NewStudy.add_quantity`, which says what `values` can be and lists
+        the words: role, mesh, at, axes, dtype, reasons, lower, upper, vector, frame,
+        component, reference_values, of, statistic, q, method, with_respect_to, run_group, long_name and description.
+        `support` is the earlier word for a mesh whose nodes have the values."""
+        if words and support is not None:
+            raise ValueError(f"{name}: say mesh, not support, beside {', '.join(words)}")
+        if not words and isinstance(values, np.ndarray) and values.dtype == np.float64:
+            self._add_values(name, units, values, (), support, None, _dtype_code(name, values))
+            return
+        self._columns().add_quantity(name, units, values, **({"mesh": support} if support is not None else {}), **words)
+
+    def add_mesh(self, name: str, mesh, **words) -> None:
+        """One mesh, the same in every row, or one for each row or shape, as
+        `gamut.NewStudy.add_mesh` takes it, with the words units, varies,
+        shape_ids, shape_of_row, group, positions, reference, counts, frame, coordinates,
+        long_name and description. The rows are set first. Use `positions` for a shape that a model
+        computes or takes, or one measured with an uncertainty."""
+        self._columns().add_mesh(name, mesh, **words)
+
+    def add_frame(self, name: str, description: str | None = None, **words) -> None:
+        """A right-handed coordinate frame, as `gamut.NewStudy.add_frame` takes it, with the
+        words parent, origin, axes, cylindrical_axis and long_name. Its parent comes before it, and
+        what names it after it. The vectors that it names can follow."""
+        self._columns().add_frame(name, description, **words)
+
+    def frame(self, name: str) -> dict[str, str | dict[str, str]]:
+        """What a frame states of parent, origin, axes and cylindrical_axis. The origin and each
+        axis are the name of a vector, or "same" for that of the parent."""
+        buffers = [C.create_string_buffer(NAME_SIZE) for _ in range(6)]
+        self._call("gamut_exchange_frame", self._find(FRAMES, name), None, 0,
+                   *(part for b in buffers for part in (b, NAME_SIZE)))
+        parent, origin, x, y, z, about = ("same" if (word := b.value.decode("utf-8")) == _SAME else word for b in buffers)
+        axes = {axis: part for axis, part in zip("xyz", (x, y, z)) if part}
+        stated = {"parent": parent, "origin": origin, "axes": axes, "cylindrical_axis": about}
+        return {key: part for key, part in stated.items() if part}
+
+    def set_support_frame(self, support: str, frame: str | None,
+                          coordinates: list[str] | tuple[str, ...] | None) -> None:
+        """Say which frame the points of a support are in and which of its coordinates they
+        have, as ["x", "z"]. Pass two None values to clear both."""
+        self._call("gamut_exchange_set_support_frame", _text(support, "support"), _optional_text(frame, "frame"),
+                   None if coordinates is None else _text("/".join(coordinates), "coordinates"))
+
+    def support_frame(self, name: str) -> tuple[str, list[str]] | None:
+        """Return (frame, coordinates) of a support if the producer declared them."""
+        frame, coordinates = (C.create_string_buffer(NAME_SIZE) for _ in range(2))
+        present = C.c_int()
+        self._call("gamut_exchange_support_frame", self._find(SUPPORTS, name), C.byref(present),
+                   frame, NAME_SIZE, coordinates, NAME_SIZE)
+        if not present.value:
+            return None
+        return frame.value.decode("utf-8"), coordinates.value.decode("utf-8").split("/")
+
+    def add_label(self, name: str, values, **words) -> None:
+        """A label: a category for each row, as text, or with mesh and at one for each
+        node or cell, as `gamut.NewStudy.add_label` takes it, with the words role,
+        categories, mesh, at, long_name and description. The rows are set first."""
+        self._columns().add_label(name, values, **words)
+
+    def release(self) -> None:
+        """Release the handle once. Releasing a view leaves its owner open."""
+        if self._added is not None:
+            self._added.end()                     # it refers to this one
+        super().release()
+
+    def _columns(self):
+        from ._new import Added
+        if self._added is None:
+            self._added = Added(self)
+        return self._added
 
     def add_coordinate_axis(self, name: str, units: str, coordinates: np.ndarray) -> None:
         """A fixed numeric axis, its coordinates kept in the given order."""
@@ -920,7 +1265,7 @@ class Study(_Handle):
         """Supply native float32, int64 or float64 values per row or per node.
         reasons, when given, is uint8 of the same shape: 0 where the value is
         present, and beside a missing float, which is NaN, 1 (not observed),
-        2 (failed), 3 (withheld) or 4 (unspecified)."""
+        2 (failed), 3 (withheld), 4 (unspecified) or 5 (not applicable)."""
         self._add_values(name, units, values, axes, support, reasons, _dtype_code(name, values))
 
     def add_cell_quantity(self, name: str, units: str, values: np.ndarray, support: str,
@@ -971,7 +1316,8 @@ class Study(_Handle):
                    _optional_text(vector, "vector"), _optional_text(axis, "axis"))
 
     def component(self, name: str) -> tuple[str, str] | None:
-        """Return (vector name, axis) if the producer declared both."""
+        """Return (vector name, axis) if the producer declared both. It is refused for a direction of
+        a frame, which frame_component gives."""
         vector = C.create_string_buffer(NAME_SIZE)
         axis = C.create_string_buffer(NAME_SIZE)
         present = C.c_int()
@@ -980,6 +1326,44 @@ class Study(_Handle):
         if not present.value:
             return None
         return vector.value.decode("utf-8"), axis.value.decode("utf-8")
+
+    def set_frame_component(self, name: str, vector: str | None, frame: str | None,
+                            direction: str | None) -> None:
+        """Say along which direction of a frame a quantity is given: "x", "y", "z", "r" or
+        "theta", or "-z" for the opposite of one. vector names the vector that it is a component
+        of, None for one by itself. Pass three None values to clear them."""
+        self._call("gamut_exchange_set_frame_component", _text(name, "name"), _optional_text(vector, "vector"),
+                   _optional_text(frame, "frame"), _optional_text(direction, "direction"))
+
+    def frame_component(self, name: str) -> tuple[str | None, str | None, str] | None:
+        """Return (vector, frame, direction) of any component, or None for a quantity that is
+        none. The frame is None where it names none and is along a coordinate of its support."""
+        vector, frame, direction = (C.create_string_buffer(NAME_SIZE) for _ in range(3))
+        present = C.c_int()
+        self._call("gamut_exchange_quantity_frame_component", self._find(QUANTITIES, name), C.byref(present),
+                   vector, NAME_SIZE, frame, NAME_SIZE, direction, NAME_SIZE)
+        if not present.value:
+            return None
+        return vector.value.decode("utf-8") or None, frame.value.decode("utf-8") or None, direction.value.decode("utf-8")
+
+    def set_reference_values(self, name: str, values: Mapping[str, str]) -> None:
+        """Say what a quantity, or every component of a vector, was made with: the names of
+        constants, of quantities with one value per row or of vectors of them, by words
+        such as "area". They replace those that it had, and none clears them."""
+        words, names = (_names(list(part), f"{name} reference values") for part in (values, values.values()))
+        self._call("gamut_exchange_set_reference_values", _text(name, "name"), _strings(words), _strings(names),
+                   len(words))
+
+    def reference_values(self, name: str) -> dict[str, str]:
+        """What a quantity was made with, the names by the producer's words."""
+        i, n = self._find(QUANTITIES, name), _I64()
+        self._call("gamut_exchange_reference_value_count", i, C.byref(n))
+        out = {}
+        for k in range(n.value):
+            word, of = (C.create_string_buffer(NAME_SIZE) for _ in range(2))
+            self._call("gamut_exchange_reference_value", i, k, word, NAME_SIZE, of, NAME_SIZE)
+            out[word.value.decode("utf-8")] = of.value.decode("utf-8")
+        return out
 
     def set_relation(self, name: str, of: str | None, *, statistic: str | None = None,
                      q: float | None = None, method: str | None = None,
@@ -992,13 +1376,13 @@ class Study(_Handle):
 
     def relation(self, name: str) -> dict[str, str | float] | None:
         """Return only the fields the producer declared."""
-        fields = {k: C.create_string_buffer(NAME_SIZE)
+        fields = {k: C.create_string_buffer(LONG_NAME_SIZE)
                   for k in ("of", "statistic", "method", "with_respect_to")}
         present, has_q, q = C.c_int(), C.c_int(), C.c_double()
         self._call("gamut_exchange_quantity_relation", self._find(QUANTITIES, name),
-                   C.byref(present), fields["of"], NAME_SIZE, fields["statistic"], NAME_SIZE,
-                   fields["method"], NAME_SIZE, C.byref(has_q), C.byref(q),
-                   fields["with_respect_to"], NAME_SIZE)
+                   C.byref(present), fields["of"], LONG_NAME_SIZE, fields["statistic"], LONG_NAME_SIZE,
+                   fields["method"], LONG_NAME_SIZE, C.byref(has_q), C.byref(q),
+                   fields["with_respect_to"], LONG_NAME_SIZE)
         if not present.value:
             return None
         result = {k: v.value.decode("utf-8") for k, v in fields.items() if v.value}
@@ -1046,8 +1430,8 @@ class Study(_Handle):
 
     def declare_input(self, name: str, role: str | None,
                       bounds: tuple[float, float] | None = None) -> None:
-        """Declare an existing input: role "design", "condition" or "time", and
-        optionally its (lower, upper) bounds, both of them, in its units.
+        """Declare an existing row quantity or field as an input: role "design",
+        "condition" or, for a scalar, "time", and optionally its (lower, upper) bounds, both of them, in its units.
         role=None clears the declaration."""
         try:
             lo, hi = map(C.c_double, (0.0, 0.0) if bounds is None else bounds)
@@ -1058,7 +1442,8 @@ class Study(_Handle):
                    None if role is None else _text(role, "role"), bounds is not None, lo, hi)
 
     def input(self, name: str) -> tuple[str, tuple[float, float] | None] | None:
-        """Declared role and optional limits, or None when no role was given."""
+        """Declared input role and optional limits, or None when no input was
+        declared."""
         present, limited = C.c_int(), C.c_int()
         role = C.create_string_buffer(NAME_SIZE)
         lo, hi = C.c_double(), C.c_double()
@@ -1070,8 +1455,9 @@ class Study(_Handle):
 
     def add_row_label(self, name: str, role: str, categories: list[str], codes: np.ndarray) -> None:
         """One code per row, int32 or int64, each indexing the supplied list
-        of categories from 0. role is "group", "categorical", "split" or
-        "status"."""
+        of categories from 0. role is "group", "split", "status", or for
+        a category "categorical". "design" and "condition" say that the
+        category was set, "result" that it was found."""
         dtype = _code_dtype(name, codes)
         entries = _names(categories, "categories")
         self._call("gamut_exchange_add_row_label", _text(name, "name"), _text(role, "role"),
@@ -1095,12 +1481,15 @@ class Study(_Handle):
         return role.value.decode("utf-8"), categories, dtype.value, size.value
 
     def _categories(self, reader, i, count):
-        entry = C.create_string_buffer(NAME_SIZE)
-        categories = []
-        for k in range(count):
-            self._call(reader, i, k, entry, NAME_SIZE, None)
-            categories.append(entry.value.decode("utf-8"))
-        return categories
+        return [self._entry(reader, i, k) for k in range(count)]
+
+    def _entry(self, reader, i, k):
+        """Entry k of the categories of member i, of any length."""
+        length = _SZ()
+        self._call(reader, i, k, None, 0, C.byref(length))
+        entry = C.create_string_buffer(length.value + 1)
+        self._call(reader, i, k, entry, len(entry), None)
+        return entry.raw[: length.value].decode("utf-8")
 
     def add_mesh_label(self, name: str, support: str, dimension: str, codes: np.ndarray,
                        categories: list[str] | None = None) -> None:
@@ -1164,31 +1553,119 @@ class Study(_Handle):
 
     # Files
 
-    def create(self, path: str | os.PathLike[str]) -> str:
+    def create(self, path: str | os.PathLike[str], *, compression: int | None = None) -> str:
         """Publishes this study at a new path. Returns the library's notice
         after publication ("" when it has none); a failure raises and
-        publishes nothing."""
-        err = self._call("gamut_exchange_create", _path(path))
+        publishes nothing.
+
+        `compression` is the gzip level, 0 to 9 and 4 unless given. For a receiver with
+        Gamut 3.0, write the file and then `exchange.repack` it with for_reader="3.0"."""
+        with _Options(self._lib, compression=compression) as options:
+            err = self._call("gamut_exchange_create_with", _path(path), options)
         return err.message.decode("utf-8", "replace")
 
     def create_revision(self, batch: Study, revision: int,
-                        path: str | os.PathLike[str]) -> tuple[int, str]:
+                        path: str | os.PathLike[str], *, title: str | None = None, license: str | None = None,
+                        references: str | None = None, source: str | None = None,
+                        marking: str | None = None, marking_from: str | None = None,
+                        notes: Mapping[str, str | int | float] | None = None,
+                        compression: int | None = None, fill_missing_results: bool = False,
+                        strict: bool = False, remarks: list[str] | None = None) -> tuple[int, str]:
         """Publishes revision `revision` of this study with batch's rows at a
         new path. Returns the rows added and the library's notice after
         publication ("" when it has none); a failure raises and publishes
-        nothing."""
+        nothing.
+
+        The new file has one title, license, references and source. Where batch says
+        another than this study, give the text that holds for all rows, such as
+        source="solver A for runs 1 to 40, solver B for 41 to 60". `notes` are added to those
+        of this study, and one with the key of an old one takes its place; a note of
+        batch that this study lacks, or has with another text, must be among them.
+        Where markings differ, give `marking` or set `marking_from` to
+        `"base"` or `"batch"` to take a marking from that study.
+        With `fill_missing_results=True`, a declared floating-point result
+        absent from one study is missing on its rows (unspecified).
+        Pass a list as `remarks` to receive this join's comparisons and
+        choices. `strict=True` refuses unresolved comparisons before writing."""
         appended = _I64(-1)
-        err = self._call("gamut_exchange_create_revision", _study(batch, "batch"),
-                         _int64(revision, "revision"), _path(path), C.byref(appended))
+        with _remarks(self._lib, remarks) as report, _Options(
+            self._lib, title=title, license=license, references=references, source=source, notes=notes,
+            marking=marking, marking_from=marking_from, compression=compression,
+            fill_missing_results=fill_missing_results, strict=strict,
+        ) as options:
+            err = self._call("gamut_exchange_create_revision_with", _study(batch, "batch"),
+                             _int64(revision, "revision"), _path(path), options,
+                             C.byref(appended), report)
         return appended.value, err.message.decode("utf-8", "replace")
+
+    def add_results(self, results: Study, revision: int, path: str | os.PathLike[str], *,
+                    assume_same_study: bool = False, missing: str | None = None,
+                    marking: str | None = None, marking_from: str | None = None,
+                    status: dict[int, str] | None = None, title: str | None = None,
+                    license: str | None = None, references: str | None = None, source: str | None = None,
+                    notes: Mapping[str, str | int | float] | None = None,
+                    compression: int | None = None, strict: bool = False,
+                    remarks: list[str] | None = None) -> Added:
+        """Publishes revision `revision` of this study at a new path with the
+        results that another study, `results`, holds for some of
+        its rows: quantities this study lacks, and values it is missing.
+        Pass a list as `remarks` to receive this join's comparisons and
+        choices. `strict=True` refuses unresolved comparisons before writing.
+        Nothing it holds changes. Rows, instances, sites and cells are
+        matched by ID, and inputs, constants and geometry that both hold must
+        agree.
+
+        `results` names the study it was computed from in the text
+        "computed_from_version_id" (this study's "version_id", or that of a
+        recorded ancestor that had every row). A contributing version in
+        `added_version_ids` has no record of which rows it supplied. For that
+        version, an unknown version or no version, check the rows yourself
+        and give `assume_same_study=True`. This cannot override a contradiction.
+        `missing` is the reason, one of REASON_NAMES, why a new quantity
+        misses the rows that `results` lacks. `status` gives rows of
+        `results` another category of the status label. Look at the status
+        returned: a row that was filled in can still say it failed.
+
+        `title`, `license`, `references`, `source` and `notes` are those of the new file,
+        needed where `results` says another than this study, as in create_revision.
+        Where markings differ, give `marking` or set `marking_from` to
+        `"base"` or `"results"`."""
+        added, repeated, compared = _I64(), _I64(), _I64()
+        with _remarks(self._lib, remarks) as report, _Options(
+            self._lib, title=title, license=license, references=references, source=source, notes=notes,
+            marking=marking, marking_from=marking_from, compression=compression, strict=strict,
+        ) as options:
+            reason = 0
+            if missing is not None:
+                codes = {name: code for code, name in REASON_NAMES.items() if code != PRESENT}
+                if missing not in codes:
+                    raise ValueError(f"missing: one of {', '.join(codes)}, not {missing!r}")
+                reason = codes[missing]
+            changed = {} if status is None else status
+            rows = np.array([_int64(r, "status row") for r in changed], dtype=np.int64)
+            categories = _names(list(changed.values()), "status categories")
+            err = self._call("gamut_exchange_add_results", _study(results, "results"),
+                             _int64(revision, "revision"), _path(path), int(assume_same_study), reason,
+                             _i64p(rows), _strings(categories), rows.size, options,
+                             C.byref(added), C.byref(repeated), C.byref(compared), report)
+        shown = None
+        for name in self.names(ROW_LABELS):
+            role, given, codes = self.row_label(name)
+            if role == "status":
+                now = dict(zip(self.rows().tolist(), (given[c] for c in codes)))
+                now.update(changed)
+                shown = {r: now[r] for r in getattr(results, "_exchange", results).rows().tolist()}
+        return Added(added.value, repeated.value, compared.value, shown, err.message.decode("utf-8", "replace"))
 
     def create_contract(self, model_id: str, revision: int,
                         operations: list[Operation] | tuple[Operation, ...],
-                        path: str | os.PathLike[str], *, parent: int | None = None) -> str:
-        """Publishes a model contract at a new path. This study, without rows
-        or identity, is its layout, and each operation binds its quantities
+                        path: str | os.PathLike[str], *, parent: int | None = None,
+                        compression: int | None = None) -> str:
+        """Publishes a model contract at a new path. This study, without rows,
+        is its layout, and each operation binds its quantities
         by name. Returns the library's notice after publication ("" when it
-        has none); a failure raises and publishes nothing."""
+        has none); a failure raises and publishes nothing. The options are
+        those of create."""
         if type(operations) not in (list, tuple):
             raise TypeError("operations: supply an ordered list or tuple")
         trees = []
@@ -1213,7 +1690,9 @@ class Study(_Handle):
                                  _int64(revision, "revision"), parent is not None,
                                  0 if parent is None else _int64(parent, "parent"),
                                  ops, len(ops))
-            err = self._lib.call("gamut_exchange_create_contract", C.byref(spec), _path(path))
+            with _Options(self._lib, compression=compression) as options:
+                err = self._lib.call("gamut_exchange_create_contract_with", C.byref(spec),
+                                     _path(path), options)
         finally:
             for tree in trees:
                 self._lib._fn["gamut_tree_free"](tree)
@@ -1244,7 +1723,12 @@ class Study(_Handle):
 
     def text(self, key: str) -> str | None:
         """One text of the file, or None when it has none. key is "file_id",
-        "title", "license", "source", "references", "note" or "marking"."""
+        "title", "license", "source", "references", "note", "marking" or
+        another that set_text takes, or one that the library writes: "format_version",
+        "version_id", "ancestor_version_ids" and "ancestor_row_counts" (the rows
+        each had), "added_version_ids" (the files whose rows or results went into
+        this one), "created" (when this version was made, in UTC), "written_with", and in a prediction "model_version_id" and
+        "query_version_id"."""
         buf = C.create_string_buffer(TEXT_SIZE)
         length, present = _SZ(), C.c_int()
         self._call("gamut_exchange_get_text", _text(key, "key"), buf, TEXT_SIZE,
@@ -1274,7 +1758,7 @@ class Study(_Handle):
     def names(self, what: int) -> list[str]:
         """The names of the supports (SUPPORTS), quantities (QUANTITIES),
         correspondences (CORRESPONDENCES), fixed axes (AXES), row labels
-        (ROW_LABELS) or mesh labels (MESH_LABELS)."""
+        (ROW_LABELS), mesh labels (MESH_LABELS) or frames (FRAMES)."""
         listed = {
             SUPPORTS: ("gamut_exchange_support_info", [None, 0, None, None, None, None]),
             QUANTITIES: ("gamut_exchange_quantity_info", [None, 0, None, 0, None, None]),
@@ -1282,10 +1766,11 @@ class Study(_Handle):
             ROW_LABELS: ("gamut_exchange_row_label", [None, 0, None, None, None]),
             MESH_LABELS: ("gamut_exchange_mesh_label", [None, 0, None, None, None, None]),
             AXES: ("gamut_exchange_axis", [None, None, 0, None]),
+            FRAMES: ("gamut_exchange_frame", [None, 0] * 6),
         }
         if what not in listed:
-            raise ValueError(f"names takes SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS or "
-                             f"MESH_LABELS of gamut.exchange, as names(exchange.QUANTITIES), not {what!r}")
+            raise ValueError(f"names takes SUPPORTS, QUANTITIES, CORRESPONDENCES, AXES, ROW_LABELS, "
+                             f"MESH_LABELS or FRAMES of gamut.exchange, as names(exchange.QUANTITIES), not {what!r}")
         fn, rest = listed[what]
         n = _I64()
         self._call("gamut_exchange_count", what, C.byref(n))
@@ -1308,8 +1793,9 @@ class Study(_Handle):
 
     def support_info(self, name: str) -> tuple[str, str, int, int, int]:
         """(kind, units, instances, stored sites, samples) of any support:
-        kind "fixed", "moving" or "changing". Only changing supports count
-        packed samples. Fixed supports have zero instances."""
+        kind "fixed", "moving", "changing" or "position_fields". Only changing
+        supports count packed samples. Only moving and changing supports have
+        instances."""
         kind, units = C.c_int(), C.create_string_buffer(NAME_SIZE)
         n_instances, n_sites, n_samples = _I64(), _I64(), _I64()
         self._call("gamut_exchange_support_info", self._find(SUPPORTS, name), None, 0, units,
@@ -1341,7 +1827,7 @@ class Study(_Handle):
         return self._cells(i, n, refs, None) if n else None
 
     def _cell_counts(self, i: int) -> tuple[int, int]:
-        """(cells, node references) of fixed or moving support i."""
+        """(cells, node references) of support i, not a changing one."""
         n, refs = _I64(), _I64()
         self._call("gamut_exchange_cell_counts", i, C.byref(n), C.byref(refs))
         return n.value, refs.value
@@ -1424,10 +1910,7 @@ class Study(_Handle):
             positions = np.empty(n, dtype=np.float64)
             self._call("gamut_exchange_axis_coordinates", i, _f64p(positions), positions.size)
         else:
-            positions, label, length = [], C.create_string_buffer(NAME_SIZE), _SZ()
-            for k in range(n):
-                self._call("gamut_exchange_axis_label", i, k, label, NAME_SIZE, C.byref(length))
-                positions.append(label.raw[: length.value].decode("utf-8"))
+            positions = self._categories("gamut_exchange_axis_label", i, n)
         return kind, units, positions
 
     def _axis_info(self, i: int) -> tuple[str, str, int]:
@@ -1540,8 +2023,9 @@ class Study(_Handle):
         return ChangingBlock(values, reasons, ids, offsets)
 
     def support(self, name: str) -> tuple[str, np.ndarray, np.ndarray]:
-        """(units, site IDs, points [sites, dimensions]) of a fixed support. A
-        catalog needs moving_support() or catalog(), depending on its kind."""
+        """(units, site IDs, points [sites, dimensions]) of a fixed support,
+        the same for every row. Use `cells(name)` for its cells. For the
+        geometry of a particular row, use `mesh(name, row_id=...)`."""
         i = self._find(SUPPORTS, name)
         units, n = C.create_string_buffer(NAME_SIZE), _I64()
         self._call("gamut_exchange_support", i, None, 0, units, NAME_SIZE, C.byref(n))
@@ -1640,24 +2124,42 @@ class Contract(_Owner):
                 return {} if not op.numbers else self._lib._numbers(op.numbers)
         raise ValueError(f"the contract has no operation {safe(operation)}")
 
-    def copy(self, path: str | os.PathLike[str]) -> str:
+    def copy(self, path: str | os.PathLike[str], *, compression: int | None = None) -> str:
         """Publishes the whole contract unchanged at a new path. Returns the
-        library's notice after publication ("" when it has none)."""
+        library's notice after publication ("" when it has none). The options
+        are those of Study.create."""
         self._live()
-        err = self._lib.call("gamut_exchange_create_contract", self._view, _path(path))
+        with _Options(self._lib, compression=compression) as options:
+            err = self._lib.call("gamut_exchange_create_contract_with", self._view, _path(path),
+                                 options)
         return err.message.decode("utf-8", "replace")
 
     def prepare_request(self, query: Study, rows: np.ndarray, result_id: str,
-                        result_revision: int) -> Request:
+                        result_revision: int, *, use_model_constants: bool = False,
+                        marking: str | None = None, marking_from: str | None = None,
+                        strict: bool = False) -> Request:
         """Checks a request to apply every operation to the rows of query
         whose int64 IDs rows holds, in that order, for a result identified
         as (result_id, result_revision). Nothing is computed. The request
-        stays valid after this contract and query are released."""
+        stays valid after this contract and query are released.
+
+        A query that states another value of a constant than the contract, or
+        another support or axis of a result, is refused. use_model_constants=True asks
+        for the contract's. Where markings differ, give the prediction's
+        `marking` or set `marking_from` to `"model"` or `"query"`.
+
+        Request.remarks() says what else to look at: inputs outside the
+        contract's bounds, a description or a reference shape that differs, and
+        the status of the rows. All but the status is also shown on sys.stderr
+        as the request is made. strict=True refuses it instead."""
         _array(rows, np.int64, 1, "row IDs")
         h = _H()
-        self._lib.call("gamut_exchange_prepare_request", self._live(), _study(query, "query"),
-                       _i64p(rows), rows.size, _text(result_id, "result_id"),
-                       _int64(result_revision, "result_revision"), C.byref(h))
+        with _Options(self._lib, strict=strict, use_model_constants=use_model_constants,
+                      marking=marking, marking_from=marking_from) as options:
+            self._lib.call("gamut_exchange_prepare_request_with", self._live(),
+                           _study(query, "query"), _i64p(rows), rows.size,
+                           _text(result_id, "result_id"),
+                           _int64(result_revision, "result_revision"), options, C.byref(h))
         return Request(self._lib, h)
 
 
@@ -1677,6 +2179,31 @@ class Request(_Owner):
         supports, axes and labels they use, and the contract's constants.
         It has no identity and is read-only."""
         return Study(self._lib, C.c_void_p(self._contents().inputs), self)
+
+    def remarks(self) -> list[str]:
+        """What to look at, a sentence each. First what use_model_constants accepted: a
+        constant, or a support or axis of a result, that is another in the
+        query. Then inputs outside the contract's bounds, and descriptions and
+        reference shapes that differ. Last, how many of the requested rows have
+        each category of the query's status label."""
+        out = []
+        while (text := self._lib._fn["gamut_exchange_request_remark"](
+                self._live(), len(out))) is not None:
+            out.append(text.decode("utf-8"))
+        return out
+
+    def set_text(self, key: str, value: str | None) -> None:
+        """What you say of the prediction in words: key "source" for the
+        program that computed it, "title", "license", "references" or "note".
+        None removes it. The predictions published from here on have it."""
+        self._lib.call("gamut_exchange_request_set_text", self._live(), _text(key, "key"),
+                       None if value is None else _text(value, key))
+
+    def set_notes(self, entries: dict[str, str | int | float]) -> None:
+        """Replace all public notes of the prediction, as `Study.set_notes`
+        does."""
+        notes = _notes(entries)
+        self._lib.call("gamut_exchange_request_set_notes", self._live(), notes, len(notes))
 
     def rows(self) -> np.ndarray:
         """The requested row IDs in the requested order."""
@@ -1713,12 +2240,12 @@ class Request(_Owner):
         return info.result_id.decode("utf-8"), info.result_revision
 
     def publish(self, rows: np.ndarray, answers: list[Answer] | tuple[Answer, ...],
-                path: str | os.PathLike[str]) -> str:
+                path: str | os.PathLike[str], *, compression: int | None = None) -> str:
         """Publishes one answer per result, in any order, for the request's
         rows in its order, with an attribution naming both sources and every
         binding. Returns the library's notice after publication ("" when it
         has none). A refusal publishes nothing and leaves the request as it
-        was, to answer again."""
+        was, to answer again. The options are those of Study.create."""
         _array(rows, np.int64, 1, "row IDs")
         if type(answers) not in (list, tuple):
             raise TypeError("answers: supply an ordered list or tuple")
@@ -1744,6 +2271,7 @@ class Request(_Owner):
             slot.n_entities = 0 if entities is None else entities.size
             slot.dtype, slot.n_values, slot.values = code, a.values.size, a.values.ctypes.data
             keep.append((dims, dimensions, entities, a.values))
-        err = self._lib.call("gamut_exchange_publish_prediction", self._live(), _i64p(rows),
-                             rows.size, given, len(given), _path(path))
+        with _Options(self._lib, compression=compression) as options:
+            err = self._lib.call("gamut_exchange_publish_prediction_with", self._live(),
+                                 _i64p(rows), rows.size, given, len(given), _path(path), options)
         return err.message.decode("utf-8", "replace")

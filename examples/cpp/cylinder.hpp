@@ -6,31 +6,32 @@
 #include <cstdint>
 #include <vector>
 
-#include <gamut/gamut.hpp>
+#include <gamut/study.hpp>
 
 struct Ring {
-  std::vector<double> points;  // nodes x 2, around each ring first
-  gamut::Cells cells;          // VTK quadrilaterals
-  std::vector<double> t, r;    // each node's polar coordinates
+  gamut::Mesh mesh;          // VTK quadrilaterals, their nodes around each ring first
+  std::vector<double> t, r;  // each node's polar coordinates
 };
 
 inline Ring ring(int n_theta = 48, int n_r = 12, double radius = 1.0, double outer = 6.0) {
   const double pi = std::acos(-1.0);
   Ring g;
+  gamut::Mesh& m = g.mesh;
+  m.dimensions = 2;
   for (int j = 0; j < n_r; ++j) {
     for (int i = 0; i < n_theta; ++i) {
       g.t.push_back(2 * pi * i / n_theta);
       g.r.push_back(radius * std::pow(outer, double(j) / (n_r - 1)));
-      g.points.insert(g.points.end(), {g.r.back() * std::cos(g.t.back()), g.r.back() * std::sin(g.t.back())});
+      m.points.insert(m.points.end(), {g.r.back() * std::cos(g.t.back()), g.r.back() * std::sin(g.t.back())});
     }
   }
-  g.cells.offsets.push_back(0);
+  m.cell_offsets.push_back(0);
   for (int j = 0; j < n_r - 1; ++j) {
     for (int i = 0; i < n_theta; ++i) {
       const int64_t a = j * n_theta + i, b = j * n_theta + (i + 1) % n_theta;
-      g.cells.types.push_back(9);
-      g.cells.connectivity.insert(g.cells.connectivity.end(), {a, b, b + n_theta, a + n_theta});
-      g.cells.offsets.push_back(int64_t(g.cells.connectivity.size()));
+      m.celltypes.push_back(9);
+      m.cell_connectivity.insert(m.cell_connectivity.end(), {a, b, b + n_theta, a + n_theta});
+      m.cell_offsets.push_back(int64_t(m.cell_connectivity.size()));
     }
   }
   return g;

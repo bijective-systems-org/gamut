@@ -8,12 +8,19 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <system_error>
 
 #include "codec.hpp"
 #include "names.hpp"
+#include "notice.hpp"
 #include "reader.hpp"
+#include "run_log.hpp"
+#include "session.hpp"
 #include "validate.hpp"
 #include "writer.hpp"
+#include "../formats/gamut2/src/identify.hpp"
+#include "../formats/gamut2/src/publish.hpp"
+#include "../formats/gamut2/src/revision.hpp"
 
 namespace gamut_core {
 namespace internal {
@@ -25,11 +32,35 @@ void need(bool ok, const std::string& rule, const std::string& message,
   if (!ok) throw Error(rule, message, path);
 }
 
+// Extract, write_copy and the gamut/1 append path read only gamut/1.
+enum class Copy { Append, Extract, Rewrite };
+
+void need_one(const std::string& path, Copy operation) {
+  // One that cannot be opened says so itself.
+  bool two = false;
+  for (const auto& a : File::open_read(path).attributes("/")) {
+    two = two || (a.name == "format" && a.value.kind() == AttrValue::Kind::Str && a.value.as_text() == "gamut/2");
+  }
+  if (!two) return;
+  const std::string file = "\"" + path + "\" is gamut/2";
+  if (operation == Copy::Append) {
+    throw Error("E1", file + ". All files in an append must be studies of the same format");
+  }
+  if (operation == Copy::Rewrite) {
+    throw Error("E1", file + ". Use gamut repack to rewrite a whole gamut/2 file");
+  }
+  if (exchange::identify(path) == exchange::ReaderKind::Contract) {
+    throw Error("E1", file + ". A model contract has no study rows to extract");
+  }
+  throw Error("E1", file + ", and this call is for gamut/1. Extract cannot write selected rows to a new gamut/2 study. "
+                          "Use gamut get with --rows to export selected values to CSV or NumPy");
+}
+
 // A copy reads every row of its source; a source that breaks a rule could
 // be refused halfway, so it is refused before the first row.  Returns the
 // source's findings.
-Report need_valid(const std::string& path) {
-  (void)File::open_read(path);   // one that cannot be opened says so itself
+Report need_valid(const std::string& path, Copy operation) {
+  need_one(path, operation);
   Report r = validate_file(path);
   for (const auto& f : r.findings) {
     if (f.severity != "error") continue;
@@ -312,7 +343,7 @@ std::set<std::string> need_whole(const Reader& r, const Report& report, const st
 
 void need_distinct(const std::string& src, const std::string& dst) {
   std::error_code e;
-  const bool same = std::filesystem::exists(dst, e) && std::filesystem::equivalent(src, dst, e);
+  const bool same = std::filesystem::equivalent(std::filesystem::u8path(src), std::filesystem::u8path(dst), e);
   need(!same, "", "the source and the destination are one file");
 }
 
@@ -788,6 +819,36 @@ void check_marking(const std::string& file_marking, const std::string& rows_mark
               "portion_marking");
 }
 
+namespace {
+
+namespace ex = gamut_core::exchange;
+
+// A stopped writer may have rows which a reader of the study alone cannot
+// see. Leave recovery to the writer, also when given a link to the study.
+ex::Study for_revision(const std::string& path) {
+  std::error_code ec;
+  const auto real = std::filesystem::canonical(std::filesystem::u8path(path), ec);
+  if (ec) throw Error("E1", "cannot open \"" + path + "\": " + ec.message());
+  const std::string file = real.u8string();
+  const std::string log = RunLog::beside(file);
+  FileState state;
+  const std::string error = state_of(log, state);
+  need(error.empty(), "", "cannot check \"" + log + "\": " + error);
+  need(!state.exists, "", "finish adding runs to \"" + path + "\" before joining files. The runs in \"" +
+                           log + "\" are separate from the study");
+  const auto kind = ex::identify(file);
+  need(kind != ex::ReaderKind::Contract, "", "\"" + path + "\" is a model contract. Append takes studies");
+  need(kind == ex::ReaderKind::Study, "E1", "\"" + path + "\" is gamut/1. All files must be gamut/2 studies");
+  ex::ReadOptions options;
+  options.as_read = true;
+  ex::Study study = ex::read_study(file, options);
+  const auto& m = study.metadata;
+  marking_opened(m.marking.value_or(""), m.file_id.value_or(""), path);
+  return study;
+}
+
+}  // namespace
+
 std::int64_t append_file(const std::string& dst, const std::string& src,
                          const std::optional<std::string>& marking) {
   return append_files(dst, {src}, marking);
@@ -795,19 +856,109 @@ std::int64_t append_file(const std::string& dst, const std::string& src,
 
 std::int64_t append_files(const std::string& dst, const std::vector<std::string>& srcs,
                           const std::optional<std::string>& marking) {
+  ex::Stated stated;
+  stated.marking.value = marking;
+  return append_files_with(dst, srcs, stated);
+}
+
+std::int64_t append_files_with(const std::string& dst, const std::vector<std::string>& srcs,
+                               const ex::Stated& choices, bool strict, std::vector<std::string>* remarks) {
+  const auto& marking = choices.marking.value;
+  const auto& marking_from = choices.marking.from;
   need(!srcs.empty(), "", "no source file is given; append takes one or more");
   // With several sources, an error names the one it is about.
   const bool many = srcs.size() > 1;
+  const auto source_number = [&](std::size_t k) {
+    return many ? "source " + std::to_string(k + 1) + " of " + std::to_string(srcs.size()) + ", " : "";
+  };
+  const auto prefix = [&](std::size_t k) { return source_number(k) + "\"" + srcs[k] + "\": "; };
   auto about = [&](std::size_t k, auto&& step) {
     try {
       step();
     } catch (const Error& e) {
       if (!many) throw;
-      throw Error(e.rule(), "source " + std::to_string(k + 1) + " of " +
-                                std::to_string(srcs.size()) + ", \"" + srcs[k] + "\": " + e.what(),
-                  e.path());
+      throw Error(e.rule(), prefix(k) + e.what(), e.path());
     }
   };
+  const bool two = ex::declares_exchange(dst);
+  if (!two) {
+    need_one(dst, Copy::Append);
+    need(!strict, "", "strict takes gamut/2 studies");
+    need(!remarks, "", "join remarks take gamut/2 studies");
+    need(!choices.fill_missing_results, "", "fill_missing_results takes gamut/2 studies");
+    need(!marking_from, "", "only gamut/2 can take a marking from a named input. For gamut/1 give the output marking");
+  }
+  for (std::size_t k = 0; k < srcs.size(); ++k) {
+    about(k, [&] {
+      need_distinct(srcs[k], dst);
+      for (std::size_t j = 0; j < k; ++j) {
+        std::error_code e;
+        need(!std::filesystem::equivalent(std::filesystem::u8path(srcs[j]), std::filesystem::u8path(srcs[k]), e), "",
+             "it is source " + std::to_string(j + 1) + " too; a file is appended once");
+      }
+      if (!two) need_valid(srcs[k], Copy::Append);
+    });
+  }
+  if (two) {
+    auto session = AppendSession::lock(dst, srcs);
+    std::vector<std::string> local;
+    auto& lines = remarks ? *remarks : local;
+    bool upgraded = false;
+    std::array<char, 1024> cleanup{};
+    std::int64_t total = 0;
+    {
+      ex::Study study = for_revision(dst);
+      ex::Stated stated = choices;
+      stated.marking.from.reset();
+      std::optional<std::size_t> selected;
+      std::optional<ex::Study> held;
+      if (choices.marking.given()) {
+        if (!marking_from || *marking_from == "destination") {
+          stated.marking.value = choices.marking.resolve("destination", study.metadata.marking, "source", {}, "R2");
+        } else {
+          for (std::size_t k = 0; k < srcs.size(); ++k) {
+            if ((!many && *marking_from == "source") || *marking_from == "source:" + std::to_string(k + 1)) selected = k;
+          }
+          need(selected.has_value(), "R2", "take the marking from destination or a source in command order, "
+               "such as source:1 for the first source", "marking");
+          // Use the same open file for the marking and the rows, even
+          // when the selected file is the last of several sources.
+          about(*selected, [&] {
+            held = for_revision(srcs[*selected]);
+            stated.marking.value = choices.marking.resolve("destination", study.metadata.marking,
+                                                            *marking_from, held->metadata.marking, "R2");
+          });
+        }
+      }
+      std::optional<std::int64_t> revision = ex::next_revision(study.metadata);
+      const auto before = study.rows.size();
+      upgraded = study.version == ex::Version::V3_0;
+      ex::JoinRemarks told;
+      for (std::size_t k = 0; k < srcs.size(); ++k) {
+        about(k, [&] {
+          // A comparison can concern either side. After the first join the base also holds earlier batches.
+          told.source(source_number(k) + "base \"" + dst + "\"" + (k ? " with earlier batches" : "") +
+                      ", batch \"" + srcs[k] + "\": ");
+          ex::Study batch = selected == k ? std::move(*held) : for_revision(srcs[k]);
+          study = ex::compose_revision(study, batch, revision, ex::kLatest, &told, stated);
+          revision.reset();
+        });
+      }
+      total = static_cast<std::int64_t>(study.rows.size() - before);
+      lines = std::move(told).finish(strict);
+      ex::publish_study(study, session->place(), cleanup.data(), cleanup.size(), {ex::kLatest, 4});
+    }  // Release the readers before replacing the destination on Windows.
+    const std::string note = session->publish();
+    try {
+      if (upgraded) tell(dst, "the new revision needs Gamut 3.1 or later. Gamut 3.0 cannot open it");
+      for (const auto& text : lines) tell(dst, text);
+      if (cleanup[0]) tell(dst, cleanup.data());
+      if (!note.empty()) tell(dst, note);
+    } catch (...) {
+      // The revision is already in place. A missed notice must not invite a retry.
+    }
+    return total;
+  }
   // What a source must hold against the destination; returns how its
   // mesh-label codes become the destination's.
   auto check = [&](const Reader& d, const Reader& s) {
@@ -817,19 +968,6 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
     check_marking(d.schema().portion_marking, s.schema().portion_marking, marking);
     return maps;
   };
-  // Every source is checked before the destination is opened to write, so
-  // a refusal costs no copy and leaves its bytes as they were.
-  for (std::size_t k = 0; k < srcs.size(); ++k) {
-    about(k, [&] {
-      need_distinct(srcs[k], dst);
-      for (std::size_t j = 0; j < k; ++j) {
-        std::error_code e;
-        need(!std::filesystem::equivalent(srcs[j], srcs[k], e), "",
-             "it is source " + std::to_string(j + 1) + " too; a file is appended once");
-      }
-      need_valid(srcs[k]);
-    });
-  }
   std::string evaluated_from;   // the destination's, as the sources were checked against it
   {
     const auto d = Reader::open(dst);
@@ -840,7 +978,7 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
   }
   // Check each source again against the locked destination, then copy
   // from the same open source. Keep just one source open at a time.
-  auto w = Writer::open_append(dst, evaluated_from);
+  auto w = Writer::open_append(dst, evaluated_from, srcs);
   // The rows go to a copy that replaces the destination only when every
   // source is in: a failure partway leaves the destination as it was.
   std::int64_t total = 0;
@@ -857,6 +995,7 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
       }
     }
     if (marking) w->set_attribute("portion_marking", *marking);
+    std::vector<std::string> said;   // once the runs are in the file
     for (std::size_t k = 0; k < srcs.size(); ++k) {
       about(k, [&] {
         const auto s = Reader::open(srcs[k]);
@@ -864,10 +1003,34 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
         const std::int64_t n = s->schema().rows;
         copy_rows(*s, *w, positions(Selection::all(), n), false, maps, false, &known);
         total += n;
+        if (!s->schema().source.empty() && s->schema().source != d->schema().source) {
+          said.push_back("the source of \"" + srcs[k] + "\", \"" + s->schema().source + "\", is not in \"" + dst +
+                         "\", where its runs now are. A note can say which runs came from where");
+        }
+        if (s->schema().source.empty() && !d->schema().source.empty()) {
+          said.push_back("\"" + srcs[k] + "\" does not say where its runs come from, and in \"" + dst + "\" they now stand under the source \"" +
+                         d->schema().source + "\". Where that is not true of them, say so in a note");
+        }
+        // The file keeps what it says of itself, which can be out of date now.
+        const Schema &mine = d->schema(), &theirs = s->schema();
+        std::string left;
+        const auto also = [&](const std::string& what) { left += (left.empty() ? "" : ", ") + what; };
+        if (!theirs.title.empty() && theirs.title != mine.title) also("title");
+        if (!theirs.license.empty() && theirs.license != mine.license) also("license");
+        if (!theirs.references.empty() && theirs.references != mine.references) also("references");
+        const auto has = d->notes();
+        for (const auto& note : s->notes()) {
+          if (std::find(has.begin(), has.end(), note) == has.end()) also("note \"" + note.first + "\"");
+        }
+        if (!left.empty()) {
+          said.push_back("of \"" + srcs[k] + "\" these are not in \"" + dst + "\", which has its own or none: " + left +
+                         ". Its notes can be changed while it is open to add runs");
+        }
       });
     }
     d.reset();   // Windows replaces a file only while no one has it open
     w->close();
+    for (const std::string& line : said) tell(dst, line);
   } catch (...) {
     w->abandon(false);
     throw;
@@ -877,7 +1040,7 @@ std::int64_t append_files(const std::string& dst, const std::vector<std::string>
 
 void extract_file(const std::string& src, const std::string& dst, const Selection& rows) {
   need_distinct(src, dst);
-  need_valid(src);
+  need_valid(src, Copy::Extract);
   const auto s = Reader::open(src);
   need(s->schema().kind == "data", "E16", "a model file has no rows to extract");
   // What this library does not know, extract leaves out (spec section 17);
@@ -902,7 +1065,7 @@ void extract_file(const std::string& src, const std::string& dst, const Selectio
 
 void write_copy_file(const std::string& src, const std::string& dst) {
   need_distinct(src, dst);
-  const Report report = need_valid(src);
+  const Report report = need_valid(src, Copy::Rewrite);
   const auto s = Reader::open(src);
   const auto declared = need_whole(*s, report, src);
   auto w = declare_like(*s, dst, declared);
@@ -911,6 +1074,8 @@ void write_copy_file(const std::string& src, const std::string& dst) {
     if (s->schema().kind == "data") {
       copy_rows(*s, *w, positions(Selection::all(), s->schema().rows), true, {}, false);
     }
+    // The copy misses what its source does, and says so too (spec section 11.6).
+    if (s->schema().unfinished) w->keep_unfinished();
     w->close();
   } catch (...) {
     w->abandon(true);

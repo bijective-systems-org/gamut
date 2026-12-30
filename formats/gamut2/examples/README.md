@@ -1,22 +1,22 @@
 # Exchange examples
 
-Runnable examples of the `gamut/2` interfaces. Start with
+Runnable examples of `gamut/2`. Start with
 [one file](../README.md#quickstart) or [the duct receiver](#run-the-duct-receiver-in-five-languages).
 
 | File | Shows |
 |---|---|
-| [quickstart.py](quickstart.py) | scalar rows without a support, written and read back |
+| [quickstart.py](quickstart.py) | rows without a mesh, written and read back |
 | [identify.c](identify.c) | choose a reader from the file's declarations before opening it |
 | [notes.py](notes.py) | distinguish a file's distribution statement from a marking on a probe |
 | [precision.py](precision.py) | read a solver’s precision declaration separately from the storage type |
 | [runs.py](runs.py) | the last observation in a held-out run, using the split, group and time declarations |
 | [limits.py](limits.py) | a quantile selected by its target, compared with a constant in the same units |
-| [vibration.py](vibration.py) | fixed frequency and direction axes, a withheld value, and a block read by row ID, coordinate and label |
+| [vibration.py](vibration.py) | fixed frequency and direction axes, a withheld value, and values read by row ID, coordinate and label |
 | [probes.py](probes.py) | a line of pressure taps and a set of 3D temperature probes in one row |
 | [cells.py](cells.py) | look up pressure at each corner of two cells that share an edge |
-| [face_flux.py](face_flux.py) | distinguish a site reading from a face reading with the same ID |
+| [face_flux.py](face_flux.py) | distinguish a reading at a point from one on a face with the same ID |
 | [regions.py](regions.py) | find inlet edges and their vertex IDs before the first run |
-| [components.py](components.py) | find the same vector component under two different field names |
+| [components.py](components.py) | find one component of a vector, where one study has both and the other one |
 | [coupled.py](coupled.py) | two supports, a revision and a model contract for the C application |
 | [received.py](received.py) | what a file you received declares, without running its model |
 | [receiver.py](receiver.py) | the duct receiver in Python, through `gamut.exchange` |
@@ -26,16 +26,18 @@ Runnable examples of the `gamut/2` interfaces. Start with
 | [receiver.m](receiver.m) | the duct receiver in MATLAB, through the `gamutexchange` package |
 | [moving_grid.py](moving_grid.py) | find temperatures at a beam tip across cases that share two shapes |
 | [remeshing.py](remeshing.py) | find the outlet cell on two pipe grids and read its pressure in three cases |
-| [moving.py](moving.py) | two changing supports, the samples of chosen rows by row ID, and a revision that adds an instance |
+| [moving.py](moving.py) | two supports that change from row to row, in the exchange interface, the samples of chosen rows by row ID, and a revision that adds an instance |
 | [model_inputs.c](model_inputs.c) | read the length, units and bounds of a model input without running it |
 | [boundary_model.c](boundary_model.c) | distinguish two boundary fields from a wall profile of the same length |
 | [evaluate_model.c](evaluate_model.c) | the application that interprets `example.affine/1` and supplies predictions |
-| [exchange_ctypes.py](exchange_ctypes.py) | load the Python layer from this source tree |
-| [glue_test.py](glue_test.py) | checks that the glue refuses arrays it cannot pass faithfully, dense and packed |
+| [example.py](example.py) | what the short examples share: the package and a folder for the file |
+| [exchange_ctypes.py](exchange_ctypes.py) | load the exchange interface of this checkout, for the programs that take its path |
+| [glue_test.py](glue_test.py) | checks that the exchange interface refuses arrays it cannot pass faithfully, dense and packed |
 
-The Python receiver and `received.py` import the installed package. The
-other Python examples load the same layer directly from this checkout and
-take the path to the library as an argument.
+The Python programs import the installed package, except `coupled.py`,
+`moving.py` and `glue_test.py`, which load the exchange interface of this
+checkout and take the path of a core as an argument. The short examples take
+such a path too, to run with the package and a core from this checkout.
 
 ## Inspect a file you received
 
@@ -91,14 +93,14 @@ To find test rows, look for a [row label](../SPEC.md#252-row-labels-and-groups)
 with the role `split`. The producer chooses its name. In [runs.py](runs.py)
 the name is `fold`.
 
-In Python, use `from gamut import exchange`. On an open study, list the
-names with `study.names(exchange.ROW_LABELS)`. For each name, read
-`role, categories, codes = study.row_label(name)`. Choose the relevant
-label with `role == "split"`. If its categories include `test`,
-`study.rows()[codes == categories.index("test")]` gives the test row IDs.
+In Python, open the study with `gamut.open`, list its labels with
+`study.names("labels")` and choose the one whose `study.describe(name).role` is
+`split`. If its categories include `test`,
+`study.row_ids[study.values(name) == "test"]` gives the test row IDs, and
+`study.values(result, rows=study.values(name) == "test")` their values.
 
-Use the role `group` to find rows in the same group and `correspondence` to
-find [paired sites](../SPEC.md#1-what-a-file-holds) on different supports.
+Use the role `group` to find rows in the same group and `correspondence` of
+`gamut.exchange` to find [paired sites](../SPEC.md#1-what-a-file-holds) on different supports.
 Site IDs are local to each support.
 
 ## Run the duct receiver in five languages

@@ -10,6 +10,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "file_state.hpp"
 #include "types.hpp"
@@ -21,7 +23,9 @@ class AppendSession {
  public:
   // Takes the append lock of the file at `path` and removes copies that
   // stopped sessions left.  Refuses a file another session is appending to.
-  static std::unique_ptr<AppendSession> lock(const std::string& path);
+  // A join must leave its sources alone, even one named like a stopped copy.
+  static std::unique_ptr<AppendSession> lock(const std::string& path,
+                                             const std::vector<std::string>& sources = {});
   ~AppendSession();
   AppendSession(const AppendSession&) = delete;
   AppendSession& operator=(const AppendSession&) = delete;
@@ -29,6 +33,15 @@ class AppendSession {
   // Copies the file beside itself (a clone where the filesystem has them)
   // and returns the copy's path, which the session writes.
   const std::string& copy();
+  // The same path with nothing there, for a caller that writes the whole file.
+  const std::string& place();
+  // A writer that reads the original throughout the session needs the same
+  // evidence as copy() to distinguish a changed timestamp from changed data.
+  void remember();
+  // A 3.0 study has no version ID. Keep the checksum of the original
+  // with its unfinished runs so a later session can check the base.
+  std::uint64_t original_sum();
+  bool time_moved();
   // Makes the copy durable and renames it over the file; until it does the
   // file is unchanged, and it can be called again.  Returns a note when the
   // file was replaced but its folder could not be written to disk.  A
@@ -55,14 +68,13 @@ class AppendSession {
   std::string lock_path_;
   std::string copy_path_;
   FileState original_;
+  std::optional<std::uint64_t> sum_;
   bool ended_ = false;
 #ifdef _WIN32
   void* handle_ = nullptr;  // the lock file, deleted when this handle closes
 #else
   int fd_ = -1;
-  // What tells whether the file's bytes are still those copied: their checksum,
-  // or, of a copy the filesystem cloned without reading it, a second clone.
-  std::optional<std::uint64_t> sum_;
+  // A clone lets the checksum wait until the file's time actually moves.
   int clone_ = -1;
 #endif
 };

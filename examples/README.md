@@ -1,7 +1,7 @@
 # Gamut examples
 
 Start with [First file](https://bijective-systems-org.github.io/gamut/first-file.html).
-Each starter program writes `first.gamut` and reads back three lift coefficients.
+Each starter program writes three runs to `first.gamut` and reads back their lift coefficients.
 
 | Language | Program |
 |---|---|
@@ -13,4 +13,5 @@ Each starter program writes `first.gamut` and reads back three lift coefficients
 
 Run each program in a fresh working directory. The
 [example guide](https://bijective-systems-org.github.io/gamut/guide/index.html)
-covers run status, meshes, time series and models.
+has a page for each numbered program here. [plot_one_run.py](plot_one_run.py) plots
+a run of the file that [02_one_mesh.py](02_one_mesh.py) writes.

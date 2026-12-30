@@ -12,7 +12,10 @@ Opening a `gamut/1` file reads its groups and attributes, never field
 values or model data. Values are read when asked for. Opening a `gamut/2`
 file reads it whole, model data included, and checks it against its
 [specification](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md).
-The open stops at the first refusal.
+The open stops at the first refusal. A study of version 3.1 is opened
+[without reading its values](guide/large-studies.md#read-a-part)
+unless the program asks for `check="all"`. Each value is then checked before it
+is returned, and `validate` checks the rest.
 
 In both formats, every count taken from a file
 is checked against a limit before a buffer is sized, so a file that claims
@@ -30,14 +33,15 @@ untrusted input to your evaluator too.
 
 `gamut/1` allows only
 the gzip and shuffle filters, which HDF5 has built in, and a file naming
-another filter is refused. `gamut/2` allows no filters. The core in the
+another filter is refused. `gamut/2` files of version 3.1 have the same two
+and a checksum after them, and those of version 3.0 no filter. The core in the
 wheels, the toolbox and the
 release archives, which carries its own HDF5, also switches HDF5's filter
 plugins off; a core built against a shared HDF5, from source or in a conda
 package, leaves that switch to the other HDF5 users in the process. The core
-reads the compressed data of a `gamut/1` file itself, chunk by chunk, and a
+reads the compressed data of both formats itself, chunk by chunk, and a
 chunk that is not
-stored whole, or does not inflate to its full size, is refused (E23)
+stored whole, or does not inflate to its full size, is refused (E23, V3)
 before anything is copied from it; HDF5 trusts these sizes, and a crafted
 file could make it read or write past its own memory.
 
@@ -46,7 +50,7 @@ an unknown type (E6), a cell with the wrong number of nodes, or a cell that
 names a node the mesh does not have (E10) is refused, so a program that draws
 the mesh does not look outside its points.
 
-A `gamut/1` file's portion marking is shown when the file opens, as text the core
+A file's marking is shown when the file opens, as text the core
 composes the same way in every language: line ends become line feeds, and
 each byte that is not UTF-8, each control character but the line feed and
 the tab, each C1 control and each bidirectional override or isolate
@@ -54,15 +58,15 @@ becomes U+FFFD, so a crafted marking cannot move or clear a terminal,
 reorder what is shown, or break a decoder; `gamut info` shows it the same
 way. The notice is a courtesy, not a control: a program can route it or
 turn it off, and any HDF5 tool reads the file without it, so a program
-that turns it off takes on any duty to show the marking. Appending keeps
+that turns it off takes on any duty to show the marking. Appending to a `gamut/1` file keeps
 the destination's marking and refuses runs marked otherwise unless the
 call states the result's (E27).
 
-Opening a `gamut/2` file shows no notice. Read the `marking` text from the
-opened study, or from the layout of an opened model contract. The exchange
-interface returns that text as stored, so escape it before printing it to a
-terminal. In Python, `exchange.safe` does this. `gamut info` shows the
-marking a `gamut/2` file declares.
+The exchange interface for `gamut/2` returns the `marking` of a study or of a
+contract's layout as it is stored, so escape it before printing it to a
+terminal. In Python, `gamut.exchange.safe` does this. If inputs disagree,
+[choose a marking](guide/09-combining-files.md#choose-the-marking-for-the-whole-file)
+for the whole output before combining studies or preparing a prediction.
 
 `gamut validate` reports the rules a `gamut/1` file breaks, with where and
 why, within the limits below. For a `gamut/2` file it reports the first
@@ -71,6 +75,14 @@ the rules of its format. The check cannot establish that its values are
 physically correct or that the producer's claims are true. A
 read that cannot be carried out safely is refused with the rule and the
 path of what it concerns.
+
+The checksums in a `gamut/2` file of version 3.1 show accidental damage to
+its values: a chunk whose bytes changed is refused (V3). They do not show a
+change that somebody made on purpose, or values that were wrong when they were
+written. In a `gamut/1` file the compression of each chunk has a checksum of
+its own, which shows damage to compressed values (E23). Values stored without
+compression have none, in `gamut/1` files and in `gamut/2` files of version
+3.0, so damage there can go unnoticed.
 
 ## The limits
 
@@ -102,11 +114,21 @@ than the file has when they are compressed. To check label codes and missing res
 67 million); in a larger array it checks the structure only, and reports
 the array as unchecked (W11).
 
-The limits of `gamut/2` are part of the format, in
-[section 5 of its specification](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#5-limits).
-A file beyond them is refused (X11). They allow 2³¹ bytes of numeric
-content in a study. Because the file is read whole, by `gamut info` and
-`gamut validate` too, peak memory can be higher.
+A `gamut/2` study of version 3.0 holds at most 2 GiB of numeric content.
+The reader loads the whole study and refuses a file beyond the
+[3.0 limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#93-limits)
+(X11). Version 3.1 has [its own limits](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#51-marked-files)
+and allows larger studies.
+
+For a marked file the default budget for values held by the core is half
+the computer's memory or 3 GiB, whichever is greater. Use `memory` to
+set a different budget. Loading the whole study with `check="all"`
+fails (V2) if its values exceed the budget.
+
+The budget excludes output arrays. In Python, `study.values("p")`
+allocates space for the entire field even when the core reads it in
+blocks. [Select rows or nodes](guide/large-studies.md) to keep the
+returned array small.
 
 ## What it does not protect against
 

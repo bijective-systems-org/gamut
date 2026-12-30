@@ -1,9 +1,9 @@
 # Gamut documentation
 
-Gamut stores the inputs and results of an engineering study together.
-A reader can tell which pressure belongs to a mesh cell, which run
-failed, or which model a prediction names. Python, MATLAB, Julia, C++,
-C and Rust use the same core.
+Gamut is an open file format for sharing simulation results, experimental
+data and models. The files carry the units, labels and relationships
+another engineer needs to interpret the values. Python, MATLAB, Julia,
+C++, C and Rust use the same core.
 
 <span id="a-study-in-four-languages"></span>
 <span id="a-study-in-five-languages"></span>
@@ -18,16 +18,23 @@ C and Rust use the same core.
 [Installing](install.md) covers all six languages. The command line comes
 with the Python package.
 
+[How it works](concepts/README.md) follows a beam test from the engineer
+who measured the deflection to the modeler and on to a third engineer
+who compares predictions with the measurements.
+
 ## Build on the basics
 
-For a run table, [record a failed run and select the successful ones](guide/01-run-tables.md).
-For a field, [place values on nodes or cells](guide/02-one-mesh.md).
-These examples use `gamut/1`, which also supports appending runs,
-compression and reading parts of a large field.
+- For a run table, [record a failed run and choose the successful ones](guide/01-run-tables.md).
+- For a field, [store values on a mesh and plot one run](guide/02-one-mesh.md).
+- For several meshes in one run, or values over frequency,
+  [declare each by name](guide/11-several-meshes.md).
+- For runs that lack a result or a mesh, [say why](guide/12-missing-values.md).
+- For a study [larger than memory](guide/large-studies.md), write and read it
+  a part at a time.
+- For a fitted model, [compare predictions with measurements](guide/compare.md).
 
-For [several supports in one run](guide/exchange.md), use `gamut/2`.
-Start with a wing mesh, a set of probes and a frequency axis. Then
-[exchange a model or a prediction](guide/exchange.md#exchange-a-model-or-a-prediction).
+A study is stored in one of two formats, and the same calls serve both.
+[Two formats](concepts/formats.md) says which to choose.
 
 Browse [all examples](guide/README.md), [concepts](concepts/README.md),
 the [command line](reference/command-line.md) or the

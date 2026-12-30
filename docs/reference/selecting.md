@@ -3,7 +3,9 @@
 `select` (Python, MATLAB, Julia, C++, Rust), `gamut_select` (C) and
 `--where` (the command line) take a condition and return the positions of
 the rows that meet it, in increasing order. The language is the same
-everywhere, because the core evaluates it.
+everywhere, because the core evaluates it. It reads `gamut/1` files. In Python, a
+NumPy condition on `study.values(name)` chooses rows of either format
+([reading parts](../guide/08-reading-parts.md#runs)).
 
 ```text
 mach > 0.7
@@ -19,7 +21,7 @@ A comparison is a name, an operator and a value.
 
 | Name | Operators | Value |
 |---|---|---|
-| a parameter or a scalar | `==` `!=` `<` `<=` `>` `>=` | a decimal number: `0.7`, `-2`, `1e-5` |
+| an input or a result with one value per run | `==` `!=` `<` `<=` `>` `>=` | a decimal number: `0.7`, `-2`, `1e-5` |
 | a label | `==` `!=` | one of the label's names, in double quotes if it has spaces or any of `( ) = ! < >` |
 
 Operators and parentheses need no spaces around them. A single `=` is not

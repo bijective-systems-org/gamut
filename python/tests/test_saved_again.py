@@ -4,6 +4,7 @@ stored as it means is read, and what is not is refused."""
 from __future__ import annotations
 
 import json
+import re
 
 import numpy as np
 import pytest
@@ -60,7 +61,7 @@ def test_info_reports_the_rest_of_a_file_with_a_column_it_cannot_read(tmp_path, 
         f[name].attrs["_FillValue"] = f[name][0]
     assert cli.main(["info", p]) == 0
     said = capsys.readouterr().out
-    assert "b [1] 3 to 4" in said and said.count("cannot be read") == 1
+    assert re.search(r"  b  1  one per row, design; values 3 to 4\n", said) and said.count("cannot be read") == 1
     assert cli.main(["info", p, "--json"]) == 0
     doc = json.loads(capsys.readouterr().out)
     entry, = [x for x in doc["parameters"] + doc["labels"] if x["name"] == name]

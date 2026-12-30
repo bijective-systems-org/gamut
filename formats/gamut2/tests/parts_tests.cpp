@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,10 +19,12 @@
 #include <hdf5.h>
 
 #include "gamut/exchange.h"
+#include "identify.hpp"
 #include "one_operation.hpp"
 #include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -484,11 +487,37 @@ std::string rule_of(Call call) {
   }
 }
 
+// A full check can visit every block even when the values do not fit in memory together.
+void test_validation_budget() {
+  const gamut_test::Writing marked("3.1");
+  const std::string path = file("budget.gamut");
+  gamut_error err;
+  const int64_t row = 1;
+  const char* axis = "sample";
+  const std::vector<double> p(125000, 3.5);
+  Study s = fresh();
+  CHECK(gamut_exchange_set_rows(s.get(), &row, 1, &err) == 0);
+  CHECK(gamut_exchange_add_index_axis(s.get(), axis, count(p.size()), &err) == 0);
+  for (const char* name : {"a", "b", "c", "d"}) {
+    CHECK(gamut_exchange_add_quantity_with_reasons(s.get(), name, "Pa", nullptr, &axis, 1, p.data(), count(p.size()),
+                                                   nullptr, 0, &err) == 0);
+  }
+  CHECK(gamut_exchange_create(s.get(), path.c_str(), &err) == 0);
+  ex::ReadOptions options;
+  options.memory = 2000000;  // Each array fits individually. The four together do not.
+  CHECK(rule_of([&] { ex::read_study(path, options); }) == "V2");
+  std::optional<gamut_core::Error> warning;
+  const auto error = ex::first_error(path, warning, options.memory);
+  if (error) std::fprintf(stderr, "validation: %s\n", error->what());
+  CHECK(!error && !warning);
+}
+
 // One row on two axes of 16384 positions is 2^28 values, within the count,
 // but its 2^31 bytes leave none for the row and the axes. Declaring it, in
 // parts or whole, is refused before anything is reserved for it or any
 // value is read, and leaves nothing pending.
 void test_byte_preflight() {
+  const gamut_test::Writing old("3.0");
   gamut_error err;
   Study s = fresh();
   const int64_t row = 1;
@@ -515,6 +544,7 @@ void test_byte_preflight() {
 // allocating them. Explicit zeros are accepted, a late first missing value
 // is refused (X11) and changes nothing, and the quantity finishes present.
 void test_late_plane() {
+  const gamut_test::Writing old("3.0");
   const std::size_t side = 16382;
   const std::size_t n = 16000;
   // One row ID, the coordinates of a, b and c, the declared [row, a, b]
@@ -607,6 +637,7 @@ ex::Quantity scalar(const std::string& name) {
 // boundary and one past it, and at a full study; no count wraps. The rows
 // are decided in place of the study's own, never added to them.
 void test_builder_bytes() {
+  const gamut_test::Writing old("3.0");
   ex::Study study = bulk();
   CHECK(ex::kMaxTotalBytes - kBulkBytes == 262136);
   // A coordinate axis of 32667 positions leaves 800 bytes.
@@ -652,6 +683,7 @@ void test_builder_bytes() {
 // first took, the last place for a quantity, or the bytes the first spent
 // refuse it, and leave the study and the refused supply as they were.
 void test_stale_supply() {
+  const gamut_test::Writing old("3.0");
   ex::Study named;
   named.rows = {1, 2};
   const std::vector<double> two = {1, 2};
@@ -700,6 +732,7 @@ int main() {
   test_pending();
   test_declaration();
   test_zero_extent();
+  test_validation_budget();
   test_byte_preflight();
   test_late_plane();
   test_builder_bytes();

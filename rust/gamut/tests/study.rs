@@ -46,10 +46,8 @@ fn polar(path: &str) -> Result<(), gamut::Error> {
 }
 
 #[test]
-fn the_linked_core_is_of_this_crates_major_version() {
-    // The crate links the core by its major version's name (gamut3); the
-    // core it found says the same.
-    assert_eq!(gamut::version().split('.').next(), Some(env!("CARGO_PKG_VERSION_MAJOR")));
+fn the_linked_core_matches_the_sys_crate() {
+    assert_eq!(gamut::version(), env!("GAMUT_CORE_VERSION"));
 }
 
 #[test]

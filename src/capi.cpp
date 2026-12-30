@@ -19,6 +19,8 @@
 #include "copy.hpp"
 #include "evaluate.hpp"
 #include "h5.hpp"
+#include "../formats/gamut2/src/identify.hpp"
+#include "handles.hpp"
 #include "names.hpp"
 #include "nearest.hpp"
 #include "notice.hpp"
@@ -43,25 +45,13 @@ using gamut_core::internal::clear;
 using gamut_core::internal::fail;
 using gamut_core::internal::hdf5_mutex;
 using gamut_core::internal::Lock;
+using gamut_core::internal::strings;
 
 // The library's one HDF5 lock (capi_common.hpp).
 std::recursive_mutex& gamut_core::internal::hdf5_mutex() {
   static std::recursive_mutex* m = new std::recursive_mutex();
   return *m;
 }
-
-struct gamut_file {
-  std::unique_ptr<Writer> writer;
-  std::unique_ptr<Reader> reader;
-  Geometry geometry;
-  bool geometry_open = false;
-  Batch batch;
-  bool batch_open = false;
-};
-
-struct gamut_strings {
-  std::vector<std::string> items;
-};
 
 struct gamut_report {
   gamut_core::internal::Report report;
@@ -75,7 +65,7 @@ namespace {
 
 // Its first number is the major version the library file is named for;
 // the bindings check it before calling anything else.
-const char kVersion[] = "3.0.2";
+const char kVersion[] = "3.1.0";
 const char kFormat[] = "gamut/1";
 
 std::string str(const char* s) { return s == nullptr ? std::string() : std::string(s); }
@@ -162,12 +152,6 @@ std::string path_of(const Schema& s, const std::string& name) {
     if (m.name == name) return gamut_core::internal::mesh_label_path(m);
   }
   return name;
-}
-
-gamut_strings* strings(std::vector<std::string> items) {
-  auto* s = new gamut_strings;
-  s->items = std::move(items);
-  return s;
 }
 
 gamut_core::internal::Evaluation& evaluation_of(const gamut_evaluation* ev) {
@@ -613,14 +597,18 @@ int gamut_batch_geometry_for_member(gamut_file* f, const char* member, gamut_err
 }
 
 int gamut_batch_commit(gamut_file* f, int64_t* first_id, gamut_error* err) {
+  const DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
     Writer& w = writer_of(f);
     need(f->batch_open, "call gamut_batch_begin first");
+    w.need_as_given(f->batch);
     const int64_t id = w.add_runs(f->batch);
+    w.tell_of(f->batch);
     f->batch = Batch();
     f->batch_open = false;
+    w.keep();
     if (first_id != nullptr) *first_id = id;
     return 0;
   } catch (...) {
@@ -1160,8 +1148,8 @@ int gamut_tree_set_array(gamut_tree* t, const char* key, int dtype_code, const v
   try {
     clear(err);
     const DType d = dtype(dtype_code);
-    need(rank >= 1 && rank <= 8 && shape != nullptr,
-         str(key) + ": an array has 1 to 8 axes, and " + std::to_string(rank) + " were given");
+    need(rank >= 1 && rank <= 32 && shape != nullptr,
+         str(key) + ": an array has 1 to 32 axes, and " + std::to_string(rank) + " were given");
     std::vector<int64_t> s(shape, shape + rank);
     int64_t n = 1;
     for (const auto e : s) {
@@ -1553,7 +1541,16 @@ int gamut_validate(const char* path, gamut_report** out, gamut_error* err) {
     need(out != nullptr, "out is NULL");
     need(path != nullptr, "path is NULL");
     auto r = std::make_unique<gamut_report>();
-    r->report = gamut_core::internal::validate_file(path);
+    if (gamut_core::exchange::declares_exchange(path)) {
+      std::optional<gamut_core::Error> warning;
+      if (const auto e = gamut_core::exchange::first_error(path, warning)) {
+        r->report.findings.push_back({e->rule(), "error", e->path(), e->what()});
+      } else if (warning) {
+        r->report.findings.push_back({warning->rule(), "warning", warning->path(), warning->what()});
+      }
+    } else {
+      r->report = gamut_core::internal::validate_file(path);
+    }
     *out = r.release();
     return 0;
   } catch (...) {

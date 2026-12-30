@@ -46,6 +46,7 @@ void check_layout(const Study& s) {
 // codec. Scalars occupy attributes. Arrays and dictionaries
 // occupy links, in the same namespace as their generated dimensions.
 void check_storage(const Dict& d, DataBudget& budget, const std::string& path) {
+  std::size_t scalars = 0;   // each an attribute of the dictionary's group
   for (const auto& entry : d) {
     const Value& v = entry.second;
     const auto& key = entry.first;
@@ -54,17 +55,21 @@ void check_storage(const Dict& d, DataBudget& budget, const std::string& path) {
     if (!array && v.kind() != Value::Kind::Dict) {
       need(!internal::kMachinery.count(key), "X2",
            "a scalar key is reserved for file metadata", path + "/" + key);
+      need(++scalars <= kMaxObjectAttributes || !budget.marked(), "X11",
+           "a dictionary has at most " + std::to_string(kMaxObjectAttributes) +
+               " entries that are no array and no dictionary; put more into an array", path);
     }
     if (v.kind() == Value::Kind::Str) {
       need(v.as_text().size() <= internal::max_root_text_bytes(key), "X11",
            "a text value exceeds the attribute limit", path + "/" + key);
     }
     if (array) {
-      need(v.shape().size() <= 8, "X11", "model arrays have at most eight axes",
-           path + "/" + entry.first);
+      const std::size_t most = budget.marked() ? 32 : 8;
+      need(v.shape().size() <= most, "X11",
+           "model arrays have at most " + std::to_string(most) + " axes", path + "/" + entry.first);
       ExtentProduct count;
       for (const auto n : v.shape()) count.multiply(static_cast<std::uint64_t>(n));
-      need(count.fits(), "X11", "an array exceeds the value limit", path + "/" + entry.first);
+      need(count.fits(budget.version()), "X11", "an array exceeds the value limit", path + "/" + entry.first);
     }
     if (v.kind() == Value::Kind::Numbers && v.dtype() == DType::Int8) {
       need(std::all_of(v.bytes().begin(), v.bytes().end(), [](unsigned char x) { return x <= 1; }),
@@ -134,7 +139,7 @@ bool same_operation(const Operation& a, const Operation& b) {
 void validate_contract(const Contract& c) {
   check_layout(c.layout);
   BindingCheck bindings(c.layout, c.operations.size(), "M6", "M2");
-  DataBudget data;
+  DataBudget data(c.layout.version);
   for (const auto& op : c.operations) {
     bindings.add(op.first, op.second);
     check_stored(op.first, op.second, data);

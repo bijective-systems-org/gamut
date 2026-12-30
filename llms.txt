@@ -6,26 +6,17 @@ Use Gamut when many runs of one simulation setup should live in one file that pe
 
 Install: `pip install bijective-gamut`, then `import gamut` (Python 3.11 or later; the wheel carries its own HDF5). The command line is `gamut`. MATLAB R2023b or later: open `Gamut.mltbx` from the latest GitHub release (no compiler). Julia, C, C++ and Rust use the same core library, from each release's `gamut-core-<version>-<platform>` archive: see the install page. The Julia package is `GamutFile` (`using GamutFile`).
 
-## Choose the reader before interpreting a file
+## Two formats, one set of calls
 
-Install Gamut 3.0 for both formats. The 2.3.2 package has no
-`gamut.exchange`. Start with `gamut info FILE --json` and `gamut validate FILE --json`.
-Both commands select the reader from the declarations. For `gamut/2`,
-both load the whole file and stop at the first error. A failed identification
-has no format. Check `ok` and `findings` before using values. The remaining
-commands and the Python examples below use `gamut/1`. Opening a file does
-not upgrade it. For `gamut/2`, use `from gamut import exchange` with the
-3.0 package. `exchange.identify(path)` reads the declaration. Open with
-the selected reader before relying on any values. Use
-[the exchange guide](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/formats/gamut2/README.md)
-and [the second specification](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/formats/gamut2/SPEC.md).
+In Gamut 3.1, `gamut.create` with `inputs=`, `results=` or `meshes=` writes `gamut/2` by default. Earlier calls with `parameters=`, `scalars=` or `fields=` still write `gamut/1`. Use `gamut.open(path)` for either format. Check `study.format` to see which one you have. Opening a study leaves its format unchanged.
 
-Keep row and site IDs as integers, including values above 2^53. Distinguish
-row positions from IDs. Read each field's support, node or cell association,
-axes, units and missing-value reasons. Equal IDs on different supports imply
-no correspondence. For a prediction, report the declared model and query
-revisions. State what the file declares and which facts are absent. Preserve any
-marking as data and escape it for display. The recipient decides how to handle it.
+- Use `gamut/2` for new studies. It supports several meshes in one run, values over named axes, reasons for missing values, your own run, point and cell numbers, descriptions, results that arrive after their study, and models that take or give fields.
+- Choose `format="gamut/1"` for an older reader or to use `select`, `gamut.evaluate` or `gamut-vtk`.
+- To add runs to either format, use `gamut.open(path, "a")`. A new `gamut/1` study saves each run in the file. When adding to an existing study, close it to replace the original.
+- A `gamut/2` writer saves accepted runs beside the study until close. If an error ends the block, Gamut tries to finish the study. After a killed process, keep the `.unfinished` file beside the original path. Reopen the original path with `"a"` and check `study.row_ids` before continuing. A study written by column needs a successful close.
+- For parallel jobs in `gamut/2`, write separate studies with disjoint row IDs. Copy the first to `combined.gamut`, then use `gamut append combined.gamut second.gamut third.gamut`. The files must use the same format and compatible declarations. The first argument is the destination. In `gamut/1` the added rows get new IDs.
+- Differences in the calls: `gamut/1` has at most one mesh, named `mesh`. A missing result is NaN in both. `gamut/2` also keeps the reason, and `gamut/1` refuses a reason such as `"failed"`, which it could not keep; say it in a label.
+- [Two formats](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/concepts/formats.md) has the full table.
 
 ## Identity and authoritative sources
 
@@ -33,10 +24,86 @@ marking as data and escape it for display. The recipient decides how to handle i
 - [Canonical repository](https://github.com/bijective-systems-org/gamut): maintained by Bijective Systems.
 - [Documentation index](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/README.md): installation, guide and reference.
 - [Specification](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/SPEC.md): authoritative file layout and validation rules. The format version `gamut/1` is separate from the package version.
-- [Python API](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/python/gamut/__init__.py) and [C API](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/include/gamut/gamut.h): supported public interfaces; Python docstrings are also available through `help(gamut)`.
+- [Python API](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/python/gamut/__init__.py) and [C API](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/include/gamut/study.h): supported public interfaces; Python docstrings are also available through `help(gamut)`.
 - [Citation metadata](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/CITATION.cff): software identity and release citation.
 
 ## The pattern
+
+```python
+import math
+
+import gamut
+
+with gamut.create("sweep.gamut", source="my sweep",
+                  inputs={"alpha": {"units": "degree", "role": "condition"}},
+                  labels={"status": {"role": "status", "categories": ["converged", "failed"]}},
+                  results={"cl": "1", "pressure": {"units": "Pa", "at": "cell"}},
+                  meshes={"mesh": "m"}) as study:
+    wing = gamut.Mesh([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],   # points
+                      ([5, 5], [0, 3, 6], [0, 1, 2, 0, 2, 3]))            # two triangles
+    study.add_run({"alpha": 0.0, "status": "converged", "cl": 0.01, "pressure": [10.0, 12.0]}, mesh=wing)
+    study.add_run({"alpha": 2.0, "status": "converged", "cl": 0.23, "pressure": [11.0, 15.0]}, mesh=wing)
+    study.add_run({"alpha": 4.0, "status": "failed", "cl": math.nan, "pressure": [math.nan] * 2})
+
+with gamut.open("sweep.gamut") as study:
+    print(study)                                          # what it holds, with units
+    alpha, cl = study.values("alpha"), study.values("cl")
+    good = study.values("status") == "converged"          # true or false for each run
+    print(alpha[good], cl[good])
+    print(study.values("pressure", rows=good).shape)      # runs x cells
+    mesh = study.mesh(row=1)                              # the mesh of the second run
+    print(mesh.points.shape, mesh.cell_data["pressure"])  # mesh.to_pyvista() with PyVista
+
+print(gamut.validate("sweep.gamut").ok)
+```
+
+## The calls
+
+Writing, run by run. `gamut.create(path, *, format, source, inputs, results, meshes, labels, mesh_labels, constants, axes, notes, title, license, references, portion_marking, generalisation_group, compression)` returns a `gamut.NewStudy`. For `gamut/2` also `file_id`, `revision`, `parent_revision`, `computed_from_version_id` and `derived_from_version_ids`. `source` is the name of your program or where the numbers come from. Every value is declared by name. A declaration is a dictionary, or a unit alone, which is not enough for an input. An unknown word is refused.
+
+- `inputs`: `units`; `role`, always given: `"design"` for what is built, `"time"`, or `"condition"` for everything else that is set for the run, such as a speed, a mesh size or a seed; `lower` and `upper`, both or neither; `run_group`, for a time, the group label that says which run a row belongs to; `length`, values per run (`gamut/1`).
+- `results`: `units`; `at` `"node"` or `"cell"`, for values on a mesh; `mesh`, where there are several; `of` with `statistic` `"std"` or `"quantile"` (with `q`), `method`; or `of` with `with_respect_to` an input.
+- Inputs and results: `dtype` `"float32"`, `"float64"` or `"int64"`, without which numbers are stored as float64, whole ones too, or as float32 where all are given so (in `gamut/1` the first run decides, and a later run of float64 is then refused, or rounded with a warning after `gamut.open(path, "a")`, unless `dtype` is declared; an input there is float64 or int64); `vector` `["x", "y", "z"]`, in that order, one column per direction; `axes`, `long_name`, `description` (`gamut/2`).
+- `meshes`: `units`; `varies`, left out where every run has the same mesh, `"points"` where only the points move, `"mesh"` where each run has its own; `group`, with either, a label of the role `"group"` whose categories have one shape each, stored once. Every run still gives its mesh.
+- `labels`: a role alone, or `role` (`"categorical"`, `"group"`, `"status"`, `"split"`, and in `gamut/2` `"design"`, `"condition"`, `"result"`) and `categories`; `bool` for true and false. `mesh_labels`: `at`, `categories`, `mesh`; their values come in `point_data` or `cell_data` of the mesh, and with `categories` that list is closed.
+- `constants`: `{"area": (12.5, "m2")}`. `axes` (`gamut/2`): `{"frequency": ([10.0, 20.0], "Hz")}`, a list of names, or a length. Put a force on an axis whose names say the directions, `{"body": ["x aft", "y starboard", "z up"]}`, and axes that turn from run to run in a matrix over two such axes.
+- `frames` (`gamut/2`): right-handed coordinate frames. `{"body": "x aft, z up", "wind": {"parent": "body", "origin": "same", "axes": {"x": "drag_direction", "z": "lift_direction"}}}`: a text is the description; `origin` and each axis are the name of a vector in the parent, `"same"`, or numbers, `([6.0, 0.0, 0.5], "m")` for an origin and `[1.0, 0.0, 0.0]` for an axis. An axis is a direction of length 1, never an angle. A vector that an axis names and nothing declares is given by every run, as x, y and z. `cylindrical_axis` is what `"r"` and `"theta"` are about. A result, input or constant says `frame` with `vector`, or with `component` (`"z"`, or `"-z"` for the opposite) for a single value; a mesh says `frame` and `coordinates`, such as `["x", "z"]`. `reference_values` `{"area": "sref", "dynamic_pressure": "q"}` names what a coefficient was made with and needs no frame. Gamut checks the axes and converts nothing.
+- Reference words are `area`, `length`, `dynamic_pressure`, `density`, `speed`, `pressure`, `temperature` and `moment_center`. Start a custom word with `own_`, as in `{"own_span": "bref"}`. Keep the prefix when reading or copying it.
+- `study.add_run(values, mesh=None, meshes=None, reasons=None, row_id=None, shape_id=None)` returns the row ID. `values` has every input, label and result. A missing result is NaN, or in `gamut/2` its reason: `"failed"`, `"not observed"`, `"withheld"`, `"unspecified"`, or `"not applicable"` where the run has nothing that could have a value. Where an array misses some values, `reasons={"cp": "failed"}` says why its NaN are missing, or an array of reasons with `""` where a value is there. A NaN without a reason is stored as `"unspecified"`, and a line on standard error counts them. An input is never missing: what only some runs have is added by column, without a role. `mesh="failed"` (`gamut/2`, `varies="mesh"`) is a run without a mesh, whose results on it are left out. A declared field may be in `mesh.point_data` or `mesh.cell_data` in place of `values`, never both. `mesh` is a `gamut.Mesh` or a PyVista mesh. A mesh that is the same in every run is needed once. `row_id` and `shape_id` are for `gamut/2`; `shape_id` numbers a shape that several runs have where no `group` says it. A refused run leaves nothing behind.
+- `gamut.Mesh(points, (celltypes, cell_offsets, cell_connectivity), point_data=, cell_data=, point_ids=, cell_ids=)`: VTK cell types, offsets with one more entry than cells, and points of the cells by position from 0. Leave the cells out for points alone.
+
+Writing by column (`gamut/2`): `gamut.create(path, format="gamut/2", n_rows=n)` or `row_ids=[...]`, without `inputs`, `results` and `meshes`. Then `study.add_mesh(name, mesh, units=, varies=, shape_ids=, shape_of_row=, group=, counts=, positions=, reference=)`, `study.add_quantity(name, units, values, role=, mesh=, at=, axes=, reasons=, ...)` `study.add_label(name, values, role=, categories=, mesh=, at=)`, and `study.add_frame(name, description, parent=, origin=, axes=, cylindrical_axis=)` before what names it. `role="result"` marks a result, and without a role a quantity is neither input nor result. `reasons` is one reason for all NaN, or an array of them. `values` is one array, or a generator of parts, each one run or several whole runs, or a pair `(values, reasons)`. With `varies="mesh"`, a part is one run, and `counts=(points of each, cells of each, length of all connectivity)` avoids holding all meshes in memory.
+
+Reading, `gamut.open(path)`:
+
+- `print(study)`, `study.format`, `study.n_rows`, `study.row_ids`, `study.notes`.
+- `study.names(kind)`: `"inputs"`, `"results"`, `"other"` (the producer said neither), `"labels"` (those of the role design or condition are inputs too), `"constants"`, `"meshes"`, `"mesh_labels"`, `"axes"`, `"vectors"`, `"correspondences"`.
+- `study.describe(name)`: a dictionary whose entries also read as fields: `.units`, `.role`, `.at`, `.mesh`, `.dtype`, `.bounds`, `.axes`, `.categories`, `.relation` (`.of`, `.statistic`, `.q`, `.method`, `.with_respect_to`), `.vector`, `.component`, `.frame`, `.reference_values`, `.long_name`, `.description`; of a mesh `.varies`, `.n_points`, `.n_cells`, `.n_shapes`. What does not apply is None as a field, and no key. `study.describe()` is about the file: `.format`, `.kind`, `.title`, `.source`, `.file_id`, and of `gamut/2` `.version_id`, `.revision`, `.parent_revision`, and of a prediction `.model` and `.query`.
+- `study.values(name, rows=, row_ids=, nodes=, cells=)`: an array, rows first, then nodes or cells, then axes, then vector directions. A single row or node has no dimension. A label or mesh label gives its categories as text. `study.reasons(...)` has the same shape, with `""` where a value is there. `study.reasons("wing")`, for a mesh, says for each row why it has none.
+- `study.mesh(name, row=, row_id=, shape_id=, reference=)`: a `gamut.Mesh` with the values of that run in `point_data` and `cell_data`, each read when first asked for, so before the study is closed. Without a row it has no values. `mesh.to_pyvista()` needs the `vtk` extra.
+- Where each run has its own mesh, `values` of a field takes one row at a time.
+
+`rows` and `row` are positions from 0. `row_ids` and `row_id` are the producer's numbers. `rows`, `nodes` and `cells` take one position, a list, a slice, or true or false for each.
+
+## gamut.exchange: models, predictions and revisions of gamut/2
+
+`from gamut import exchange`. **In its calls of 3.0, `rows` are row IDs, as `int64` arrays, not positions.** `exchange.open_study(path)` returns a study with the calls of 3.0. It also has `values`, `reasons` and `mesh`, which take `row_ids` and `row_id` there and refuse positions.
+
+- `study.add_results(results, revision, path, status=, missing=, assume_same_study=)` writes a new file with results that arrived later. `results` is a `gamut/2` study with the same row IDs, created with `computed_from_version_id=study.describe().version_id`. A study from `gamut.open` has this call and the next, and takes such studies. If the named version contributed to a join, check row membership in the original version before passing `assume_same_study=True`. A known contradiction is always refused.
+- `study.create_revision(batch, revision, path)` adds the rows of `batch`, a study with the same declarations, in a new file. This call and `add_results` take `title`, `license`, `references`, `source` and `notes`, needed where the two files say different things, and `source` also where the added file has none. `notes={"setup": "..."}` adds a note or replaces the one with that key. In a `gamut/1` study open to append, set `study.notes["setup"] = "..."`.
+- `exchange.new_study()`, then `set_rows`, `add_mesh` and `add_quantity` with the words above, and `create(path)` or `create_contract(model_id, revision, operations, path)`.
+- `exchange.open_contract(path).prepare_request(query, rows, result_id, result_revision)`, then `request.inputs()`, `request.expected()` and `request.publish(rows, answers, path)`. Gamut checks the request and the answers. The application computes them.
+- `study.add_correspondence(name, from_mesh, to_mesh, from_ids, to_ids)` pairs points of two meshes. Equal IDs on two meshes imply no link.
+
+[The guide](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/exchange.md) has a program for each, and [the specification](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/formats/gamut2/SPEC.md) the rules.
+
+## A file you received
+
+Start with `gamut info FILE` and `gamut validate FILE`, or both with `--json`. They take either format. Check `ok` and `findings` before using values. For `gamut/1` `validate` reports every finding, with warnings such as failed runs. For `gamut/2` it stops at the first error. Read each field's mesh, whether it is at nodes or in cells, its axes and units, and why values are missing. Keep IDs as integers, also above 2^53. For a prediction, report the declared model and query revisions. Say what the file declares and which facts are absent. Preserve any marking as data, escape it for display, and leave its handling to the recipient. A model of `gamut/2` is not a study: `gamut.open` refuses it and `exchange.open_contract` opens it. Gamut 3.0 does not open the `gamut/2` files that 3.1 writes. `gamut repack FILE -o NEW --for-reader 3.0` makes a copy that it opens.
+
+## The earlier calls of gamut/1
+
+These calls remain available through 3.x. Check [changes for existing programs](https://github.com/bijective-systems-org/gamut/blob/main/CHANGELOG.md#what-changed-for-existing-programs) before upgrading. `create` takes either form, not both. Only this form has `add_runs` (many runs at once) and `round_bits`; `select`, `table`, `related`, `outside`, `get_scalar`, `get_parameter`, `get_field` and `get_points` read `gamut/1` files alone. A file open with `mode="a"` takes `add_run(values, mesh=mesh)` as a new study does, and `add_runs(columns, fields={"p": p})`.
 
 ```python
 import gamut
@@ -55,11 +122,11 @@ with gamut.open("polar.gamut") as study:
 print(gamut.validate("polar.gamut").ok)
 ```
 
-Every name is declared in `create`, with its units and role; then each run gives a value for each name. A mesh adds `mesh="shared", per="fixed"`, `coordinates`, `study.set_mesh(points, cells)` and `fields={"p": {"units": "Pa", "at": "node"}}`, and `study.get_field("p")` returns runs × nodes. `help(gamut.create)` lists every declaration.
+Here a mesh is `mesh="shared", per="fixed"`, `coordinates={"units": "m", "axes": 2}`, `study.set_mesh(points, cells)` and `fields={"p": {"units": "Pa", "at": "node"}}`. `rows` are positions in increasing order. [Earlier calls](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/earlier-calls.md) maps each to the new one, for `gamut.exchange` of 3.0 too.
 
 ## A fitted model as a file
 
-A model fitted to a study (a response surface, a reduced-order model, a Gaussian process) is saved as a model file: no runs; parameters with the bounds the model was fitted on; each result naming the model and output that computes it; the model's numbers as plain data, never code. You can inspect a model without the software that runs it. To obtain answers the application provides an evaluator for each type (for example, a class registered with `gamut.register_model_type` in Python or `gamut.registerModelType` in MATLAB). `evaluate` returns an ordinary data file. The example in `help(gamut.create_model)`:
+These calls are for `gamut/1`, and use its earlier words. A model fitted to a study (a response surface, a reduced-order model, a Gaussian process) is saved as a model file: no runs; parameters with the bounds the model was fitted on; each result naming the model and output that computes it; the model's numbers as plain data, never code. You can inspect a model without the software that runs it. To obtain answers the application provides an evaluator for each type (for example, a class registered with `gamut.register_model_type` in Python or `gamut.registerModelType` in MATLAB). `evaluate` returns an ordinary data file. The example in `help(gamut.create_model)`:
 
 ```python
 import numpy as np
@@ -96,11 +163,14 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 
 ## Easy to get wrong
 
-- Give every numeric quantity units such as `"1"`, `"degree"` or `"m/s"`. Gamut checks UDUNITS syntax when writing. It cannot detect misspelled unit names. Pass numbers in the declared units to `add_run`. Read `study.describe(name)["units"]` before using values. Convert units in your application.
-- Only the status category `converged` marks a run as usable; read usable runs with `select("status == converged")`.
-- A label's category name that was not declared is added, so a misspelled name becomes a new category.
+- Give every numeric quantity units such as `"1"`, `"degree"` or `"m/s"`. Gamut checks UDUNITS syntax when writing. It cannot detect misspelled unit names. Pass numbers in the declared units to `add_run`. Read `study.describe(name).units` before using values. Convert units in your application.
+- Only the status category `converged` marks a run as usable in `gamut/1`, and `gamut/2` recommends the same word; read usable runs with `rows=study.values("status") == "converged"`.
+- A label's category name that was not declared is added, with a warning where `categories` were listed, so a misspelled name becomes a new category.
 - Values must be numbers: text such as `"4.0"` from a CSV is refused for a parameter or result.
-- Rows are positions counted from 0 in Python, C++ and Rust and from 1 in MATLAB and Julia. Row ids (`get_row_ids`) are separate and survive extracting runs to another file.
+- Rows are positions counted from 0 in Python, C++ and Rust and from 1 in MATLAB and Julia. Row IDs (`study.row_ids`) are separate and survive extracting runs to another file. In `gamut.exchange`, `rows` are IDs: an ID passed as a position can return another run without an error.
+- `ExchangeError` is a `GamutError`: `except GamutError` before `except ExchangeError` takes both.
+- Every run gives every declared name. A result left out is refused. Give NaN, or in `gamut/2` its reason.
+- An array on a mesh that was not declared is left out, with a warning. A fixed mesh that moved is refused: declare `"varies": "points"`.
 - A file from someone else: check it with `gamut validate FILE`, and open files nobody vouches for in a child process.
 - A model file's parameters need both `lower` and `upper`, and each result both `model` (the id given to `add_model`) and `output` (a key of what `call` returns).
 - A model type is registered in every process that evaluates its files, before `evaluate`. Without it the file still opens and reads, and `evaluate` is refused with the type's name. Name types after the project (`"mylab.polynomial"`): the name is all a file records.
@@ -108,7 +178,7 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 - `call(inputs, wanted)` gets one array per input the model reads, a value per row, and returns `{output: {"values": array}}`; a scalar has a value per row, a field rows × nodes. `wanted` holds tuples `(output, "values")`, `(output, "std")`, `(output, "quantile", q)`, `(output, "derivative", name)`.
 - `evaluate` without `path=` returns a temporary file, removed when it closes: read inside the `with` block, or pass `path=` to keep it. An input outside the bounds is evaluated with a warning (W4), not refused.
 - A warning can be filtered and lost, so the answer also keeps the model's bounds: `answer.outside("alpha")` gives each row's distance outside them in the parameter's units, 0 inside or on a bound, negative below, positive above. A parameter with no bounds is refused, not reported as inside.
-- An input with a fixed number of values per run (a profile at 200 stations, 40 shape coefficients) with no mesh is an array, not 200 parameters: `arrays={"wall_t": {"units": "K", "length": 200}}`, one unit and one pair of bounds for every value, given and read (`get_array`) as runs × length. A model reads it as rows × length. An array's bounds are a range per value: they do not say whether a profile resembles those the model was fitted on.
+- An input with a fixed number of values per run (a profile at 200 stations, 40 shape coefficients) with no mesh is one input, not 200: `inputs={"wall_t": {"units": "K", "role": "condition", "length": 200}}` in `gamut/1`, an axis in `gamut/2`, and `arrays=` in `create_model`. It has one unit and one pair of bounds for every value, and is read as runs × length. A model reads it as rows × length. Its bounds are a range per value: they do not say whether a profile resembles those the model was fitted on.
 
 ## Docs
 
@@ -122,9 +192,16 @@ with gamut.evaluate("lift.gamut", {"alpha": [1.0, 5.0]}) as answer:   # an ordin
 - [Time series](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/05-time-series.md): transient runs, a row per saved step
 - [Uncertainty and gradients](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/06-uncertainty-and-gradients.md): standard deviations, quantiles and derivatives beside a result
 - [Models](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/07-models.md): a fitted model saved as a file and evaluated on new inputs; a model type of your own in Python and MATLAB
-- [Reading parts](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/08-reading-parts.md): runs by condition, nodes by zone, values in their stored units
+- [Reading parts](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/08-reading-parts.md): runs by condition, nodes by zone, `select`, values in their stored units
 - [Combining files](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/09-combining-files.md): append, extract, rewrite
-- [VTK](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/10-vtk.md): a folder of VTK files as one study, and back
+- [VTK and PyVista](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/10-vtk.md): PyVista meshes in and out; a folder of VTK files as one study, and back
+- [Several meshes](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/11-several-meshes.md): `gamut/2` with two meshes, an axis, reasons and descriptions
+- [Missing values](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/12-missing-values.md): the five reasons, runs without a mesh, and what only some runs have
+- [Frames](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/13-frames.md): `gamut/2` with forces, coefficients and meshes in named axes, and the reference values of a coefficient
+- [Studies larger than memory](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/large-studies.md): `gamut/2` written and read in parts
+- [Models, predictions and revisions](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/guide/exchange.md): `gamut.exchange`
+- [Two formats](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/concepts/formats.md): when to choose which
+- [Earlier calls](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/earlier-calls.md): old call to new call
 - [Command line](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/command-line.md): inspect, validate, build from CSV and extract without code
 - [MATLAB](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/matlab.md), [Julia](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/julia.md), [C++ and C](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/c-and-cpp.md), [Rust](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/rust.md): the same calls in each language
 - [Selecting rows](https://raw.githubusercontent.com/bijective-systems-org/gamut/main/docs/reference/selecting.md): the grammar of `select`

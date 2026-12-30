@@ -15,17 +15,15 @@ the [geometry families](03-geometry-families.md) example.
 /// tab | Python
 
 ```python
-with gamut.create("refinement.gamut", writer="example refinement", mesh="changing", per="run",
-                   coordinates={"units": "m", "axes": 2},
-                   parameters={"cells_round": {"units": "1", "role": "design"}},
-                   scalars={"cp_min": "1"},
-                   fields={"cp": {"units": "1", "at": "cell"}}) as study:
+with gamut.create("refinement.gamut", source="example refinement",
+                  inputs={"cells_round": {"units": "1", "role": "condition"}},
+                  results={"cp_min": "1", "cp": {"units": "1", "at": "cell"}},
+                  meshes={"mesh": {"units": "m", "varies": "mesh"}}) as study:
     for n in (24, 48, 96):
         points, cells, _, _ = ring(n_theta=n, n_r=n // 4)
         centers = points[cells[2].reshape(-1, 4)].mean(axis=1)        # four nodes per quad
         cp = pressure(np.arctan2(centers[:, 1], centers[:, 0]), np.hypot(*centers.T))
-        study.add_run({"cells_round": n, "cp_min": cp.min()}, fields={"cp": cp},
-                      points=points, cells=cells)
+        study.add_run({"cells_round": n, "cp_min": cp.min(), "cp": cp}, mesh=gamut.Mesh(points, cells))
 ```
 
 ///
@@ -33,19 +31,17 @@ with gamut.create("refinement.gamut", writer="example refinement", mesh="changin
 /// tab | MATLAB
 
 ```matlab
-study = gamut.create('refinement.gamut', 'writer', 'example refinement', 'mesh', 'changing', 'per', 'run', ...
-    'coordinates', struct('units', 'm', 'axes', 2), ...
-    'parameters', struct('cells_round', struct('units', '1', 'role', 'design')), ...
-    'scalars', struct('cp_min', '1'), ...
-    'fields', struct('cp', struct('units', '1', 'at', 'cell')));
+study = gamut.create('refinement.gamut', source="example refinement", ...
+    inputs=struct('cells_round', struct('units', '1', 'role', 'condition')), ...
+    results=struct('cp_min', '1', 'cp', struct('units', '1', 'at', 'cell')), ...
+    meshes=struct('mesh', struct('units', 'm', 'varies', 'mesh')));
 for n = [24 48 96]
     [points, cells] = cylinderRing(1, n, n / 4);
-    corners = reshape(cells{3}, 4, []) + 1;                         % four nodes per quad, from 1
+    corners = reshape(cells{3}, 4, []);                             % four nodes per quad
     x = mean(reshape(points(corners, 1), 4, []))';
     y = mean(reshape(points(corners, 2), 4, []))';
     cp = cylinderPressure(atan2(y, x), hypot(x, y), 1, 0);
-    study.addRun(struct('cells_round', n, 'cp_min', min(cp)), 'fields', struct('cp', cp), ...
-        'points', points, 'cells', cells);
+    study.addRun(struct('cells_round', n, 'cp_min', min(cp), 'cp', cp), mesh=gamut.Mesh(points, cells));
 end
 study.close();
 ```
@@ -55,19 +51,17 @@ study.close();
 /// tab | Julia
 
 ```julia
-GamutFile.create("refinement.gamut"; writer="example refinement", mesh="changing", per="run",
-              coordinates=(units="m", axes=2),
-              parameters=Dict("cells_round" => (units="1", role="design")),
-              scalars=Dict("cp_min" => "1"),
-              fields=Dict("cp" => (units="1", at="cell"))) do study
+GamutFile.create("refinement.gamut"; source="example refinement",
+                 inputs=(cells_round=(units="1", role="condition"),),
+                 results=(cp_min="1", cp=(units="1", at="cell")),
+                 meshes=(mesh=(units="m", varies="mesh"),)) do study
     for n in (24, 48, 96)
         points, cells, _, _ = ring(; n_theta=n, n_r=n ÷ 4)
-        corners = reshape(cells[3], 4, :) .+ 1                      # four nodes per quad, from 1
+        corners = reshape(cells[3], 4, :)                             # four nodes per quad
         x = vec(sum(points[corners, 1]; dims=1)) ./ 4
         y = vec(sum(points[corners, 2]; dims=1)) ./ 4
         cp = pressure(atan.(y, x), hypot.(x, y))
-        GamutFile.add_run!(study, Dict("cells_round" => n, "cp_min" => minimum(cp));
-                       fields=Dict("cp" => cp), points, cells)
+        GamutFile.add_run!(study, (; cells_round=n, cp_min=minimum(cp), cp); mesh=GamutFile.Mesh(points, cells))
     end
 end
 ```
@@ -77,28 +71,28 @@ end
 /// tab | C++
 
 ```cpp
-auto study = gamut::create("refinement.gamut", "example refinement", "changing", "run");
-study.declare_coordinates("m", 2);
-study.declare_parameter("cells_round", "design", "1");
-study.declare_scalar("cp_min", "1");
-study.declare_field("cp", "cell", "1");
+auto refinement = gamut::create_study("refinement.gamut");
+refinement.set("source", "example refinement");
+refinement.input("cells_round", {{"units", "1"}, {"role", "condition"}});
+refinement.result("cp_min", "1");
+refinement.result("cp", {{"units", "1"}, {"at", "cell"}});
+refinement.mesh("mesh", {{"units", "m"}, {"varies", "mesh"}});
 for (const int n : {24, 48, 96}) {
-  const Ring g = ring(n, n / 4);
-  std::vector<double> t, r;                       // each cell's centre, in polar coordinates
-  for (size_t c = 0; c + 1 < g.cells.offsets.size(); ++c) {
+  const gamut::Mesh mesh = ring(n, n / 4).mesh;
+  std::vector<double> t, r;                       // each cell's center, in polar coordinates
+  for (int64_t c = 0; c < mesh.n_cells(); ++c) {
     double x = 0, y = 0;
-    for (int64_t k = g.cells.offsets[c]; k < g.cells.offsets[c + 1]; ++k) {
-      x += g.points[2 * g.cells.connectivity[k]];
-      y += g.points[2 * g.cells.connectivity[k] + 1];
+    for (int64_t k = 4 * c; k < 4 * c + 4; ++k) {  // four nodes per quad
+      x += mesh.points[2 * mesh.cell_connectivity[k]] / 4;
+      y += mesh.points[2 * mesh.cell_connectivity[k] + 1] / 4;
     }
-    t.push_back(std::atan2(y / 4, x / 4));
-    r.push_back(std::hypot(x / 4, y / 4));
+    t.push_back(std::atan2(y, x));
+    r.push_back(std::hypot(x, y));
   }
   const std::vector<double> cp = pressure(t, r);
-  study.add_run({{"cells_round", double(n)}, {"cp_min", *std::min_element(cp.begin(), cp.end())}},
-                {{"cp", cp}}, gamut::Geometry{g.points, g.cells, {}});
+  refinement.add_run({{"cells_round", n}, {"cp_min", *std::min_element(cp.begin(), cp.end())}, {"cp", cp}}, mesh);
 }
-study.close();
+refinement.close();
 ```
 
 ///
@@ -106,37 +100,36 @@ study.close();
 /// tab | Rust
 
 ```rust
-let mut study = gamut::create("refinement.gamut", "example refinement", "changing", "run")?;
-study.declare_coordinates("m", 2)?;
-study.declare_parameter("cells_round", "design", "1")?;
-study.declare_scalar("cp_min", "1")?;
-study.declare_field("cp", "cell", "1")?;
+let mut refinement = study::create("refinement.gamut")?;
+refinement.set("source", "example refinement")?;
+refinement.input("cells_round", &[("units", "1".into()), ("role", "condition".into())])?;
+refinement.result("cp_min", "1")?;
+refinement.result("cp", &[("units", "1".into()), ("at", "cell".into())])?;
+refinement.mesh("mesh", &[("units", "m".into()), ("varies", "mesh".into())])?;
 for n in [24, 48, 96] {
-    let g = ring(n, n / 4, 1.0);
-    let (mut t, mut r) = (Vec::new(), Vec::new());   // each cell's centre, in polar coordinates
-    for c in g.cells.offsets.windows(2) {
-        let (mut x, mut y) = (0.0, 0.0);
-        for &k in &g.cells.connectivity[c[0] as usize..c[1] as usize] {
-            x += g.points[2 * k as usize];
-            y += g.points[2 * k as usize + 1];
-        }
-        t.push((y / 4.0).atan2(x / 4.0));
-        r.push((x / 4.0).hypot(y / 4.0));
+    let mesh = ring(n, n / 4, 1.0).mesh;
+    let (mut t, mut r) = (Vec::new(), Vec::new()); // each cell's center, in polar coordinates
+    for quad in mesh.cell_connectivity.chunks(4) {
+        let x = quad.iter().map(|&k| mesh.points[2 * k as usize]).sum::<f64>() / 4.0;
+        let y = quad.iter().map(|&k| mesh.points[2 * k as usize + 1]).sum::<f64>() / 4.0;
+        t.push(y.atan2(x));
+        r.push(x.hypot(y));
     }
     let cp = pressure(&t, &r, 1.0, 0.0);
     let cp_min = cp.iter().copied().fold(f64::INFINITY, f64::min);
-    study.add_run_with_geometry(&[("cells_round", (n as f64).into()), ("cp_min", cp_min.into())], &[("cp", &cp)],
-                                &gamut::Geometry { points: &g.points, cells: Some(&g.cells), labels: &[] })?;
+    refinement.add_run(&[("cells_round", (n as f64).into()), ("cp_min", cp_min.into()), ("cp", cp.into())],
+                       &[("mesh", &mesh)])?;
 }
-study.close()?;
+refinement.close()?;
 ```
 
 ///
 
-- The mesh is `changing` and `per` `run`: every run brings its own points
-  and cells. `per` `group:<label>` gives one mesh per member of a group
-  label instead, shared by that member's runs.
+- `"varies": "mesh"` says that every run brings its own points and cells.
 - A field's values for a run match that run's node or cell count.
+- Where several runs use one mesh, name the label that says which, as
+  `"group": "member"`. Each mesh is then stored once
+  ([geometry families](03-geometry-families.md)).
 
 ## Reading
 
@@ -144,12 +137,11 @@ study.close()?;
 
 ```python
 with gamut.open("refinement.gamut") as study:
-    rounds = study.get_parameter("cells_round")
-    for row in range(study.row_count):
-        types, offsets, connectivity = study.get_cells(row=row)
-        cp = study.get_field("cp", rows=row)
-        print(f"{rounds[row]:g} cells round: {len(study.get_points(row=row))} nodes, {len(types)} cells, "
-              f"lowest cell cp {cp.min():.3f}")
+    rounds = study.values("cells_round")
+    for row in range(study.n_rows):
+        mesh = study.mesh(row=row)
+        print(f"{rounds[row]:g} cells round: {mesh.n_points} nodes, {mesh.n_cells} cells, "
+              f"lowest cell cp {mesh.cell_data['cp'].min():.3f}")
 ```
 
 ///
@@ -158,12 +150,11 @@ with gamut.open("refinement.gamut") as study:
 
 ```matlab
 study = gamut.open('refinement.gamut');
-rounds = study.getParameter('cells_round');
-for row = 1:study.rowCount()
-    types = study.getCells(row);
-    cp = study.getField('cp', 'rows', row);
+rounds = study.values('cells_round');
+for row = 1:study.nRows
+    mesh = study.mesh(row=row);
     fprintf('%g cells round: %d nodes, %d cells, lowest cell cp %.3f\n', rounds(row), ...
-        size(study.getPoints(row), 1), numel(types), min(cp));
+        mesh.nPoints, mesh.nCells, min(mesh.cellData.cp));
 end
 study.close();
 ```
@@ -174,12 +165,11 @@ study.close();
 
 ```julia
 GamutFile.open("refinement.gamut") do study
-    rounds = GamutFile.get_parameter(study, "cells_round")
-    for row in 1:study.row_count
-        types, _, _ = GamutFile.get_cells(study; row)
-        cp = GamutFile.get_field(study, "cp"; rows=row)
+    rounds = GamutFile.values(study, "cells_round")
+    for row in 1:study.n_rows
+        mesh = GamutFile.mesh(study; row)
         @printf("%g cells round: %d nodes, %d cells, lowest cell cp %.3f\n", rounds[row],
-                size(GamutFile.get_points(study; row), 1), length(types), minimum(cp))
+                mesh.n_points, mesh.n_cells, minimum(mesh.cell_data["cp"]))
     end
 end
 ```
@@ -189,14 +179,13 @@ end
 /// tab | C++
 
 ```cpp
-study = gamut::open("refinement.gamut");
-const std::vector<double> rounds = study.get_parameter<double>("cells_round");
-for (int64_t row = 0; row < study.row_count(); ++row) {
-  const gamut::Cells cells = study.get_cells(row);
-  const std::vector<double> cp = study.get_field("cp", {row}).values;
-  std::printf("%g cells round: %lld nodes, %zu cells, lowest cell cp %.3f\n", rounds[size_t(row)],
-              (long long)study.get_points(row).shape[0], cells.types.size(),
-              *std::min_element(cp.begin(), cp.end()));
+const auto study = gamut::open_study("refinement.gamut");
+const auto rounds = study.values("cells_round");
+for (int64_t row = 0; row < study.n_rows(); ++row) {
+  const gamut::Mesh mesh = study.mesh("", gamut::row(row));
+  const auto cp = mesh.cell_data.at("cp").as<double>();
+  std::printf("%g cells round: %lld nodes, %lld cells, lowest cell cp %.3f\n", rounds[row],
+              (long long)mesh.n_points(), (long long)mesh.n_cells(), *std::min_element(cp.begin(), cp.end()));
 }
 ```
 
@@ -205,13 +194,11 @@ for (int64_t row = 0; row < study.row_count(); ++row) {
 /// tab | Rust
 
 ```rust
-let study = gamut::open("refinement.gamut")?;
-let rounds: Vec<f64> = study.get_parameter("cells_round", ..)?;
-for (row, round) in rounds.iter().enumerate() {
-    let cells = study.get_cells(Some(row))?;
-    let cp = study.get_field("cp", row, ..)?.values;
-    println!("{round} cells round: {} nodes, {} cells, lowest cell cp {:.3}",
-             study.get_points(Some(row))?.shape[0], cells.types.len(),
+let study = study::open("refinement.gamut")?;
+for (k, round) in study.values::<f64>("cells_round", ..)?.values.into_iter().enumerate() {
+    let mesh = study.mesh("", row(k))?;
+    let cp = mesh.cell_data["cp"].clone().read::<f64>()?.values;
+    println!("{round} cells round: {} nodes, {} cells, lowest cell cp {:.3}", mesh.n_points(), mesh.n_cells(),
              cp.iter().copied().fold(f64::INFINITY, f64::min));
 }
 ```
@@ -226,7 +213,8 @@ Each prints:
 96 cells round: 2304 nodes, 2208 cells, lowest cell cp -2.700
 ```
 
-Reads take one run at a time. The lowest cell value approaches the exact
+The runs differ in their numbers of points, so they do not fit in one array.
+Read one run at a time. The lowest cell value approaches the exact
 −3 as the cells next to the wall shrink.
 
 ## Notes

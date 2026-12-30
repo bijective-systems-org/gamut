@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import runpy
 import subprocess
 import sys
 import textwrap
@@ -14,7 +15,7 @@ import pytest
 
 import gamut
 
-from _pages import ROOT, matches, sessions
+from _pages import ROOT, blocks, matches, sessions
 
 PAGES = sorted([*ROOT.glob("*.md"), ROOT / "llms.txt", *(ROOT / "docs").rglob("*.md"),
                 *(ROOT / "bench").glob("*.md")]) if (ROOT / "docs").is_dir() else []
@@ -93,44 +94,94 @@ def test_julia_package_carries_the_licence():
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
 def test_rust_install_names_this_release():
-    # The crates carry the package's version and are added from a release's tag.
-    package, crates = _version("pyproject.toml"), _version("rust/Cargo.toml")
-    assert crates == package, f"the Rust crates are {crates}, the package {package}"
+    # Only the C binding follows the core version. Both crates use the release tag.
+    package, binding = _version("pyproject.toml"), _version("rust/gamut-sys/Cargo.toml")
+    assert binding == package, f"the Rust C binding is {binding}, the package {package}"
+    api = _version("rust/gamut/Cargo.toml")
+    rust = ROOT / "docs" / "reference" / "rust.md"
+    assert f"`bijective-gamut` {api}" in rust.read_text(encoding="utf-8")
     released = _released()
-    for page in (ROOT / "README.md", ROOT / "docs" / "install.md"):
+    for page in (ROOT / "README.md", ROOT / "docs" / "install.md", rust):
         tags = set(re.findall(r'gamut", tag = "v([^"]+)"', page.read_text(encoding="utf-8")))
         assert tags == {released}, f"{page.name} adds the Rust crate at {sorted(tags)}, not v{released}"
 
 
-@pytest.mark.skipif(not PAGES, reason="the exchange guide is not beside this test")
-def test_exchange_guide(tmp_path, monkeypatch, capsys):
-    page = (ROOT / "docs/guide/exchange.md").read_text(encoding="utf-8")
+# Each engineer starts with only the files from the previous step.
+@pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
+def test_comparison_from_the_files_alone(tmp_path, monkeypatch, capsys):
+    text = (ROOT / "docs/guide/compare.md").read_text(encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    blocks = re.findall(r"^```python\n(.*?)^```", page, re.M | re.S)
-    writer, missing, reader = blocks
-    for block in (writer, reader):
-        exec(block, {})  # The reader needs only the file, not the writer's variables.
-    expected = re.search(r"^```text\n(.*?)^```", page, re.M | re.S)[1]
-    assert capsys.readouterr().out == expected
-    # The missing value's line, placed where the page says.
-    create = '    notice = study.create("tunnel.nc")'
-    assert create in writer
-    exec(writer.replace(create, textwrap.indent(missing, "    ") + create.replace("tunnel", "missing")), {})
-    with gamut.exchange.open_study("missing.nc") as study:
-        values, reasons = study.block("cl", study.rows())
-        assert values[0] == 0.44 and values[1] != values[1] and reasons.tolist() == [0, 2]
+    experiment, fit, predict, compare = blocks(text, "python")
+    for program in (experiment, fit, predict):
+        exec(program, {})
+    (tmp_path / "model.gamut").unlink()
+    exec(compare, {})
+    assert capsys.readouterr().out == "".join(blocks(text, "text"))
 
+
+# Pages whose Python blocks are one program, and the output blocks what it prints.
+PROGRAMS = ["guide/exchange.md", "guide/large-studies.md", "reference/earlier-calls.md"]
+
+
+@pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
+@pytest.mark.parametrize("page", PROGRAMS)
+def test_a_page_that_is_one_program(page, tmp_path, monkeypatch, capsys):
+    text = (ROOT / "docs" / page).read_text(encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    names = {}
+    shown = blocks(text, "python")
+    assert shown
+    for block in shown:
+        exec(block, names)
+    assert capsys.readouterr().out == "".join(blocks(text, "text"))
+    written = sorted(tmp_path.glob("*.gamut"))
+    assert written and all(gamut.validate(path).ok for path in written)
+
+
+@pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
+def test_inspect_page(tmp_path, monkeypatch, capsys):
+    """Its two files are those of First file and of the guide's several meshes."""
     from gamut import cli
-    first = (ROOT / "docs/first-file.md").read_text(encoding="utf-8")
-    exec(re.search(r"^```python\n(.*?)^```", first, re.M | re.S)[1], {})
+    monkeypatch.chdir(tmp_path)
+    for script in ("00_readme.py", "11_several_meshes.py"):
+        runpy.run_path(str(ROOT / "examples" / script))
     capsys.readouterr()
-    steps = sessions((ROOT / "docs/inspect.md").read_text(encoding="utf-8"))
+    text = (ROOT / "docs/inspect.md").read_text(encoding="utf-8")
+    steps = sessions(text)
     assert len(steps) == 5
     for command, lines in steps:
         assert cli.main(command.split()[1:]) == 0
         actual = capsys.readouterr().out.splitlines()
-        assert len(actual) == len(lines) and all(map(matches, lines, actual))
+        assert len(actual) == len(lines) and all(map(matches, lines, actual)), "\n".join(actual)
+    program, = blocks(text, "python")
+    exec(program, {})
     assert (tmp_path / "lift.csv").read_text().splitlines() == ["row,cl", "0,0.0", "1,0.22", "2,0.44"]
+    assert (tmp_path / "lift-python.csv").read_bytes() == (tmp_path / "lift.csv").read_bytes()
+
+
+@pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
+def test_first_file_with_a_fourth_run(tmp_path, monkeypatch, capsys):
+    """The change that First file asks for, made to its Python program."""
+    text = (ROOT / "docs/first-file.md").read_text(encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    line = re.search(r"^`(print\(f\"\{study\.values.*)`$", text, re.M)[1]
+    program = blocks(text, "python")[0].replace("(4.0, 0.44))", "(4.0, 0.44), (6.0, 0.66))")
+    program = program.replace("    print(study)\n", f"    print(study)\n    {line}\n")
+    exec(program.replace("first.gamut", "four-runs.gamut"), {})
+    assert capsys.readouterr().out.endswith("6 degree\ncl: 0.00 0.22 0.44 0.66\n")
+
+
+@pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
+def test_llms_txt_programs_run(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    shown = blocks((ROOT / "llms.txt").read_text(encoding="utf-8"), "python")
+    assert len(shown) == 3
+    for block in shown:
+        exec(block, {})
+    assert "False" not in capsys.readouterr().out
+    for path, fmt in (("sweep.gamut", "gamut/2"), ("polar.gamut", "gamut/1")):
+        with gamut.open(tmp_path / path) as study:
+            assert study.format == fmt
 
 
 def test_the_package_overview_runs(tmp_path, monkeypatch):
@@ -138,15 +189,15 @@ def test_the_package_overview_runs(tmp_path, monkeypatch):
     code = re.search(r"The whole pattern:\n\n(.*?)\n\n\S", gamut.__doc__, re.S)[1]
     monkeypatch.chdir(tmp_path)
     exec(textwrap.dedent(code), {})
-    assert gamut.validate(str(tmp_path / "polar.gamut")).ok
+    assert gamut.validate(str(tmp_path / "sweep.gamut")).ok
 
 
 @pytest.mark.skipif(not PAGES, reason="the documentation is not beside this test (an installed package)")
-def test_llms_txt_shows_the_package_overview(tmp_path, monkeypatch):
-    # llms.txt, for coding agents, opens on the same pattern as help(gamut).
-    shown = re.search(r"```python\n(.*?)```", (ROOT / "llms.txt").read_text(encoding="utf-8"), re.S)[1]
+def test_llms_txt_shows_the_package_overview():
+    # llms.txt, for coding agents, shows the pattern of help(gamut) as it is there.
+    shown = [block.strip() for block in blocks((ROOT / "llms.txt").read_text(encoding="utf-8"), "python")]
     overview = re.search(r"The whole pattern:\n\n(.*?)\n\n\S", gamut.__doc__, re.S)[1]
-    assert shown.strip() == textwrap.dedent(overview).strip()
+    assert textwrap.dedent(overview).strip() in shown
 
 
 @pytest.mark.skipif(not (ROOT / ".github").is_dir() or not PAGES, reason="the workflows are not beside this test")
@@ -189,4 +240,6 @@ def test_the_python_reference_covers_the_package():
     shown = set(re.findall(r"^::: gamut\.(\w+)$", page, re.M))
     exported = set(gamut.__all__) - {"FORMAT"}          # a constant, named in the page's text
     assert shown == exported, f"missing {sorted(exported - shown)}, not exported {sorted(shown - exported)}"
-
+    shown = re.findall(r"^::: gamut\.exchange\.(\w+)$", page, re.M)
+    exported = {name for name in gamut.exchange.__all__ if callable(getattr(gamut.exchange, name))}
+    assert sorted(shown) == sorted(exported), f"missing {sorted(exported - set(shown))}, gone {sorted(set(shown) - exported)}"

@@ -1,68 +1,37 @@
-"""Find the last measurement in the held-out run.
-
-    python3 runs.py LIBRARY [--out NEW_DIR]
-"""
-
-from __future__ import annotations
-
-import argparse
-from pathlib import Path
+"""Find the last measurement in the held-out run."""
 
 import numpy as np
 
-from exchange_ctypes import Library, safe
-from quickstart import output_dir
+from example import expect, folder, gamut, safe
 
+with folder() as here:
+    path = here / "runs.nc"
+    with gamut.create(path, format="gamut/2",
+                      labels={"run": {"role": "group", "categories": ["A", "B"]},
+                              "fold": {"role": "split", "categories": ["test", "train"]}},
+                      generalisation_group="run",
+                      inputs={"elapsed": {"units": "s", "role": "time", "run_group": "run"}},
+                      results={"pressure": {"units": "Pa", "dtype": "float32"}},
+                      title="Example study") as study:
+        for row, run, fold, elapsed, pressure in ((21, "A", "train", 0.0, 101), (8, "B", "test", 1.5, 94),
+                                                  (17, "A", "train", 1.0, 98), (31, "B", "test", 0.0, 106)):
+            study.add_run({"run": run, "fold": fold, "elapsed": elapsed, "pressure": pressure}, row_id=row)
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("library")
-    parser.add_argument("--out", help="new directory in which to keep the study")
-    args = parser.parse_args()
-    lib = Library(args.library)
-    with output_dir(args.out) as folder:
-        path = Path(folder) / "runs.nc"
-        with lib.new_study() as study:
-            study.set_text("marking", "Example study")
-            study.set_rows(np.array([21, 8, 17, 31], dtype=np.int64))
-            study.add_row_label("run", "group", ["A", "B"], np.array([0, 1, 0, 1], dtype=np.int64))
-            study.add_row_label("fold", "split", ["test", "train"], np.array([1, 0, 1, 0], dtype=np.int32))
-            study.set_generalisation_group("run")
-            study.add_quantity("elapsed", "s", np.array([0.0, 1.5, 1.0, 0.0]))
-            study.declare_input("elapsed", "time")
-            study.set_run_group("elapsed", "run")
-            study.add_typed_quantity("pressure", "Pa", np.array([101., 94., 98., 106.], dtype=np.float32))
-            notice = study.create(path)
-            if notice:
-                print(safe(notice))
+    with gamut.open(path) as study:
+        print(safe(study.describe().title))
+        elapsed = study.describe("elapsed")
+        split, = (name for name in study.names("labels") if study.describe(name).role == "split")
+        expect(elapsed.role == "time" and elapsed.run_group == study.describe().generalisation_group,
+               "the split is by whole run")
+        run, fold = study.values(elapsed.run_group), study.values(split)
+        for name in np.unique(run):                          # a run belongs to one partition
+            expect(np.unique(fold[run == name]).size == 1, f"run {name} is in one partition")
 
-        with lib.open_study(path) as study:
-            print(safe(study.text("marking")))
-            group = study.run_group("elapsed")
-            if group is None or group != study.generalisation_group():
-                raise ValueError("This example needs a split by whole run.")
-            _, names, runs = study.row_label(group)
-            role, partitions, fold = study.row_label("fold")
-            if role != "split" or study.input("elapsed") != ("time", None):
-                raise ValueError("Expected a split and a time input.")
-
-            # The application checks that a run belongs to just one partition.
-            for run in np.unique(runs):
-                if np.unique(fold[runs == run]).size != 1:
-                    raise ValueError("A run crosses partitions.")
-            test = np.flatnonzero(fold == partitions.index("test"))
-            if np.unique(runs[test]).size != 1:
-                raise ValueError("Expected exactly one test run.")
-            time_units, _, times = study.quantity("elapsed")
-            last = test[np.argmax(times[test])]
-            row = study.rows()[last:last + 1]
-            units, _, _ = study.describe("pressure")
-            values, reasons = study.block("pressure", row)
-            if values.dtype != np.float32 or reasons[0] or int(row[0]) != 8 or values[0] != 94:
-                raise ValueError("Unexpected test observation.")
-            print(f"Run {safe(names[runs[last]])}, row {int(row[0])}, {times[last]:g} {safe(time_units)}")
-            print(f"Pressure {values[0]:g} {safe(units)} ({values.dtype})")
-
-
-if __name__ == "__main__":
-    main()
+        test = np.flatnonzero(fold == "test")
+        expect(np.unique(run[test]).size == 1, "one run is held out")
+        times = study.values("elapsed")
+        last = test[np.argmax(times[test])]                  # a position, not an ID
+        value = study.values("pressure", rows=last)
+        print(f"Run {safe(run[last])}, row {study.row_ids[last]}, {times[last]:g} {safe(elapsed.units)}")
+        print(f"Pressure {value:g} {safe(study.describe('pressure').units)} ({value.dtype})")
+        expect(study.row_ids[last] == 8 and value == 94, "the last test observation is row 8")

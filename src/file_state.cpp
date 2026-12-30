@@ -62,15 +62,19 @@ namespace {
 FileState state_from(const struct stat& st) {
   FileState state;
   state.exists = true;
+  state.named = st.st_nlink > 0;
   state.device = static_cast<std::uint64_t>(st.st_dev);
   state.id = static_cast<std::uint64_t>(st.st_ino);
   state.size = static_cast<std::uint64_t>(st.st_size);
 #if defined(__APPLE__)
   const struct timespec& modified = st.st_mtimespec;
+  const struct timespec& touched = st.st_ctimespec;
 #else
   const struct timespec& modified = st.st_mtim;
+  const struct timespec& touched = st.st_ctim;
 #endif
   state.modified = {static_cast<std::int64_t>(modified.tv_sec), static_cast<std::int64_t>(modified.tv_nsec)};
+  state.touched = {static_cast<std::int64_t>(touched.tv_sec), static_cast<std::int64_t>(touched.tv_nsec)};
   return state;
 }
 

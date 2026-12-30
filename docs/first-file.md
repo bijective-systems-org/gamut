@@ -1,7 +1,9 @@
 # First file
 
 If someone sent you a file, start with [Inspect a file](inspect.md).
-To make a `gamut/1` study, choose your language below.
+To make a study, choose your language below. These examples write
+`gamut/2`, the default for new studies in Gamut 3.1. If your recipient
+uses older software, [check which format it reads](concepts/formats.md).
 
 ## Write and read three runs
 
@@ -16,14 +18,15 @@ has no unit.
 | 2 | 0.22 |
 | 4 | 0.44 |
 
-Declare the column names and units when you create the file. The input
-has role `condition` because it describes how the wing was tested.
-A *scalar* stores one result per run. Use `1` for a dimensionless value.
+Declare the names and units when you create the file. The input has the
+role `condition` because it describes how the wing was tested. Use `1`
+for a dimensionless value. `source` says where the numbers come from, such as
+the name of your program. Each run then gives a value for every name.
 
 Each program below is complete, so you can copy it without downloading
 the repository. Run it in a directory without a `first.gamut` file. It
-writes the two columns, closes the file, then reopens it and reads all
-of `cl`.
+writes the three runs, closes the file, then reopens it and reads all of
+`cl`.
 
 /// tab | Python
 
@@ -40,20 +43,15 @@ Save the code below as `sweep.py` and run `python sweep.py`.
 ```python
 import gamut
 
-# Values at the same position belong to the same run.
-alpha = [0.0, 2.0, 4.0]
-cl = [0.0, 0.22, 0.44]
-
-with gamut.create(
-    "first.gamut",
-    writer="example sweep",
-    parameters={"alpha": {"units": "degree", "role": "condition"}},
-    scalars={"cl": "1"},
-) as study:
-    study.add_runs({"alpha": alpha, "cl": cl})
+with gamut.create("first.gamut", source="example sweep",
+                  inputs={"alpha": {"units": "degree", "role": "condition"}},
+                  results={"cl": "1"}) as study:
+    for alpha, cl in ((0.0, 0.0), (2.0, 0.22), (4.0, 0.44)):
+        study.add_run({"alpha": alpha, "cl": cl})
 
 with gamut.open("first.gamut") as study:
-    lift = study.get_scalar("cl")
+    print(study)
+    lift = study.values("cl")
 
 print("cl:", " ".join(f"{value:.2f}" for value in lift))
 ```
@@ -69,17 +67,20 @@ MATLAB's current folder, then enter `sweep` in the Command Window.
 
 ```matlab
 % Values at the same position belong to the same run.
-alpha = [0; 2; 4];
-cl = [0; 0.22; 0.44];
+alpha = [0 2 4];
+cl = [0 0.22 0.44];
 
-study = gamut.create('first.gamut', 'writer', 'example sweep', ...
-    'parameters', struct('alpha', struct('units', 'degree', 'role', 'condition')), ...
-    'scalars', struct('cl', '1'));
-study.addRuns(struct('alpha', alpha, 'cl', cl));
+study = gamut.create('first.gamut', source="example sweep", ...
+    inputs=struct('alpha', struct('units', 'degree', 'role', 'condition')), ...
+    results=struct('cl', '1'));
+for k = 1:numel(alpha)
+    study.addRun(struct('alpha', alpha(k), 'cl', cl(k)));
+end
 study.close();
 
 study = gamut.open('first.gamut');
-lift = study.getScalar('cl');
+disp(study)
+lift = study.values('cl');
 study.close();
 
 fprintf('cl: %s\n', strjoin(compose('%.2f', lift), ' '));
@@ -111,18 +112,17 @@ julia sweep.jl
 using GamutFile
 using Printf
 
-# Values at the same position belong to the same run.
-alpha = [0.0, 2.0, 4.0]
-cl = [0.0, 0.22, 0.44]
-
-GamutFile.create("first.gamut"; writer="example sweep",
-                 parameters=Dict("alpha" => (units="degree", role="condition")),
-                 scalars=Dict("cl" => "1")) do study
-    GamutFile.add_runs!(study, Dict("alpha" => alpha, "cl" => cl))
+GamutFile.create("first.gamut"; source="example sweep",
+                 inputs=(alpha=(units="degree", role="condition"),),
+                 results=(cl="1",)) do study
+    for (alpha, cl) in ((0.0, 0.0), (2.0, 0.22), (4.0, 0.44))
+        GamutFile.add_run!(study, (; alpha, cl))
+    end
 end
 
 lift = GamutFile.open("first.gamut") do study
-    GamutFile.get_scalar(study, "cl")
+    println(study)
+    GamutFile.values(study, "cl")
 end
 
 println("cl: ", join([@sprintf("%.2f", value) for value in lift], " "))
@@ -159,23 +159,25 @@ cl /std:c++17 /EHsc sweep.cpp /I "$PREFIX\include" /link "/LIBPATH:$PREFIX\lib" 
 
 ```cpp
 #include <cstdio>
+#include <iostream>
+#include <utility>
 #include <vector>
 
-#include <gamut/gamut.hpp>
+#include <gamut/study.hpp>
 
 int main() {
-  // Values at the same position belong to the same run.
-  const std::vector<double> alpha = {0, 2, 4};
-  const std::vector<double> cl = {0, 0.22, 0.44};
+  const std::vector<std::pair<double, double>> runs = {{0, 0}, {2, 0.22}, {4, 0.44}};  // alpha, cl
 
-  auto study = gamut::create("first.gamut", "example sweep");
-  study.declare_parameter("alpha", "condition", "degree");
-  study.declare_scalar("cl", "1");
-  study.add_runs({{"alpha", alpha}, {"cl", cl}});
-  study.close();
+  auto sweep = gamut::create_study("first.gamut");
+  sweep.set("source", "example sweep");
+  sweep.input("alpha", {{"units", "degree"}, {"role", "condition"}});
+  sweep.result("cl", "1");
+  for (const auto& [alpha, cl] : runs) sweep.add_run({{"alpha", alpha}, {"cl", cl}});
+  sweep.close();
 
-  study = gamut::open("first.gamut");
-  const auto lift = study.get_scalar("cl");
+  const auto study = gamut::open_study("first.gamut");
+  std::cout << study << "\n";
+  const auto lift = study.values("cl");
 
   std::printf("cl:");
   for (const double value : lift) std::printf(" %.2f", value);
@@ -211,22 +213,26 @@ cargo run
 [Source](https://github.com/bijective-systems-org/gamut/blob/main/examples/rust/sweep.rs)
 
 ```rust
+use gamut::study;
+
 fn main() -> Result<(), gamut::Error> {
-    // Values at the same position belong to the same run.
-    let alpha = vec![0.0, 2.0, 4.0];
-    let cl = vec![0.0, 0.22, 0.44];
+    let runs = [(0.0, 0.0), (2.0, 0.22), (4.0, 0.44)]; // alpha, cl
 
-    let mut study = gamut::create("first.gamut", "example sweep", "", "")?;
-    study.declare_parameter("alpha", "condition", "degree")?;
-    study.declare_scalar("cl", "1")?;
-    study.add_runs(&[("alpha", alpha.into()), ("cl", cl.into())], &[])?;
-    study.close()?;
+    let mut sweep = study::create("first.gamut")?;
+    sweep.set("source", "example sweep")?;
+    sweep.input("alpha", &[("units", "degree".into()), ("role", "condition".into())])?;
+    sweep.result("cl", "1")?;
+    for (alpha, cl) in runs {
+        sweep.add_run(&[("alpha", alpha.into()), ("cl", cl.into())], &[])?;
+    }
+    sweep.close()?;
 
-    let study = gamut::open("first.gamut")?;
-    let lift = study.get_scalar("cl", gamut::Selection::All)?;
+    let study = study::open("first.gamut")?;
+    println!("{study}");
+    let lift = study.values::<f64>("cl", ..)?;
 
     print!("cl:");
-    for value in lift {
+    for value in lift.values {
         print!(" {value:.2}");
     }
     println!();
@@ -236,11 +242,20 @@ fn main() -> Result<(), gamut::Error> {
 
 ///
 
-The program prints one lift coefficient per run, in order.
+Each program prints what the file holds, then one lift coefficient per run, in
+order.
 
 ```text
+Study 'first.gamut' (gamut/2)
+  rows      3, IDs 0, 1, 2
+  inputs    alpha  degree  one per row, condition
+  results   cl     1       one per row
+  source    example sweep
 cl: 0.00 0.22 0.44
 ```
+
+The values come as an array with one entry per run, ready for a plot or a
+fit.
 
 ## Inspect and validate
 
@@ -250,26 +265,31 @@ any of these languages. Run these commands in the folder with `first.gamut`.
 
 ```console
 $ gamut info first.gamut
-first.gamut: table, 3 runs
-  parameters  alpha [degree] 0 to 4
-  results     cl [1]
-  file        ... kB
+Study 'first.gamut' (gamut/2, version 3.1)
+  rows      3, IDs 0, 1, 2
+  inputs    alpha  degree  one per row, condition
+  results   cl     1       one per row
+  source    example sweep
+  identity  ... revision 1
+  made      ... with Gamut ...
+  marking   none declared
+  checked   what the file declares; gamut validate checks every value
 $ gamut validate first.gamut
-no errors, no warnings
+gamut/2: no errors
 ```
 
-Use a name from the `results` line, such as `cl`, in the scalar read above.
-`validate` checks the file against the format rules. It cannot tell
-whether 0.44 is the right lift coefficient.
+Each line gives a name, its unit and where its values belong. Use the name
+to read the values, as the program does with `cl`. `validate` checks the
+file against the format rules. It cannot tell whether 0.44 is the right
+lift coefficient.
 
 ## Add a fourth run
 
 Change the program to write a second file with one more run, at 6 degrees
 with a lift coefficient of 0.66.
 
-1. Add `6.0` to the end of the `alpha` list and `0.66` to the end of the
-   `cl` list, with the separator the list already uses. Both are now
-   fourth, so they belong to the same run.
+1. Add the run to the data at the top of the program or, in Python and Julia, to the
+   list that the loop goes through, with the separator the list already uses.
 2. Change `first.gamut` to `four-runs.gamut` in both places. Creating a
    file at a path that already exists is refused, so the first file stays
    as it was.
@@ -279,9 +299,9 @@ with a lift coefficient of 0.66.
 
 /// tab | Python
 
-Indent this line to match the `lift` line below it.
+Indent this line to match the `print(study)` line below it.
 
-`print(f"{study.get_parameter('alpha')[3]:g} {study.describe('alpha')['units']}")`
+`print(f"{study.values('alpha', rows=3):g} {study.describe('alpha').units}")`
 
 Positions start at 0. The fourth value is at position 3.
 
@@ -289,7 +309,7 @@ Positions start at 0. The fourth value is at position 3.
 
 /// tab | MATLAB
 
-`angles = study.getParameter('alpha'); fprintf('%g %s\n', angles(4), study.describe('alpha').units);`
+`fprintf('%g %s\n', study.values('alpha', rows=4), study.describe('alpha').units);`
 
 Positions count from 1, so the fourth value is at position 4.
 
@@ -297,7 +317,7 @@ Positions count from 1, so the fourth value is at position 4.
 
 /// tab | Julia
 
-`@printf("%g %s\n", GamutFile.get_parameter(study, "alpha")[4], GamutFile.describe(study, "alpha")["units"])`
+`@printf("%g %s\n", GamutFile.values(study, "alpha"; rows=4), GamutFile.describe(study, "alpha").units)`
 
 Positions count from 1, so the fourth value is at position 4.
 
@@ -305,7 +325,7 @@ Positions count from 1, so the fourth value is at position 4.
 
 /// tab | C++
 
-`std::printf("%g %s\n", study.get_parameter<double>("alpha")[3], study.describe("alpha")["units"].c_str());`
+`std::printf("%g %s\n", study.values("alpha", gamut::row(3))[0], study.describe("alpha").units.c_str());`
 
 Positions start at 0. The fourth value is at position 3.
 
@@ -313,17 +333,20 @@ Positions start at 0. The fourth value is at position 3.
 
 /// tab | Rust
 
-`println!("{} {}", study.get_parameter::<f64>("alpha", gamut::Selection::All)?[3], study.describe("alpha")?["units"]);`
+`println!("{} {}", study.values::<f64>("alpha", study::row(3))?[0], study.describe("alpha")?.units.unwrap_or_default());`
 
 Positions start at 0. The fourth value is at position 3.
 
 ///
 
-Run the program again. It prints `6 degree`, then
+Run the program again. It prints `6 degree`, the study with its 4 rows and
 `cl: 0.00 0.22 0.44 0.66`. Use a new filename each time you repeat the exercise.
 
-Now check the new file. `gamut info four-runs.gamut` reports 4 runs and
-`alpha [degree] 0 to 6`. `gamut validate four-runs.gamut` reports
+Now check the new file. `gamut info four-runs.gamut` reports 4 rows and the
+values 0 to 6 for `alpha`. `gamut validate four-runs.gamut` reports
 `no errors, no warnings`.
 
-[Next: record a run that failed](guide/01-run-tables.md)
+## Next
+
+- [Record a run that failed](guide/01-run-tables.md).
+- [Store a field on a mesh and plot one run](guide/02-one-mesh.md).

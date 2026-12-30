@@ -26,6 +26,7 @@
 #include "gamut/exchange.h"
 #include "one_operation.hpp"
 #include "scratch_dir.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -222,11 +223,15 @@ void test_roundtrip() {
   if (read == nullptr) return;
   check_fixture(read.get());
 
-  // Read back, the collections come in byte order of their names.
+  // Read back, the collections come in the order they were added.
   char name[GAMUT_EXCHANGE_NAME_SIZE];
   CHECK(gamut_exchange_quantity(read.get(), 0, name, sizeof name, nullptr, 0, nullptr, 0,
                                 nullptr, &err) == 0);
-  CHECK(std::string(name) == "field_a");
+  char first[GAMUT_EXCHANGE_NAME_SIZE];
+  CHECK(gamut_exchange_quantity(s.get(), 0, first, sizeof first, nullptr, 0, nullptr, 0, nullptr,
+                                &err) == 0);
+  // Version 3.0 lists them by name.
+  CHECK(std::string(name) == (gamut_test::g_for_3_0 ? "field_a" : first));
 
   // An existing file is never replaced.
   CHECK(outcome(gamut_exchange_create(s.get(), path.c_str(), &err), err) == "error");
@@ -279,7 +284,8 @@ void test_buffers() {
   CHECK(outcome(gamut_exchange_get_text(s.get(), "author", nullptr, 0, &length, &present, &err),
                 err) == "error");
   CHECK(std::string(err.message) == "unknown metadata key author; expected file_id, title, license, "
-                                    "source, references, note or marking");
+                                    "source, references, note, marking, computed_from_version_id, "
+                                    "derived_from_version_ids or trained_on_version_ids");
 
   // Indices, handles and collections are checked.
   CHECK(outcome(gamut_exchange_quantity_values(s.get(), 4, nullptr, 0, &err), err) == "error");
@@ -440,7 +446,8 @@ std::string opened(const std::string& path, std::string* where = nullptr,
                    std::string* message = nullptr) {
   gamut_error err;
   gamut_exchange* s = nullptr;
-  const int status = gamut_exchange_open(path.c_str(), &s, &err);
+  const int status = gamut_exchange_open(path.c_str(), &s, &err) != 0
+                         ? 1 : gamut_exchange_validate(s, &err);
   gamut_exchange_release(s);
   if (where != nullptr) *where = status == 0 ? std::string() : std::string(err.path);
   if (message != nullptr) *message = status == 0 ? std::string() : std::string(err.message);
@@ -692,6 +699,7 @@ H5D_layout_t layout_of(const std::string& path, const char* name) {
 // refused for a quantity and for a coordinate variable alike, and the same
 // datasets rebuilt contiguous read as before.
 void test_compact_storage(const std::string& good) {
+  const gamut_test::Writing old("3.0");
   const auto field = [](H5D_layout_t layout) {
     return [layout](hid_t f) {
       return rebuild(f, "/field_a", layout, {"/row", "/support_a"}, nullptr, {},
@@ -896,6 +904,7 @@ void test_identify() {
 }
 
 void test_file_rules() {
+  const gamut_test::Writing old("3.0");
   Study s = fixture();
   gamut_error err;
   const std::string good = file("source.nc");
@@ -1611,6 +1620,7 @@ void test_axes_roundtrip() {
 }
 
 void test_axis_rules() {
+  const gamut_test::Writing old("3.0");
   Study s = axis_fixture(kAxisRows);
   gamut_error err;
   const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -1730,6 +1740,7 @@ void test_axis_rules() {
 // before any value is read; 2^14 x 2^14 fits exactly, writes and reads
 // back, and the same with two rows does not.
 void test_hidden_by_zero() {
+  const gamut_test::Writing old("3.0");
   gamut_error err;
   const std::size_t side = std::size_t(1) << 14;
   std::vector<double> positions(side + 1);
@@ -1774,6 +1785,7 @@ void test_hidden_by_zero() {
 }
 
 void test_axis_file_rules() {
+  const gamut_test::Writing old("3.0");
   Study s = axis_fixture(kAxisRows);
   gamut_error err;
   const std::string good = file("axes_source.nc");

@@ -1,23 +1,26 @@
-// Write three runs to first.gamut and read back the lift coefficients.
+// Write three runs to first.gamut, print what the file holds, and read one result.
 //
 //   cargo run --example sweep      (in rust/, with GAMUT_LIB_DIR set)
+use gamut::study;
 
 fn main() -> Result<(), gamut::Error> {
-    // Values at the same position belong to the same run.
-    let alpha = vec![0.0, 2.0, 4.0];
-    let cl = vec![0.0, 0.22, 0.44];
+    let runs = [(0.0, 0.0), (2.0, 0.22), (4.0, 0.44)]; // alpha, cl
 
-    let mut study = gamut::create("first.gamut", "example sweep", "", "")?;
-    study.declare_parameter("alpha", "condition", "degree")?;
-    study.declare_scalar("cl", "1")?;
-    study.add_runs(&[("alpha", alpha.into()), ("cl", cl.into())], &[])?;
-    study.close()?;
+    let mut sweep = study::create("first.gamut")?;
+    sweep.set("source", "example sweep")?;
+    sweep.input("alpha", &[("units", "degree".into()), ("role", "condition".into())])?;
+    sweep.result("cl", "1")?;
+    for (alpha, cl) in runs {
+        sweep.add_run(&[("alpha", alpha.into()), ("cl", cl.into())], &[])?;
+    }
+    sweep.close()?;
 
-    let study = gamut::open("first.gamut")?;
-    let lift = study.get_scalar("cl", gamut::Selection::All)?;
+    let study = study::open("first.gamut")?;
+    println!("{study}");
+    let lift = study.values::<f64>("cl", ..)?;
 
     print!("cl:");
-    for value in lift {
+    for value in lift.values {
         print!(" {value:.2}");
     }
     println!();

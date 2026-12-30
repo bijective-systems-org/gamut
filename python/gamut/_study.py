@@ -9,6 +9,7 @@ import functools
 import math
 import numbers
 import os
+import sys
 import threading
 import warnings
 from typing import Any, Callable, Mapping, Sequence
@@ -17,6 +18,8 @@ import numpy as np
 
 from . import _lib
 from ._lib import GamutError, Selection, b, call, file_path
+from ._new import More, NewStudy, new_study
+from ._open import Info, OpenStudy
 
 
 def _one_row(row: Any) -> list[int]:
@@ -26,19 +29,58 @@ def _one_row(row: Any) -> list[int]:
     return [int(row)]
 
 
-def _spec(value: Any, key: str) -> dict:
+_RELATION = ("of", "statistic", "q", "method", "with_respect_to")
+_SCALAR = ("units", *_RELATION, "precision", "round_bits", "model", "output")
+# The words each declaration knows.
+_WORDS = {"parameter": ("units", "role", "lower", "upper", "dtype", "run_group"),
+          "array": ("units", "role", "length", "lower", "upper", "dtype"),
+          "label": ("role", "categories"), "mesh label": ("at", "categories"), "scalar": _SCALAR,
+          "field": (*_SCALAR, "at", "axis", "vector"),
+          "coordinates": ("units", "axes", "precision", "model", "output")}
+_MEANT = {("scalar", "dtype"): "precision", ("field", "dtype"): "precision", ("coordinates", "dtype"): "precision",
+          ("parameter", "precision"): "dtype", ("array", "precision"): "dtype"}
+
+
+def _known(name: str, spec: Mapping[str, Any], kind: str) -> None:
+    """Says which words of a declaration have no effect. Gamut 3.0 left them out without a
+    word, so a program that has one goes on."""
+    for word in spec:
+        if word not in _WORDS[kind]:
+            meant = _MEANT.get((kind, word))
+            _no_effect(f"{name}: a {kind} has no {word!r}, so it has no effect" +
+                       (f"; its type is its {meant!r}" if meant else
+                        "; a study in the format gamut/2 has it" if word in ("frame", "component", "reference_values") else
+                        f"; it has {', '.join(_WORDS[kind])}"))
+
+
+def _spec(name: str, value: Any, kind: str) -> dict:
     """A declaration given as a plain string (its units) or a mapping."""
-    if isinstance(value, Mapping):
-        return dict(value)
-    return {key: value}
+    spec = dict(value) if isinstance(value, Mapping) else {"units": value}
+    _known(name, spec, kind)
+    return spec
 
 
-def _label_spec(value: Any) -> dict:
+def _known_names(given: Mapping[str, Any], what: str, *declared: Any) -> None:
+    for name in given:
+        if not any(name in (group or {}) for group in declared):
+            _no_effect(f"{what} names {name!r}, which is not declared, so it has no effect")
+
+
+def _no_effect(message: str) -> None:
+    # At the line that called create, however deep this is.
+    depth, frame = 1, sys._getframe()
+    while frame is not None and frame.f_globals.get("__name__") == __name__:
+        depth, frame = depth + 1, frame.f_back
+    warnings.warn(message, stacklevel=depth)
+
+
+def _label_spec(name: str, value: Any) -> dict:
     """A label declared as `bool`, as its role, or as a mapping."""
     if value is bool:
         return {"role": "categorical", "categories": ["false", "true"]}
     if isinstance(value, str):
         return {"role": value}
+    _known(name, value, "label")
     return dict(value)
 
 
@@ -92,6 +134,7 @@ def _set_constant(handle: Any, name: str, value: Any) -> None:
 
 
 def _axes(coordinates: Mapping[str, Any] | None) -> int:
+    _known("coordinates", coordinates or {}, "coordinates")
     value = (coordinates or {}).get("axes", 3)
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
         raise GamutError("E24", f"coordinates: axes is 1, 2 or 3, not {value!r}")
@@ -101,10 +144,13 @@ def _axes(coordinates: Mapping[str, Any] | None) -> int:
 def _declare_array(handle: Any, name: str, value: Any, dtype: Any = None) -> None:
     """An array (spec section 3.9), declared as `{"units": "K", "length": 200}`
     with optional "role", "lower", "upper" and "dtype"."""
-    spec = _spec(value, "units")
+    spec = _spec(name, value, "array")
     has = "lower" in spec or "upper" in spec
+    length = spec.get("length", 0)
+    if isinstance(length, str) and length.isdecimal():     # as describe gives it
+        length = int(length)
     call("gamut_declare_array", handle, b(name), b(spec.get("role", "design")), b(spec.get("units")),
-         _lib.int64_value(spec.get("length", 0), f"{name}: length"),
+         _lib.int64_value(length, f"{name}: length"),
          _precision(dtype if dtype is not None else spec.get("dtype")), 1 if has else 0,
          float(_lib.real(spec.get("lower", math.nan), f"{name}: lower")),
          float(_lib.real(spec.get("upper", math.nan), f"{name}: upper")))
@@ -124,7 +170,7 @@ class _Declaration(dict):
 
 
 def _declared(study: "Study", name: str) -> _Declaration:
-    return _Declaration(name, study.describe(name))
+    return _Declaration(name, study._attributes(name))
 
 
 def _declare_result(handle: Any, name: str, spec: dict, where: str, precision: Mapping[str, Any] = {},
@@ -184,11 +230,15 @@ _GETTERS = {"parameter": ("a parameter", "get_parameter"), "array": ("an array",
             "field": ("a field", "get_field"), "mesh_label": ("a mesh label", "get_mesh_label")}
 
 
-class Study:
-    """A study file open to write (from `create`) or to read (from `open`).
+class Study(OpenStudy):
+    """A gamut/1 file open to write (from `create`) or to read (from `open`).
+
+    Reading, it has the calls of `gamut.OpenStudy`, which serve both formats:
+    `print(study)`, `names`, `describe`, `values`, `reasons` and `mesh`, with
+    `n_rows` and `row_ids`.
 
     Writing: `add_run`, `add_runs`, `set_mesh`, `notes`, `set_private`.
-    Reading: `kind`, `type`, `addons`, `row_count`, `names`, `describe`,
+    Reading, of gamut/1 alone: `kind`, `type`, `addons`, `row_count`, `names`, `describe`,
     `select`, `get_row_ids`, `get_parameter`, `get_array`, `get_label`,
     `get_label_codes`, `get_scalar`, `get_constant`, `get_field`,
     `get_points`, `get_cells`, `get_mesh_label`, `categories`, `table`,
@@ -202,6 +252,7 @@ class Study:
 
     def __init__(self, handle: ctypes.c_void_p, path: str, writing: bool) -> None:
         self._h = handle
+        self._core = None
         self.path = path
         self._writing = writing
         self._appender = 0                        # the process that opened it to append, or 0
@@ -218,6 +269,8 @@ class Study:
         self._rows: int | None = None
         self._turn = threading.RLock()            # see _one_at_a_time
         self._closing: Any = None                 # the core's error record of the last close
+        self._declared: dict[str, str] | None = None   # open to add runs: what each name is
+        self._more: Any = None                    # what adds them with a mesh
         if not writing:
             self._mesh_kind = self._info("mesh_kind")
             self._per = self._info("per")
@@ -239,6 +292,9 @@ class Study:
         if self._closing is not None and not self._closing.message:
             self._release()
             return
+        if self._more is not None:                # it holds the file that the core frees now
+            self._more.end()
+            self._more = None
         err = self._closing = _lib._Error(message=b"not called")
         try:
             call("gamut_close", self._h, err=err)
@@ -263,7 +319,20 @@ class Study:
         a signal handler can close the study in the middle of an add_run, whose
         next call the core then refuses instead of using freed memory."""
         h, self._h = self._h, None
+        self._more = None
+        self._forget()
         h.value = None
+
+    def _view(self) -> ctypes.c_void_p:
+        self._need_reader()
+        core = self._core
+        if core is None or not core.value:
+            core = self._core = ctypes.c_void_p()     # held before it is filled, for a signal handler that closes the study
+            call("gamut_study_of", self._handle(), None, b(os.fspath(self.path)), ctypes.byref(core))
+            if self._core is not core:
+                _lib._lib.gamut_study_close(ctypes.c_void_p(core.value))
+                raise GamutError("", f"{self.path} is closed")
+        return core
 
     def __enter__(self) -> "Study":
         return self
@@ -277,6 +346,15 @@ class Study:
             return f"<gamut.Study {self.path!r} ({self.kind}, {self.type}, {self.row_count} rows)>"
         except GamutError:                        # a damaged file still prints
             return f"<gamut.Study {self.path!r}>"
+
+    def __str__(self) -> str:
+        """What the study holds, in a few lines."""
+        if self._h is None or self._writing:
+            return repr(self)
+        try:
+            return self._summary()
+        except GamutError:
+            return repr(self)
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         if exc_type is None:
@@ -365,7 +443,8 @@ class Study:
         if cells is not None:
             if len(cells) != 3:
                 raise GamutError("", "cells are three arrays, (types, offsets, connectivity): a VTK type per "
-                                      "cell, where each cell starts, and the node numbers")
+                                      "cell, where each cell starts with the total last, "
+                                      "and the node numbers")
             types, offsets, conn = cells
             t = _lib.int64_exactly(types, "cell types")
             if t.size and (t.min() < 0 or t.max() > 255):
@@ -389,14 +468,25 @@ class Study:
 
     def add_run(self, values: Mapping[str, Any], *, fields: Mapping[str, Any] | None = None,
                 points: Any = None, cells: Any = None,
-                mesh_labels: Mapping[str, Any] | None = None) -> int:
+                mesh_labels: Mapping[str, Any] | None = None, mesh: Any = None) -> int:
         """Adds one run and returns its id. Give each parameter, scalar
         and array in its declared units and each label by name. An integer
         given for a label is a code, the name's place in the label's table
         counted from 0: with the categories "converged" and "failed", 0 is
         converged and 1 is failed. A boolean given for a label is the name
         "true" or "false", or "True" or "False" where the label has those.
-        `fields` gives one value per node or cell."""
+        `fields` gives one value per node or cell.
+
+        In a study that `gamut.open(path, "a")` opened, give the run as to
+        `gamut.NewStudy.add_run` instead: the fields among the values or as arrays on `mesh`, a
+        `gamut.Mesh` or a PyVista mesh. A run without fields and mesh follows the rules of Gamut
+        3.0: a result that is left out is stored as NaN, and infinity and a negative standard
+        deviation are stored, each with a message, where a run with them is refused."""
+        earlier = not (fields is None and points is None and cells is None and mesh_labels is None)
+        if mesh is not None or not earlier and self._as_new(values):
+            if earlier:
+                raise GamutError("", "give the mesh of the run as mesh, or its fields, points and cells, not both")
+            return self._add_more(values, mesh)
         columns = {}
         for name, value in _columns(values, one_run=True).items():
             # Recognize the old (value, units) syntax before NumPy coerces it.
@@ -414,6 +504,31 @@ class Study:
         return self._commit(1, columns, flds, [points] if points is not None else None,
                             [cells] if cells is not None else None,
                             [mesh_labels] if mesh_labels is not None else None)[0]
+
+    def _as_new(self, values: Any) -> bool:
+        """Whether a run has a field, a vector or a reason among its values."""
+        if self._declared is None or not isinstance(values, Mapping):
+            return False
+        return any(self._declared.get(name) in ("field", "vector") or
+                   self._declared.get(name) == "result" and isinstance(value, str) for name, value in values.items())
+
+    @_one_at_a_time
+    def _add_more(self, values: Any, mesh: Any) -> int:
+        self._need_writer()
+        if self._declared is None:
+            raise GamutError("", "this study was declared by its parts, so give fields, points and cells; one declared with "
+                                 "inputs, results and meshes takes a mesh")
+        if self._more is None:
+            self._more = More(self._handle(), self.path, self._declared)
+        for name, value in (values or {}).items():
+            words = self._booleans(name) if isinstance(value, (bool, np.bool_)) and self._declared.get(name) == "label" else ()
+            if words:                             # those of its categories, "True" and "False"
+                values = {**values, name: words[bool(value)]}
+        row = self._more.add_run(values, mesh=mesh)
+        for name, value in (values or {}).items():
+            if self._declared.get(name) == "label":
+                self._note_names(name, [str(value).lower() if isinstance(value, (bool, np.bool_)) else value])
+        return row
 
     def add_runs(self, columns: Mapping[str, Any], *, fields: Mapping[str, Any] | None = None,
                  points: Sequence[Any] | None = None, cells: Sequence[Any] | None = None,
@@ -580,16 +695,36 @@ class Study:
         return self._rows
 
     @_one_at_a_time
-    def names(self, group: str) -> list[str]:
-        """The names in a group: "parameters", "arrays", "labels", "scalars",
-        "constants", "node_fields", "cell_fields", "node_labels",
-        "cell_labels", "tables" or "models"."""
-        self._need_reader()
-        return _lib.strings_out("gamut_names", self._handle(), b(group))
+    def _coupled(self) -> Any:
+        raise GamutError("", f"{self.path} is a gamut/1 study, which has no revisions and takes no late results; "
+                             "gamut.append joins files of runs, and a gamut/2 study has both")
 
     @_one_at_a_time
-    def describe(self, name: str | None = None) -> dict[str, str]:
-        """A concept's attributes as text, or with no name the file's own."""
+    def names(self, group: str = "", *, kind: str = "") -> list[str]:
+        """The names of one kind, as for every study: "inputs", "results",
+        "labels", "constants", "meshes", "mesh_labels" or "vectors"; or in a group
+        of gamut/1: "parameters", "arrays", "scalars", "node_fields",
+        "cell_fields", "node_labels", "cell_labels", "tables" or "models". A group comes by
+        alphabet. For the order in which a model reads its inputs, ask for "inputs"."""
+        self._need_reader()
+        return OpenStudy.names(self, kind or group)
+
+    @_one_at_a_time
+    def describe(self, name: str | None = None) -> Info:
+        """What one name is, or without a name the file itself, by the fields
+        that `gamut.OpenStudy.describe` lists. As entries of the dictionary there are
+        also the attributes of a gamut/1 file as text, such as `d["lower"]`."""
+        self._need_reader()
+        try:
+            entries = self._facts(name)
+        except GamutError:                        # coordinates or models/<id>, or nothing
+            return Info({}, self._attributes(name))
+        if entries.get("name") in (*self.names("meshes"), *self.names("vectors")):
+            return Info(entries)
+        return Info(entries, self._attributes(name))
+
+    @_one_at_a_time
+    def _attributes(self, name: str | None = None) -> dict[str, str]:
         self._need_reader()
         key = name or ""
         cached = self._described.get(key)
@@ -659,14 +794,14 @@ class Study:
     def get_parameter(self, name: str, rows: Any = None) -> np.ndarray:
         """A parameter's value in each row, as stored, in the units
         `describe(name)` gives."""
-        d = self.describe(name)
+        d = self._attributes(name)
         return self._get(name, rows, dtype=np.int64 if d.get("dtype") == "int64" else np.float64)
 
     def get_array(self, name: str, rows: Any = None, values: Any = None) -> np.ndarray:
         """An array's values in each row, rows x length (one row asked by
         its position gives its values alone). `values` selects among them.
         `describe(name)` gives their stored units."""
-        d = self.describe(name)
+        d = self._attributes(name)
         return self._get(name, rows, values, dtype=np.int64 if d.get("dtype") == "int64" else np.float64)
 
     @_one_at_a_time
@@ -697,19 +832,19 @@ class Study:
     def get_label_codes(self, name: str, rows: Any = None) -> np.ndarray:
         """A label's code in each row; `categories(name)[code]` is its name."""
         # Read as integers, any other values would be cut to them.
-        if self.describe(name).get("kind") not in ("label", "mesh_label"):
+        if self._attributes(name).get("kind") not in ("label", "mesh_label"):
             raise GamutError("", f"no label {name!r}", name)
         return self._get(name, rows, dtype=np.int64)
 
     def get_scalar(self, name: str, rows: Any = None) -> np.ndarray:
         """A scalar result in each row, NaN where a run has none."""
-        if name == "row" or self.describe(name).get("dtype") == "int64":
+        if name == "row" or self._attributes(name).get("dtype") == "int64":
             return _lib.float64_exactly(self._get(name, rows, dtype=np.int64), name)[()]
         return self._get(name, rows, dtype=self._result_dtype(name))
 
     def get_constant(self, name: str) -> Any:
         """A constant's one value for the whole study."""
-        d = self.describe(name)
+        d = self._attributes(name)
         if d.get("kind") != "constant":
             what, use = _GETTERS.get(d.get("kind", ""), ("", ""))
             raise GamutError("", f"{name} is {what}, not a constant; use {use}" if what
@@ -746,7 +881,7 @@ class Study:
         sites = nodes if nodes is not None else cells
         if sites is not None:
             given = "nodes" if nodes is not None else "cells"
-            at = self.describe(name).get("location")
+            at = self._attributes(name).get("location")
             if at in ("node", "cell") and given != at + "s":
                 raise GamutError("", f"{name} is a {at} field: choose its sites with "
                                       f"{at}s, not {given}")
@@ -763,7 +898,7 @@ class Study:
     def get_mesh_label(self, name: str, row: int | None = None) -> np.ndarray:
         """A mesh label's code per node or cell; `categories(name)` names
         the codes (a zone, a boundary patch)."""
-        if self.describe(name).get("kind") != "mesh_label":
+        if self._attributes(name).get("kind") != "mesh_label":
             raise GamutError("", f"no mesh label {name!r}", name)
         rows = None if row is None else _one_row(row)
         out = self._get(name, rows, dtype=np.int64, squeeze_row=False)
@@ -772,7 +907,7 @@ class Study:
     @_one_at_a_time
     def categories(self, name: str) -> list[str]:
         """The category table of a label or mesh label: code c names entry c."""
-        table = self.describe(name).get("category")
+        table = self._attributes(name).get("category")
         if not table:
             raise GamutError("", f"{name} has no category table; its codes are its values")
         return _lib.strings_out("gamut_table", self._handle(), b(table))
@@ -824,7 +959,10 @@ class Study:
     @_one_at_a_time
     def _set_note(self, key: str, value: Any) -> None:
         h = self._handle()
-        if isinstance(value, bool) or isinstance(value, (int, np.integer)):
+        if isinstance(value, (bool, np.bool_)):
+            _no_effect(f"a note is text or a number, so {key} is stored as {int(value)}, not {bool(value)}")
+            value = int(value)
+        if isinstance(value, (int, np.integer)):
             call("gamut_set_note_int", h, b(key), _lib.int64_value(value, key))
         elif isinstance(value, (float, np.floating)):
             call("gamut_set_note_float", h, b(key), float(value))
@@ -902,10 +1040,10 @@ class Study:
         return out
 
     def _result_dtype(self, name: str) -> Any:
-        return np.float32 if self.describe(name).get("dtype") == "float32" else np.float64
+        return np.float32 if self._attributes(name).get("dtype") == "float32" else np.float64
 
     def _coordinate_dtype(self) -> Any:
-        return np.float32 if self.describe("coordinates").get("dtype") == "float32" else np.float64
+        return np.float32 if self._attributes("coordinates").get("dtype") == "float32" else np.float64
 
 
 class _NotesWriter:
@@ -918,87 +1056,126 @@ class _NotesWriter:
         self._study._set_note(key, value)
 
 
-def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = None,
-           arrays: Mapping[str, Any] | None = None, labels: Mapping[str, Any] | None = None, scalars: Mapping[str, Any] | None = None,
-           fields: Mapping[str, Any] | None = None, mesh_labels: Mapping[str, Any] | None = None,
-           constants: Mapping[str, Any] | None = None, mesh: str | None = None,
+# What only the earlier form of `create` takes, and only the present one.
+_OLDER = ("parameters", "arrays", "scalars", "fields", "mesh", "per", "coordinates", "precision", "round_bits")
+_NEWER = ("format", "inputs", "results", "meshes", "axes", "frames", "notes", "n_rows", "row_ids", "file_id",
+          "revision", "parent_revision", "computed_from_version_id", "derived_from_version_ids")
+
+
+def create(path: str, *, writer: str | None = None, format: str | None = None,
+           inputs: Mapping[str, Any] | None = None, results: Mapping[str, Any] | None = None,
+           meshes: Mapping[str, Any] | None = None, labels: Mapping[str, Any] | None = None,
+           mesh_labels: Mapping[str, Any] | None = None, constants: Mapping[str, Any] | None = None,
+           axes: Mapping[str, Any] | None = None, frames: Mapping[str, Any] | None = None,
+           notes: Mapping[str, Any] | None = None, n_rows: int | None = None, row_ids: Any = None, title: str | None = None, license: str | None = None,
+           references: str | None = None, source: str | None = None, portion_marking: str | None = None,
+           generalisation_group: str | None = None, compression: Any = True,
+           file_id: str | None = None, revision: int | None = None, parent_revision: int | None = None,
+           computed_from_version_id: str | None = None, derived_from_version_ids: Any = None,
+           parameters: Mapping[str, Any] | None = None, arrays: Mapping[str, Any] | None = None,
+           scalars: Mapping[str, Any] | None = None, fields: Mapping[str, Any] | None = None, mesh: str | None = None,
            per: str | None = None, coordinates: Mapping[str, Any] | None = None,
-           precision: Mapping[str, Any] | None = None, round_bits: Mapping[str, int] | None = None,
-           title: str | None = None, license: str | None = None, references: str | None = None,
-           source: str | None = None, portion_marking: str | None = None,
-           generalisation_group: str | None = None, compression: bool = True) -> Study:
-    """Creates a data file and returns it open to add runs: use it in a
-    `with` block, or call `close()`. `writer` names the program writing
-    it, and everything the file holds is declared here by name. The
-    destination must not exist; a refused declaration removes only the new
-    file, leaving any existing destination unchanged.
+           precision: Mapping[str, Any] | None = None, round_bits: Mapping[str, int] | None = None) -> Any:
+    """Creates a study file and returns it open to write: use it in a `with`
+    block, or call `close()`. What the file holds is declared here by name.
+    The destination must not exist.
 
-    - `parameters`: inputs that place a run, as
-      `{"alpha": {"units": "degree", "role": "condition"}}`, or by their
-      units alone, as `{"alpha": "degree"}`. Role "design" (the default),
-      "condition" or "time"; optional "lower" and "upper", both or
-      neither. float64 whatever the values given, or `"dtype": "int64"`
-      for whole numbers such as a count or a seed. A time parameter names the group label that says
-      which run each row belongs to, as `"run_group": "run"`.
-    - `arrays`: inputs with a fixed number of values per run, as
-      `{"wall_temperature": {"units": "K", "length": 200, "role": "condition"}}`.
-      Role "design" (the default) or "condition"; optional "lower" and
-      "upper", both or neither, which every value lies within;
-      `"dtype": "int64"` for counts.
-      A run gives its `length` values in order; many runs, runs x length.
-    - `labels`: names rather than numbers, as
-      `{"status": {"role": "status", "categories": ["converged", "failed"]}}`,
-      or by their role alone, as `{"config": "group"}`. Role "categorical"
-      (the default), "group", "status" or "split". Only the status
-      "converged" marks a run as usable. A name not yet in "categories" is
-      added to them. `bool` declares a false/true label.
-    - `scalars`: one number per run, as `{"cl": "1"}` (its units), or a
-      mapping with "units". One that describes another result, named in
-      "of", adds a relation (spec section 6): "statistic" is "std", or
-      "quantile" with "q" in (0, 1), with an optional "method", one line on
-      how it was obtained; or "with_respect_to" names a parameter.
-    - `fields`: one number per node or cell, as
-      `{"p": {"units": "Pa", "at": "node"}}`, or `{"p": "Pa"}` at nodes;
-      needs a mesh. "at" is "node" (the default) or "cell". A relation as
-      for scalars, or a scalar's derivative with respect to node position:
-      a node field per axis, with `"with_respect_to": "coordinates"` and
-      "axis". A vector is a field per component, each naming the vector and
-      its axis ("x", "y", "z"), as
-      `{"u": {"units": "m s-1", "vector": "velocity", "axis": "x"}}`.
-    - `constants`: one number for the whole study, as
-      `{"area": (12.5, "m2")}`; an `int` is stored as int64, a NumPy
-      float32 as float32, any other number as float64.
-    - `mesh`, `per`: no mesh (a run table); "shared" (one mesh for every
-      run) with per "fixed", "run" or `"group:<label>"`; or "changing" (a
-      mesh per run) with per "run" or `"group:<label>"`. With a mesh,
-      `coordinates={"units": "m", "axes": 2}`: "axes" 1, 2 or 3 (the
-      default), and an optional "precision".
-    - `mesh_labels`: zones or patches, as
-      `{"surface": {"at": "node", "categories": ["field", "wall"]}}`; "at"
-      is "node" or "cell" (the default). Without "categories", a code is
-      its own name.
-    - `generalisation_group`: the group label a fair test holds out whole.
-    - `title`, `license`, `references`, `source`: describe the file.
-    - `portion_marking`: a marking the author set, as free text; `evaluate`
-      copies it into every answer, `extract` and `write_copy` keep it.
-      Each of these five texts holds at most 65496 bytes of UTF-8
-      (`title`, `license`, `source`) or 65488 (`references`,
-      `portion_marking`), the most HDF5 keeps in a file's root (spec
-      section 8); a longer one is refused.
-    - `precision`, `round_bits`, `compression`: storage; the defaults suit
-      most studies. `precision` maps a name to its type: "float64" or
-      "int64" for a parameter or an array, "float32" or "float64" for a
-      result, which is otherwise kept as given. `round_bits` maps a float
-      result to the mantissa bits it keeps (spec section 11.3), as
-      `{"p": 12}`. A result may give its own "precision" and "round_bits",
-      and the coordinates their "precision". `compression=False` stores
-      without gzip (by default level 1, with shuffle).
+        with gamut.create("sweep.gamut", format="gamut/2",
+                          inputs={"angle": {"units": "degree", "role": "condition"}},
+                          results={"cl": "1", "pressure": {"units": "Pa", "at": "cell"}},
+                          meshes={"wing": {"units": "m", "varies": "points"}}) as study:
+            study.add_run({"angle": 2.0, "cl": 0.23}, mesh=grid)
 
-    A "model" and "output" on a result or the coordinates belong to a model
-    file (`create_model`); a data file refuses them (E16).
+    The new calls write "gamut/2" by default. Use `format="gamut/1"` for an
+    older reader. If an error ends the block, Gamut tries
+    to save the runs already accepted. In gamut/2, runs are saved beside the study until
+    close. After an interruption, use `gamut.open(path, "a")` and check `study.row_ids`
+    before continuing. A study written by column needs a successful close.
+
+    Each declaration is a mapping, or a unit alone where nothing else is said. A word that it
+    does not know is refused.
+
+    - `inputs`: "units"; "role", which each input says: "design" for what is built, "time", or
+      "condition" for everything else that is set for the run, such as a speed, a mesh size or
+      a seed; "lower" and "upper", both or neither. A time can name in "run_group" the label
+      that says which run each row belongs to.
+    - `results`: "units"; "at", "node" or "cell", for values on a mesh, and "mesh" where there are
+      several. One that describes another names it in "of", with "statistic", "std" or
+      "quantile" with "q", and a "method"; or "with_respect_to" an input.
+    - Of both: "dtype", "float32", "float64" or "int64". Without it numbers are stored as float64,
+      whole ones too, or as float32 where all of them are given so (in gamut/1 where the first
+      run gives them so, and a later one of float64 is then refused; an input there is
+      float64 or int64); a whole number that
+      would be rounded is refused. "vector", as `["x", "y", "z"]`, for one column per
+      direction, stored as a quantity each; "reference_values", as
+      `{"area": "sref"}`, the names of what the numbers were made with; "axes", the names of others in `axes`;
+      "long_name", a name for people, and "description". gamut/1 has no axes, long
+      names or descriptions, has whole numbers in inputs alone, and gives an input with
+      several values a "length".
+    - `meshes`: "units" of the points; "varies", "points" where only they move from run to
+      run, "mesh" where each run has a mesh of its own, left out where every run
+      has the same. Where runs share shapes, "group" names a label of
+      the role "group" whose categories have one shape each: every run gives its mesh, and each
+      is stored once. gamut/1 has one mesh, called "mesh", and takes a "dtype" for its points,
+      "float32" or "float64", which are otherwise stored as the first ones are given.
+    - `labels`: names rather than numbers, by their role or as `{"status": {"role": "status",
+      "categories": ["converged", "failed"]}}`. Role "categorical", "group", "status",
+      "split", and in gamut/2 "design", "condition" and "result". A name not
+      yet in "categories" is added to them. `bool` declares a false/true label.
+    - `mesh_labels`: zones or patches, by "mesh" and "at", with "categories" as text or
+      without for whole numbers. They come with the arrays on the mesh.
+    - `constants`: one number for the whole study, as `{"area": (12.5, "m2")}`.
+    - `axes` (gamut/2): `{"frequency": (values, "Hz")}`, `{"part": ["real", "imaginary"]}`,
+      or a length alone.
+    - `frames` (gamut/2): right-handed sets of axes, as `{"body": "x aft, y to starboard, z up"}`.
+      Quantities and meshes name one as "frame". The guide page "Frames" has the words for them.
+    - `n_rows` or `row_ids` (gamut/2): the rows, to write the study a column at a time with
+      `add_mesh`, `add_quantity` and `add_label` in place of `add_run`, for data that
+      is at hand by column or larger than memory. Inputs, results and meshes
+      are then not declared here.
+    - `notes`, `title`, `license`, `references`, `source`, `portion_marking`: about the file.
+      `source` is where the numbers come from, such as your program. gamut/1 also has
+      `writer`, the name of the program, which is `source`, or Gamut, unless given.
+      `generalisation_group`: the group label that a fair test holds out whole.
+    - `file_id`, `revision`, `parent_revision`, `computed_from_version_id`,
+      `derived_from_version_ids` (gamut/2): where the study comes from, as one that
+      corrects an earlier file, or late results for its rows.
+    - `compression`: True, False or a gzip level from 0 to 9.
+
+    It returns a `gamut.NewStudy`.
+
+    `parameters`, `arrays`, `scalars`, `fields`, `mesh`, `per`, `coordinates`, `precision` and
+    `round_bits` belong to the earlier form, which declares a gamut/1 file by its parts and returns
+    a `gamut.Study`. It is described under "Earlier calls" in the documentation.
 
     Units use the UDUNITS grammar: `1`, `degree`, `m s-1`, `W m-2`."""
+    given = locals()
+    older, newer = ([name for name in names if given[name] is not None] for names in (_OLDER, _NEWER))
+    if older and newer:
+        raise GamutError("", f"{', '.join(newer)} and {', '.join(older)} belong to two ways to declare a study; use "
+                             "inputs, results and meshes for all of it")
+    if newer:
+        if format is None:
+            format = _lib.writer_default_format()
+        return new_study(path, format, inputs=inputs, results=results, meshes=meshes, labels=labels,
+                         mesh_labels=mesh_labels, constants=constants, axes=axes, frames=frames, notes=notes,
+                         n_rows=n_rows, row_ids=row_ids, compression=compression,
+                         texts={"writer": writer, "title": title, "license": license, "references": references,
+                                "source": source, "portion_marking": portion_marking,
+                                "generalisation_group": generalisation_group,
+                                "file_id": file_id, "computed_from_version_id": computed_from_version_id,
+                                "revision": None if revision is None else str(_lib.int64_value(revision, "revision")),
+                                "parent_revision": None if parent_revision is None else
+                                str(_lib.int64_value(parent_revision, "parent_revision")),
+                                "derived_from_version_ids": None if derived_from_version_ids is None else
+                                "/".join([derived_from_version_ids] if isinstance(derived_from_version_ids, str)
+                                         else derived_from_version_ids)})
+    if writer is None:
+        raise TypeError("create() needs writer, the name of your program")
     axes = _axes(coordinates)        # before the file exists: a refusal leaves none
+    _known_names(precision or {}, "precision", parameters, arrays, scalars, fields,
+                 {"coordinates": None} if coordinates is not None else None)
+    _known_names(round_bits or {}, "round_bits", scalars, fields)
     handle = ctypes.c_void_p()
     study = Study(handle, path, writing=True)
     study._mesh_kind = mesh or ""
@@ -1009,21 +1186,26 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
         call("gamut_create", file_path(path), b(writer), b(mesh or ""), b(per), ctypes.byref(handle))
         precision = dict(precision or {})
         round_bits = dict(round_bits or {})
-        if not compression:
-            call("gamut_set_compression", handle, 0, 0)
+        if compression is not True:
+            level = compression
+            if isinstance(level, (bool, np.bool_)) or not isinstance(level, (int, np.integer)) or not 0 <= level <= 9:
+                level = 1 if compression else 0   # as Gamut 3.0 took all of these
+                if compression is not False:
+                    _no_effect(f"compression is True, False or a level from 0 to 9, and {compression!r} is taken as {bool(compression)}")
+            call("gamut_set_compression", handle, int(level), int(level > 0))
         for key, value in (("title", title), ("license", license),
                            ("references", references), ("source", source),
                            ("portion_marking", portion_marking)):
             if value is not None:
                 call("gamut_set_attribute", handle, b(key), b(value))
         for name, value in (labels or {}).items():
-            spec = _label_spec(value)
+            spec = _label_spec(name, value)
             cats = _lib.texts(spec.get("categories", []))
             call("gamut_declare_label", handle, b(name), b(spec.get("role", "categorical")),
                  _lib.string_array(cats), len(cats))
             study._note_names(name, cats)
         for name, value in (parameters or {}).items():
-            spec = _spec(value, "units")
+            spec = _spec(name, value, "parameter")
             has = "lower" in spec or "upper" in spec
             call("gamut_declare_parameter", handle, b(name), b(spec.get("role", "design")),
                  b(spec.get("units")), _precision(precision.get(name, spec.get("dtype"))),
@@ -1034,17 +1216,19 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
             _declare_array(handle, name, value, precision.get(name))
         if coordinates is not None:
             call("gamut_declare_coordinates", handle, b(coordinates.get("units")),
-                 _precision(coordinates.get("precision")), int(coordinates.get("axes", 3)),
+                 _precision(precision.get("coordinates", coordinates.get("precision"))),
+                 int(coordinates.get("axes", 3)),
                  b(coordinates.get("model", "")), b(coordinates.get("output", "")))
         for name, value in (mesh_labels or {}).items():
             spec = dict(value)
+            _known(name, spec, "mesh label")
             cats = _lib.texts(spec.get("categories", []))
             call("gamut_declare_mesh_label", handle, b(name), b(spec.get("at", "cell")),
                  _lib.string_array(cats), len(cats))
         for name, value in (scalars or {}).items():
-            _declare_result(handle, name, _spec(value, "units"), "scalar", precision, round_bits)
+            _declare_result(handle, name, _spec(name, value, "scalar"), "scalar", precision, round_bits)
         for name, value in (fields or {}).items():
-            spec = _spec(value, "units")
+            spec = _spec(name, value, "field")
             _declare_result(handle, name, spec, spec.get("at", "node"), precision, round_bits)
         if generalisation_group is not None:
             call("gamut_set_generalisation_group", handle, b(generalisation_group))
@@ -1058,31 +1242,104 @@ def create(path: str, *, writer: str, parameters: Mapping[str, Any] | None = Non
     return study
 
 
-def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
-    """Opens a file to read (mode "r") or to add runs in place (mode "a"),
-    as a `Study`; use it in a `with` block, or call `close()`. `threads`
-    decompresses large field reads in that many threads. A file with a
-    nonempty `evaluated_from` takes rows only through `gamut.append` from
-    another file naming the same model."""
+def open_one(path: str, mode: str = "r") -> Study:
+    """A gamut/1 file, for what this package does with that format alone."""
+    return _open_one(path, ctypes.c_void_p(), 1) if mode == "r" else open(path, mode)
+
+
+def _open_one(path: str, handle: ctypes.c_void_p, threads: int) -> Study:
+    try:
+        call("gamut_open", file_path(path), ctypes.byref(handle))
+        study = Study(handle, path, writing=False)
+        if threads != 1:
+            call("gamut_set_threads", handle, int(threads))
+    except BaseException:                         # an interrupt too, raised once the core has opened it
+        opened, handle.value = ctypes.c_void_p(handle.value), None   # a study made of it closes nothing
+        _lib._lib.gamut_abandon(opened, 0)
+        raise
+    return study
+
+
+def _open_two(path: str, threads: int, check: str | None, memory: int | None) -> OpenStudy | None:
+    """The gamut/2 study at `path`, or None where the file is of no format
+    that Gamut reads."""
+    from . import exchange
+    try:
+        kind = exchange.identify(path)
+    except exchange.ExchangeError as e:
+        # What cannot be opened at all is told by the reader of gamut/1, and what the
+        # file is by this one.
+        if e.rule.startswith("E") or e.rule == "X1" and not e.message.startswith("the file "):
+            return None
+        raise GamutError("E1", f"{path} is no file that Gamut reads: {e.message}") from None
+    if kind == exchange.CONTRACT:
+        raise GamutError("E1", f"{path} is a model of gamut/2. A model contract has no study rows. "
+                              "Open it with gamut.exchange.open_contract")
+    if threads != 1:
+        raise GamutError("", f"{path} is a gamut/2 file, which is read in one thread; leave threads out")
+    return OpenStudy(exchange.open_study(path, check=check or "as_read", memory=memory), path, _owned=True)
+
+
+def open(path: str, mode: str = "r", threads: int = 1, *, check: str | None = None,  # noqa: A001
+         memory: int | None = None) -> Any:
+    """Opens a study of either format to read, and says what it holds when it
+    is printed: use it in a `with` block, or call `close()`. A gamut/2 file gives
+    a `gamut.OpenStudy`; a gamut/1 file a `Study`, which has the same calls and
+    more. A model of gamut/2 is opened with `gamut.exchange.open_contract`.
+
+    Mode "a" opens a study to add runs with `add_run`; what it declares holds for them, and a
+    mesh that every run shares is not given again. The file stays as it is until `close`, which puts
+    the study with its new runs in its place. Of gamut/2 it gives a `gamut.NewStudy`, and the study
+    gets its next revision number; a study whose program stopped before it was closed is taken up with the
+    runs that it had, which `row_ids` shows. A gamut/1 file with a nonempty
+    `evaluated_from` takes rows only through `gamut.append` from another file
+    naming the same model.
+
+    For gamut/1, `threads` decompresses large field reads in that many threads.
+    For gamut/2, `check="all"` checks every value of the file first, where
+    otherwise each is checked before it is returned. For a marked file,
+    `memory` sets the core's budget for values in bytes. The default is
+    half the computer's memory or 3 GiB, whichever is greater. Output
+    arrays are outside this budget.
+    An option that the file's format does not have is refused."""
     handle = ctypes.c_void_p()
     if mode == "r":
         try:
-            call("gamut_open", file_path(path), ctypes.byref(handle))
-            study = Study(handle, path, writing=False)
-            if threads != 1:
-                call("gamut_set_threads", handle, int(threads))
-        except BaseException:                     # an interrupt too, raised once the core has opened it
-            opened, handle.value = ctypes.c_void_p(handle.value), None   # a study made of it closes nothing
-            _lib._lib.gamut_abandon(opened, 0)
-            raise
+            study = _open_one(path, handle, threads)
+        except GamutError as e:
+            if e.rule != "E1":
+                raise
+            coupled = _open_two(path, threads, check, memory)     # which says why, where it is gamut/2
+            if coupled is None:
+                raise
+            return coupled
+        if check is not None or memory is not None:
+            study.close()
+            raise GamutError("", f"{path} is a gamut/1 file; check and memory are for gamut/2 files")
         return study
     if mode == "a":
-        reader = open(path, "r")
+        if threads != 1:
+            _no_effect("threads is for reading, so it has no effect with mode \"a\"")
+        if check is not None or memory is not None:
+            raise GamutError("", "check and memory are for reading; leave them out with mode \"a\"")
+        try:
+            reader = open_one(path)
+        except GamutError as e:
+            if e.rule != "E1":
+                raise
+            return NewStudy(path, None)           # which says why, where it is no gamut/2 study
         kind, per = reader._mesh_kind, reader._per
-        tables = {}
+        tables, declared = {}, None
         try:
             if reader.kind == "data":
                 tables = {name: reader.categories(name) for name in reader.names("labels")}
+                declared = {name: what for kind_of, what in (("inputs", "input"), ("labels", "label"),
+                                                             ("mesh_labels", "mesh_label"), ("results", "result"),
+                                                             ("vectors", "vector"))
+                            for name in OpenStudy.names(reader, kind_of)}
+                for name in [name for name, what in declared.items() if what == "result"]:
+                    if OpenStudy.describe(reader, name).at != "row":
+                        declared[name] = "field"
         finally:
             reader.close()
         study = Study(handle, path, writing=True)
@@ -1094,7 +1351,7 @@ def open(path: str, mode: str = "r", threads: int = 1) -> Study:  # noqa: A001
             study._abandon(remove=False)
             raise
         study._appender = os.getpid()
-        study._mesh_kind, study._per = kind, per
+        study._mesh_kind, study._per, study._declared = kind, per, declared
         study._group = per[6:] if per.startswith("group:") else None
         for name, names in tables.items():
             study._note_names(name, names)

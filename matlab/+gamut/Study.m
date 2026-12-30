@@ -1,7 +1,16 @@
-classdef Study < handle
-    %STUDY A study file open to write (gamut.create) or to read (gamut.open).
+classdef Study < gamut.internal.Opened
+    %STUDY A gamut/1 file open to read (gamut.open), to add runs in place
+    %   (gamut.open with mode="a"), or to write by the older way to declare a
+    %   study (gamut.create).
     %   Positions (rows, nodes, cells) are 1-based here, as MATLAB indexes;
     %   arrays come back with the logical axes (row, node) in that order.
+    %
+    %   Open to read, it has the calls of every study, of either format: names,
+    %   describe, values, reasons, mesh, and the properties format, nRows, rowIds
+    %   and notes. Without a semicolon it shows what it holds. The other calls
+    %   that read, such as getField, select and table, are of gamut/1 alone, and
+    %   keep the dimension of a single row.
+    %
     %   A study loaded from a MAT-file, or sent to a parfor worker, is not
     %   open: open its file again there.
 
@@ -13,6 +22,7 @@ classdef Study < handle
         Handle
         RemoveOnClose = false   % an evaluated file in a temporary place
         Warns = false           % open to append, and no error of close has reached the caller
+        More = []               % the gateway's writer of runs that come with a gamut.Mesh
     end
     properties (Hidden)
         Writing
@@ -21,6 +31,7 @@ classdef Study < handle
         Group
         Axes = 3
         Arrays = {}             % the names of the declared arrays
+        Declared = []           % open to append, what each name is, from declared
     end
 
     methods
@@ -46,6 +57,7 @@ classdef Study < handle
             %   set, a model file without a model) keeps it open to fix and
             %   close again.
             if ~isempty(s.Handle)
+                s.More = [];    % the gateway ends it, also where close is refused
                 try
                     gamut_mex('close', s.Handle);
                 catch err
@@ -97,7 +109,14 @@ classdef Study < handle
             %ADDRUN Adds one run: values is a struct of parameters, label names,
             %   scalars and arrays (a vector of its values); 'fields', 'points',
             %   'cells', 'meshLabels' optional.  Returns the run's row id, int64.
+            %
+            %   In a study that gamut.open(path, mode="a") opened, give the run as
+            %   to addRun of gamut.NewStudy instead: a field or vector among the
+            %   values, or as an array on mesh, a gamut.Mesh.
+            %
+            %       study.addRun(struct('angle', 4, 'cl', 0.44), mesh=wing)
             p = inputParser;
+            p.addParameter('mesh', []);
             p.addParameter('fields', struct());
             p.addParameter('points', []);
             p.addParameter('cells', {});
@@ -106,11 +125,27 @@ classdef Study < handle
             gamut.internal.oneStruct(values, 'values', ...
                 'Add one struct per run as addRuns(struct2table(r)). ');
             gamut.internal.oneStruct(p.Results.fields, 'fields');
+            earlier = numel(setdiff(p.Parameters, [p.UsingDefaults, {'mesh'}])) > 0;
+            if nnz(cellfun(@(name) strcmpi(string(name), "mesh"), varargin(1:2:end))) > 1
+                error('gamut:usage', 'addRun: mesh is given twice');
+            end
+            if ~isempty(p.Results.mesh) || (~earlier && s.asNew(values))
+                if earlier
+                    error('gamut:usage', 'give the mesh of the run as mesh, or its fields, points and cells, not both');
+                end
+                id = s.addMore(values, p.Results.mesh);
+                return
+            end
             names = fieldnames(values);
             columns = struct();
             for k = 1:numel(names)
                 v = values.(names{k});
                 if ischar(v), v = {v}; end
+                % A number of MATLAB is a double, also a whole one for an input of int64.
+                if isa(v, 'double') && ~isempty(s.Declared) && any(strcmp(names{k}, s.Declared.names(s.Declared.whole > 0))) ...
+                        && all(v(:) == fix(v(:)) & abs(v(:)) < 2^53)
+                    v = int64(v);
+                end
                 columns.(names{k}) = v;
             end
             fields = p.Results.fields;
@@ -192,18 +227,34 @@ classdef Study < handle
         function v = addons(s), v = gamut_mex('info', s.Handle, 'addons'); end
         function v = rowCount(s), v = str2double(s.info1('row_count')); end
 
-        function v = names(s, group)
-            v = gamut_mex('names', s.Handle, group);
-        end
-
         function d = describe(s, name)
-            %DESCRIBE A concept's attributes as a struct of text; with no name
-            %   the file's own (writer, created, file_id, title, ...).
+            %DESCRIBE What one name is, or without a name the file itself, as
+            %   a struct: the attributes that the file has, as text (kind, units,
+            %   lower, writer, created, ...), and what describe says of a study
+            %   of either format, such as at, mesh, bounds, relation and nPoints,
+            %   [] where it does not apply. An attribute that the file does not
+            %   have, such as vector, is no field: ask with isfield.
             if nargin < 2, name = ''; end
-            [k, v] = gamut_mex('describe', s.Handle, name);
-            d = struct();
-            for i = 1:numel(k)
-                d.(k{i}) = v{i};
+            try
+                all = s.ask('study_describe', name);
+                stored = ~any(strcmp(name, [s.names('meshes'); s.names('vectors')]));
+            catch
+                all = struct();        % coordinates or models/<id>, or nothing
+                stored = true;
+            end
+            if ~stored                 % a mesh or a vector, which gamut/1 has no attributes of
+                d = all;
+                return
+            end
+            d = s.attributes(name);
+            for f = reshape(fieldnames(all), 1, [])
+                % An entry that was text stays text, and one of gamut/1 that is not
+                % stored stays out, as programs ask for it with isfield.
+                optional = any(strcmp(f{1}, {'units', 'role', 'dtype', 'length', 'vector', 'title', 'license', ...
+                    'references', 'source'}));
+                if ~isfield(d, f{1}) && ~(optional && isnumeric(all.(f{1})) && isempty(all.(f{1})))
+                    d.(f{1}) = all.(f{1});
+                end
             end
         end
 
@@ -258,7 +309,7 @@ classdef Study < handle
         function v = getParameter(s, name, varargin)
             o = s.opts(varargin);
             code = 6;
-            if strcmp(gamut.internal.field(s.describe(name), 'dtype', ''), 'int64'), code = 4; end
+            if strcmp(gamut.internal.field(s.attributes(name), 'dtype', ''), 'int64'), code = 4; end
             v = gamut_mex('read', s.Handle, name, s.pos(o.rows), ':', code);
         end
 
@@ -270,7 +321,7 @@ classdef Study < handle
             p.addParameter('values', ':');
             p.parse(varargin{:});
             code = 6;
-            if strcmp(gamut.internal.field(s.describe(name), 'dtype', ''), 'int64'), code = 4; end
+            if strcmp(gamut.internal.field(s.attributes(name), 'dtype', ''), 'int64'), code = 4; end
             v = gamut_mex('read', s.Handle, name, s.pos(p.Results.rows), s.pos(p.Results.values), code);
         end
 
@@ -295,7 +346,7 @@ classdef Study < handle
 
         function v = getScalar(s, name, varargin)
             o = s.opts(varargin);
-            if strcmp(gamut.internal.field(s.describe(name), 'dtype', ''), 'int64')
+            if strcmp(gamut.internal.field(s.attributes(name), 'dtype', ''), 'int64')
                 given = gamut_mex('read', s.Handle, name, s.pos(o.rows), ':', 4);
                 v = double(given);
                 rounded = v >= 2^63 | int64(v) ~= given;
@@ -310,7 +361,7 @@ classdef Study < handle
 
         function v = getConstant(s, name)
             %GETCONSTANT A constant's value.  Any other name is refused.
-            d = s.describe(name);
+            d = s.attributes(name);
             kind = gamut.internal.field(d, 'kind', '');
             if ~strcmp(kind, 'constant')
                 getters = struct('parameter', 'getParameter', 'array', 'getArray', 'label', 'getLabel', ...
@@ -337,7 +388,7 @@ classdef Study < handle
             if ismember('nodes', given), sites = o.nodes; end
             if ismember('cells', given), sites = o.cells; end
             if any(ismember({'nodes', 'cells'}, given))
-                at = gamut.internal.field(s.describe(name), 'location', '');
+                at = gamut.internal.field(s.attributes(name), 'location', '');
                 key = given{find(ismember(given, {'nodes', 'cells'}), 1)};
                 if any(strcmp(at, {'node', 'cell'})) && ~strcmp(key, [at 's'])
                     error('gamut:usage', '%s is a %s field: choose its sites with %ss, not %s', ...
@@ -357,7 +408,7 @@ classdef Study < handle
             %   needed unless the geometry is fixed.
             if nargin < 2, row = ':'; end
             if isnumeric(row) && isempty(row)       % no row: no points
-                v = zeros(0, str2double(gamut.internal.field(s.describe('coordinates'), 'axes', '3')));
+                v = zeros(0, str2double(gamut.internal.field(s.attributes('coordinates'), 'axes', '3')));
                 return
             end
             if ~s.isall(row) && numel(row) ~= 1
@@ -367,7 +418,7 @@ classdef Study < handle
                 error('gamut:usage', 'this mesh''s geometry changes; give the row');
             end
             code = 6;
-            if strcmp(gamut.internal.field(s.describe('coordinates'), 'dtype', ''), 'float32'), code = 5; end
+            if strcmp(gamut.internal.field(s.attributes('coordinates'), 'dtype', ''), 'float32'), code = 5; end
             v = gamut_mex('read', s.Handle, 'coordinates', s.pos(row), ':', code);
             if ~s.isall(row) && strcmp(s.MeshKind, 'shared')
                 v = reshape(v(1, :, :), size(v, 2), size(v, 3));
@@ -384,7 +435,7 @@ classdef Study < handle
         function v = getMeshLabel(s, name, row)
             if nargin < 3, row = ':'; end
             % Read as integers, any other values would be cut to them.
-            if ~strcmp(gamut.internal.field(s.describe(name), 'kind', ''), 'mesh_label')
+            if ~strcmp(gamut.internal.field(s.attributes(name), 'kind', ''), 'mesh_label')
                 error('gamut:usage', 'no mesh label "%s"', name);
             end
             v = gamut_mex('read', s.Handle, name, s.pos(row), ':', 4);
@@ -393,7 +444,7 @@ classdef Study < handle
         function v = categories(s, name)
             %CATEGORIES The category table of a label or mesh label, a cell
             %   array of names: code c names entry c + 1.
-            t = gamut.internal.field(s.describe(name), 'category', '');
+            t = gamut.internal.field(s.attributes(name), 'category', '');
             if isempty(t)
                 error('gamut:usage', '%s has no category table; its codes are its values', name);
             end
@@ -422,7 +473,33 @@ classdef Study < handle
         end
     end
 
+    methods (Access = protected)
+        function varargout = ask(s, command, varargin)
+            [varargout{1:nargout}] = gamut_mex(command, s.Handle, s.Path, varargin{:});
+        end
+
+        function t = shown(s)
+            if isempty(s.Handle)
+                t = sprintf('gamut.Study %s, closed', s.Path);
+            elseif s.Writing
+                t = sprintf('gamut.Study %s, open to write', s.Path);
+            else
+                t = shown@gamut.internal.Reads(s);
+            end
+        end
+    end
+
     methods (Hidden)
+        function d = attributes(s, name)
+            %ATTRIBUTES A concept's attributes as the file has them, a struct of
+            %text; with '' the file's own.
+            [k, v] = gamut_mex('describe', s.Handle, name);
+            d = struct();
+            for i = 1:numel(k)
+                d.(k{i}) = v{i};
+            end
+        end
+
         function abandon(s, remove)
             %ABANDON Releases the file without finishing it; with remove
             %true, deletes a file this handle created.  For giving up after
@@ -430,8 +507,63 @@ classdef Study < handle
             if ~isempty(s.Handle)
                 h = s.Handle;
                 s.Handle = [];
+                s.More = [];
                 gamut_mex('abandon', h, logical(remove));
             end
+        end
+
+        function d = declared(s)
+            %DECLARED What a run gives: the names, the kind of each, and how many
+            %extents its values have in one run. [] for a model file.
+            d = [];
+            if ~strcmp(s.kind(), 'data'), return; end
+            d = struct('names', {{}}, 'kinds', {{}}, 'extents', [], 'whole', []);
+            for kind = {'inputs', 'labels', 'mesh_labels', 'results', 'vectors'}
+                for name = reshape(s.names(kind{1}), 1, [])
+                    is = s.ask('study_describe', name{1});
+                    d.names{end + 1} = name{1};
+                    d.kinds{end + 1} = kind{1};
+                    d.whole(end + 1) = strcmp(kind{1}, 'inputs') && strcmp(is.dtype, 'int64');
+                    d.extents(end + 1) = any(strcmp(is.at, {'node', 'cell'})) + ...
+                        ~isempty(gamut.internal.field(is, 'length', [])) + ~isempty(gamut.internal.field(is, 'components', []));
+                end
+            end
+        end
+
+        function yes = asNew(s, values)
+            % Whether a run is given as to gamut.NewStudy without a mesh: with a field, a
+            % vector or a reason among its values, or by names that are no fields.
+            yes = false;
+            if isempty(s.Declared), return; end
+            if ~isstruct(values)
+                yes = isa(values, 'containers.Map') || (isnumeric(values) && isempty(values));
+                return
+            end
+            for name = reshape(fieldnames(values), 1, [])
+                k = find(strcmp(name{1}, s.Declared.names), 1);
+                if isempty(k) || any(strcmp(s.Declared.kinds{k}, {'inputs', 'labels'})), continue; end
+                v = values.(name{1});
+                yes = yes || s.Declared.extents(k) > 0 || ischar(v) || isstring(v);
+            end
+        end
+
+        function id = addMore(s, values, mesh)
+            % A run as gamut.NewStudy takes it.
+            if isempty(s.Declared)
+                if s.Writing
+                    error('gamut:usage', ['this study was declared by its parts, so give fields, points and cells; one ' ...
+                        'declared with inputs, results and meshes takes a mesh']);
+                end
+                error('gamut:usage', '%s is open to read; gamut.open(path, mode="a") opens it to add runs', s.Path);
+            end
+            [names, values] = gamut.internal.byName(values, 'values');
+            on = struct('name', {}, 'mesh', {}, 'shapeId', {});
+            if ~isempty(mesh), on = struct('name', '', 'mesh', gamut.internal.asMesh(mesh, ''), 'shapeId', []); end
+            if isempty(s.More)
+                s.More = gamut_mex('writer_add_to', s.Handle, s.Path);
+            end
+            [id, remark] = gamut_mex('writer_run', s.More, names, values, on, []);
+            gamut.internal.remark(s.Path, remark);
         end
 
         function v = info1(s, key)
@@ -441,7 +573,7 @@ classdef Study < handle
 
         function code = resultCode(s, name)
             code = 6;
-            if strcmp(gamut.internal.field(s.describe(name), 'dtype', ''), 'float32'), code = 5; end
+            if strcmp(gamut.internal.field(s.attributes(name), 'dtype', ''), 'float32'), code = 5; end
         end
 
         function [o, given] = opts(~, args, others)
@@ -505,7 +637,7 @@ classdef Study < handle
             if ~isempty(cells)
                 if ~iscell(cells) || numel(cells) ~= 3
                     error('gamut:usage', ['cells are {types, offsets, connectivity} as VTK gives them: a ' ...
-                        'type per cell, where each cell starts, and node numbers from 0']);
+                        'type per cell, where each cell starts with the total last, and node numbers from 0']);
                 end
                 gamut_mex('geometry_cells', s.Handle, cells{1}, cells{2}, cells{3});
             end

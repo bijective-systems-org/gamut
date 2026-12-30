@@ -734,7 +734,9 @@ class Mapper {
         if (a == "role" && !field.kind) {
           if (constant) return Verdict{kMapped, "one value for the study, independent of rows"};
           return input ? Verdict{kMapped, "the input role and its dimensions"}
-                       : Verdict{kMapped, "a scalar result"};
+                       : Verdict{kMapped, writing_version() == Version::V3_0
+                                              ? "a scalar; a file for Gamut 3.0 cannot say that it is a result"
+                                              : "a scalar result"};
         }
         if (param && a == "run_group" && model_file_) {
           return Verdict{kBlocked, "a time input's group label; a model contract's labels are "
@@ -977,6 +979,7 @@ class Mapper {
       }
     }
     Study study;
+    study.ordered = false;   // the source is not known to list its own
     if (!s_.portion_marking.empty()) study.metadata.marking = s_.portion_marking;
     if (!s_.title.empty()) study.metadata.title = s_.title;
     if (!s_.license.empty()) study.metadata.license = s_.license;
@@ -1012,6 +1015,9 @@ class Mapper {
       label.categories = s_.tables.at(l.category);
       try {
         check_row_label(label, 0);
+        if (study.version == Version::V3_0) {
+          check_unmarked_labels(label.categories, label_path(label.name));
+        }
       } catch (const Error& e) {
         block("/categories/" + l.category, "the label declaration cannot be carried: " + reason(e));
         block("/" + l.name, "its label declaration is not representable: " + reason(e));
@@ -1071,13 +1077,13 @@ class Mapper {
           positions.multiply(width);
           const MovingCounts moving{instances(), nodes, rows_, positions.values(), width};
           check_moving_counts(moving, path);
-          study.rows.resize(static_cast<std::size_t>(rows_));
+          study.rows.edit().resize(static_cast<std::size_t>(rows_));
           check_moving_bytes_with(study, moving, path);
         } else if (changing_mesh()) {
           // The catalog, its cells and both row segmentations together,
           // the row count first, as for a moving mesh.
           check_changing_counts(counts, path);
-          study.rows.resize(static_cast<std::size_t>(rows_));
+          study.rows.edit().resize(static_cast<std::size_t>(rows_));
           check_bytes_with(study, counts, path);
         } else {
           check_bytes_with(study, Piece::Support, nodes, width);
@@ -1091,19 +1097,20 @@ class Mapper {
       mesh.name = kLegacySupport;
       mesh.units = s_.mesh.coordinate_units;
       mesh.dimensions = width;
-      mesh.site_ids.resize(static_cast<std::size_t>(nodes));
+      mesh.site_ids.edit().resize(static_cast<std::size_t>(nodes));
       // A changing catalog numbers them once its geometry is read.
-      if (!changing_mesh()) std::iota(mesh.site_ids.begin(), mesh.site_ids.end(), std::int64_t(0));
+      if (!changing_mesh()) std::iota(mesh.site_ids.edit().begin(), mesh.site_ids.edit().end(), std::int64_t(0));
       // Per run row r takes catalog position r, generated. Per group the
       // selectors and instance IDs are read with the rows, below.
       if (!fixed_mesh()) {
         mesh.kind = moving_mesh() ? SupportKind::Moving : SupportKind::Changing;
-        mesh.instance_ids.resize(static_cast<std::size_t>(instances()));
-        mesh.selectors.resize(static_cast<std::size_t>(rows_));
+        mesh.instance_ids.edit().resize(static_cast<std::size_t>(instances()));
+        mesh.selectors.edit().resize(static_cast<std::size_t>(rows_));
         if (grouped_mesh()) {
           mesh.group = s_.mesh.per_group();
         } else {
-          std::iota(mesh.selectors.begin(), mesh.selectors.end(), std::int64_t(0));
+          std::vector<std::int64_t>& selectors = mesh.selectors.edit();
+          std::iota(selectors.begin(), selectors.end(), std::int64_t(0));
         }
       }
       // A changing support holds every vector at full length, read or not,
@@ -1112,18 +1119,18 @@ class Mapper {
       if (changing_mesh()) {
         const auto instances1 = static_cast<std::size_t>(counts.instances) + 1;
         const auto rows1 = static_cast<std::size_t>(rows_) + 1;
-        mesh.geometry.resize(instances1);
-        mesh.row_offsets.assign(rows1, 0);
-        mesh.row_offsets.back() = static_cast<std::int64_t>(counts.samples);
+        mesh.geometry.edit().resize(instances1);
+        mesh.row_offsets.edit().assign(rows1, 0);
+        mesh.row_offsets.edit().back() = static_cast<std::int64_t>(counts.samples);
         if (cells_) {
           Cells c;
-          c.ids.resize(static_cast<std::size_t>(counts.cells));
-          c.types.resize(c.ids.size());
-          c.offsets.resize(c.ids.size() + 1);
-          c.node_ids.resize(static_cast<std::size_t>(counts.cell_refs));
-          c.instance_offsets.resize(instances1);
-          c.row_offsets.assign(rows1, 0);
-          c.row_offsets.back() = static_cast<std::int64_t>(counts.cell_samples);
+          c.ids.edit().resize(static_cast<std::size_t>(counts.cells));
+          c.types.edit().resize(c.ids.size());
+          c.offsets.edit().resize(c.ids.size() + 1);
+          c.node_ids.edit().resize(static_cast<std::size_t>(counts.cell_refs));
+          c.instance_offsets.edit().resize(instances1);
+          c.row_offsets.edit().assign(rows1, 0);
+          c.row_offsets.edit().back() = static_cast<std::int64_t>(counts.cell_samples);
           mesh.cells = std::move(c);
         }
       }
@@ -1145,11 +1152,11 @@ class Mapper {
         return unchecked("the study exceeds the format's limits");
       }
       Cells c;
-      c.ids.resize(cells);
-      std::iota(c.ids.begin(), c.ids.end(), std::int64_t(0));
-      c.types.resize(cells);
-      c.offsets.resize(cells + 1);
-      c.node_ids.resize(refs);
+      c.ids.edit().resize(cells);
+      std::iota(c.ids.edit().begin(), c.ids.edit().end(), std::int64_t(0));
+      c.types.edit().resize(cells);
+      c.offsets.edit().resize(cells + 1);
+      c.node_ids.edit().resize(refs);
       study.supports.front().cells = std::move(c);
     }
     // Each carried mesh label's codes, like the cells, are counted and then
@@ -1180,9 +1187,12 @@ class Mapper {
         block(at, "the mesh label it maps to is refused: " + reason(e));
         return unchecked("the study exceeds the format's limits");
       }
-      label.codes.resize(codes);
+      label.codes.edit().resize(codes);
       try {
         check_mesh_label(study, label);
+        if (study.version == Version::V3_0 && !label.categories.empty()) {
+          check_unmarked_labels(label.categories, mesh_label_path(label.name));
+        }
       } catch (const Error& e) {
         if (!ml.category.empty()) {
           block("/categories/" + ml.category, "the label declaration cannot be carried: " + reason(e));
@@ -1211,6 +1221,7 @@ class Mapper {
       q.relation.method = r.relation.method;
       q.relation.with_respect_to = r.relation.with_respect_to;
       if (r.rounding && plan_.round_widths.count(q.name)) q.round_bits = r.rounding->bits;
+      q.result = study.version != Version::V3_0;   // as reading the gamut/1 file says too
       study.quantities.push_back(std::move(q));
     }
     for (const auto& c : s_.constants) {
@@ -1241,8 +1252,8 @@ class Mapper {
     };
     if (eligible("/row")) {
       try {
-        study.rows.resize(n);
-        rd_.read("row", all, all, DType::Int64, study.rows.data(), n * sizeof(std::int64_t));
+        study.rows.edit().resize(n);
+        rd_.read("row", all, all, DType::Int64, study.rows.edit().data(), n * sizeof(std::int64_t));
         check_rows(study.rows);
       } catch (const Error& e) {
         refuse("/row", e);
@@ -1252,26 +1263,26 @@ class Mapper {
       const std::string at = "/" + label.name;
       if (!eligible(at)) continue;
       try {
-        label.codes.resize(n);
-        rd_.read(label.name, all, all, DType::Int64, label.codes.data(), n * sizeof(std::int64_t));
+        label.codes.edit().resize(n);
+        rd_.read(label.name, all, all, DType::Int64, label.codes.edit().data(), n * sizeof(std::int64_t));
         check_row_label(label, n);
       } catch (const Error& e) {
         refuse(at, e);
       }
-      if (!keep) std::vector<std::int64_t>().swap(label.codes);
+      if (!keep) label.codes = {};
     }
     // Fixed positions are stored in (node, axis) order.
     if (fixed_mesh() && eligible("/mesh/coordinates")) {
       Support& mesh = study.supports.front();
       try {
-        mesh.points.resize(mesh.site_ids.size() * mesh.dimensions);
-        rd_.read("coordinates", all, all, DType::Float64, mesh.points.data(),
+        mesh.points.edit().resize(mesh.site_ids.size() * mesh.dimensions);
+        rd_.read("coordinates", all, all, DType::Float64, mesh.points.edit().data(),
                  mesh.points.size() * sizeof(double));
         check_numbers(mesh.points, "coordinate", support_path(mesh.name));
       } catch (const Error& e) {
         refuse("/mesh/coordinates", e);
       }
-      if (!keep) std::vector<double>().swap(mesh.points);
+      if (!keep) mesh.points = {};
     }
     // A moving catalog, then its positions as stored. Per run row r has its
     // own instance, whose ID is the row's ID. Per group the selectors are
@@ -1281,31 +1292,31 @@ class Mapper {
     if (moving_mesh()) {
       Support& mesh = study.supports.front();
       if (!grouped_mesh()) {
-        std::copy(study.rows.begin(), study.rows.end(), mesh.instance_ids.begin());
+        std::copy(study.rows.begin(), study.rows.end(), mesh.instance_ids.edit().begin());
       } else if (carried(kRowInstance)) {
         const RowLabel* group = study.find_label(*mesh.group);
         try {
           if (n > 0) {
-            rd_.file().read(kRowInstance, DType::Int64, {all}, mesh.selectors.data(),
+            rd_.file().read(kRowInstance, DType::Int64, {all}, mesh.selectors.edit().data(),
                             n * sizeof(std::int64_t));
           }
-          number_instances(mesh, group && group->codes.size() == n ? &group->codes : nullptr);
+          number_instances(mesh, group && group->codes.size() == n ? &group->codes.held() : nullptr);
         } catch (const Error& e) {
           refuse(kRowInstance, e);
         }
       }
       if (eligible("/mesh/coordinates")) {
         try {
-          mesh.points.resize(mesh.instance_ids.size() * mesh.site_ids.size() * mesh.dimensions);
+          mesh.points.edit().resize(mesh.instance_ids.size() * mesh.site_ids.size() * mesh.dimensions);
           if (!mesh.points.empty()) {
-            rd_.file().read("/mesh/coordinates", DType::Float64, {all}, mesh.points.data(),
+            rd_.file().read("/mesh/coordinates", DType::Float64, {all}, mesh.points.edit().data(),
                             mesh.points.size() * sizeof(double));
           }
           check_numbers(mesh.points, "coordinate", support_path(mesh.name));
         } catch (const Error& e) {
           refuse("/mesh/coordinates", e);
         }
-        if (!keep) std::vector<double>().swap(mesh.points);
+        if (!keep) mesh.points = {};
       }
     }
     // A changing catalog as stored, from the datasets themselves, since the
@@ -1362,29 +1373,29 @@ class Mapper {
         std::optional<Cells> cells;
         cells.swap(mesh.cells);
         decide({"/mesh/coordinates"}, [&] {
-          mesh.points.resize(mesh.site_ids.size() * mesh.dimensions);
-          read_whole("/mesh/coordinates", DType::Float64, mesh.points.data(), mesh.points.size());
+          mesh.points.edit().resize(mesh.site_ids.size() * mesh.dimensions);
+          read_whole("/mesh/coordinates", DType::Float64, mesh.points.edit().data(), mesh.points.size());
           check_numbers(mesh.points, "coordinate", path);
         });
         // Positional instance IDs until they are numbered below; the IDs
         // themselves are decided by number_instances and validation.
         decide({kInstanceNodes}, [&] {
-          read_whole(kInstanceNodes, DType::Int64, mesh.geometry.data(), mesh.geometry.size());
-          std::iota(mesh.instance_ids.begin(), mesh.instance_ids.end(), std::int64_t(0));
-          number_by_segment(mesh.geometry, mesh.site_ids);
+          read_whole(kInstanceNodes, DType::Int64, mesh.geometry.edit().data(), mesh.geometry.size());
+          std::iota(mesh.instance_ids.edit().begin(), mesh.instance_ids.edit().end(), std::int64_t(0));
+          number_by_segment(mesh.geometry, mesh.site_ids.edit());
           check_support(mesh);
         });
         if (!grouped_mesh()) {
-          std::copy(study.rows.begin(), study.rows.end(), mesh.instance_ids.begin());
+          std::copy(study.rows.begin(), study.rows.end(), mesh.instance_ids.edit().begin());
         } else {
           const RowLabel* group = study.find_label(*mesh.group);
           decide({kRowInstance}, [&] {
-            read_whole(kRowInstance, DType::Int64, mesh.selectors.data(), n);
-            number_instances(mesh, group && group->codes.size() == n ? &group->codes : nullptr);
+            read_whole(kRowInstance, DType::Int64, mesh.selectors.edit().data(), n);
+            number_instances(mesh, group && group->codes.size() == n ? &group->codes.held() : nullptr);
           });
         }
         decide({kRowNodeStart}, [&] {
-          read_whole(kRowNodeStart, DType::Int64, mesh.row_offsets.data(), n);
+          read_whole(kRowNodeStart, DType::Int64, mesh.row_offsets.edit().data(), n);
           check_support_rows(mesh, n);
         });
         mesh.cells.swap(cells);
@@ -1392,14 +1403,14 @@ class Mapper {
           Cells& c = *mesh.cells;
           decide({kCellParts[0].array, kCellParts[1].array, kCellParts[2].array, kInstanceCells},
                  [&] {
-                   read_whole(kCellParts[0].array, DType::UInt8, c.types.data(), c.types.size());
-                   read_whole(kCellParts[1].array, DType::Int64, c.offsets.data(),
+                   read_whole(kCellParts[0].array, DType::UInt8, c.types.edit().data(), c.types.size());
+                   read_whole(kCellParts[1].array, DType::Int64, c.offsets.edit().data(),
                               c.offsets.size());
-                   read_whole(kCellParts[2].array, DType::Int64, c.node_ids.data(),
+                   read_whole(kCellParts[2].array, DType::Int64, c.node_ids.edit().data(),
                               c.node_ids.size());
-                   read_whole(kInstanceCells, DType::Int64, c.instance_offsets.data(),
+                   read_whole(kInstanceCells, DType::Int64, c.instance_offsets.edit().data(),
                               c.instance_offsets.size());
-                   number_by_segment(c.instance_offsets, c.ids);
+                   number_by_segment(c.instance_offsets, c.ids.edit());
                    check_cells(mesh, c, path);
                  });
           const auto& g = c.instance_offsets;
@@ -1409,12 +1420,12 @@ class Mapper {
             sound = false;
           }
           decide({kRowCellStart}, [&] {
-            read_whole(kRowCellStart, DType::Int64, c.row_offsets.data(), n);
+            read_whole(kRowCellStart, DType::Int64, c.row_offsets.edit().data(), n);
             check_support_rows(mesh, n);
           });
         }
       }
-      if (!keep) std::vector<double>().swap(mesh.points);
+      if (!keep) mesh.points = {};
     }
     // Fill the cells already counted by check_row_limits. The field
     // declarations depend on this support retaining its cell dimension,
@@ -1426,10 +1437,10 @@ class Mapper {
       if (whole) {
         Cells& c = *mesh.cells;
         try {
-          rd_.read("cells/types", all, all, DType::UInt8, c.types.data(), c.types.size());
-          rd_.read("cells/offsets", all, all, DType::Int64, c.offsets.data(),
+          rd_.read("cells/types", all, all, DType::UInt8, c.types.edit().data(), c.types.size());
+          rd_.read("cells/offsets", all, all, DType::Int64, c.offsets.edit().data(),
                    c.offsets.size() * sizeof(std::int64_t));
-          rd_.read("cells/connectivity", all, all, DType::Int64, c.node_ids.data(),
+          rd_.read("cells/connectivity", all, all, DType::Int64, c.node_ids.edit().data(),
                    c.node_ids.size() * sizeof(std::int64_t));
           check_cells(mesh, c, support_path(mesh.name));
         } catch (const Error& e) {
@@ -1449,17 +1460,17 @@ class Mapper {
       const FieldKind& kind = *field_kind(label.association);
       try {
         if (changing_mesh()) {
-          read_whole(label_object(kind, label.name), DType::Int64, label.codes.data(),
+          read_whole(label_object(kind, label.name), DType::Int64, label.codes.edit().data(),
                      label.codes.size());
         } else {
-          rd_.read(label_concept(kind, label.name), all, all, DType::Int64, label.codes.data(),
+          rd_.read(label_concept(kind, label.name), all, all, DType::Int64, label.codes.edit().data(),
                    label.codes.size() * sizeof(std::int64_t));
         }
         check_mesh_label(study, label);
       } catch (const Error& e) {
         refuse(label_object(kind, label.name), e);
       }
-      if (!keep) std::vector<std::int64_t>().swap(label.codes);
+      if (!keep) label.codes = {};
     }
     // Check each value directly. A single W3 may denote a mixture of
     // NaNs and infinities. Only a floating result can be missing. A NaN
@@ -1477,15 +1488,15 @@ class Mapper {
         const std::string path = quantity_path(q.name);
         bool missing = false;
         q.values.visit([&](auto& values) {
-          values.resize(count);
+          values.edit().resize(count);
           // A served result declares its type and shape. Asking the
           // original reader for observations would request a prediction.
           if (model_file_ && result && count == 0) return;
           // A changing mesh's field is packed as stored, its rows end to end.
           if (kind && changing_mesh()) {
-            read_whole(field_object(*kind, q.name), type, values.data(), count);
+            read_whole(field_object(*kind, q.name), type, values.edit().data(), count);
           } else {
-            rd_.read(kind ? field_concept(*kind, q.name) : q.name, all, all, type, values.data(),
+            rd_.read(kind ? field_concept(*kind, q.name) : q.name, all, all, type, values.edit().data(),
                      count * dtype_size(type));
           }
           for (std::size_t i = 0; i < values.size(); ++i) {
@@ -1511,9 +1522,10 @@ class Mapper {
     for (Quantity& q : study.quantities) {
       if (!masked.count(q.name)) continue;
       q.values.visit([&](const auto& values) {
-        q.reasons.assign(values.size(), kPresent);
+        std::vector<std::uint8_t>& codes = q.reasons.edit();
+        codes.assign(values.size(), kPresent);
         for (std::size_t i = 0; i < values.size(); ++i) {
-          if (is_nan(values[i])) q.reasons[i] = kUnspecified;
+          if (is_nan(values[i])) codes[i] = kUnspecified;
         }
       });
     }
@@ -1604,7 +1616,8 @@ class Mapper {
              "writer stores them";
     }
     if (!m.coordinate_model.empty() || !m.coordinate_output.empty()) {
-      return "coordinates a model computes, which gamut/2 does not declare";
+      return "coordinates a model computes, which this tool does not convert; a contract written "
+             "anew can give them as position fields";
     }
     if (model_file_ && !holds_fields(*field_kind(Association::Node)) && !holds_fields(cell)) {
       return "a mesh that locates no field result in this model";
@@ -1777,7 +1790,7 @@ class Mapper {
                     path);
       }
       if (static_cast<std::uint64_t>(k) < next) continue;
-      if (codes != nullptr) mesh.instance_ids[next] = (*codes)[r];
+      if (codes != nullptr) mesh.instance_ids.edit()[next] = (*codes)[r];
       ++next;
     }
     if (next != stored) {

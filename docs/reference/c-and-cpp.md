@@ -1,13 +1,20 @@
 # C++ and C
 
-The library every language uses is a C++ core behind a C interface,
-[`gamut/gamut.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.h). C++ programs use
-[`gamut/gamut.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.hpp), a header over that
-interface with the names of the Python package, exceptions for errors and
-standard containers for data; C programs, and other languages that call C,
-use `gamut.h` directly. Both are installed with the library
-([installing](../install.md)). Use `find_package(gamut 3.0 REQUIRED)`
-and link to `gamut::gamut`.
+The library every language uses is a C++ core behind a C interface. Its headers:
+
+| Header | For |
+|---|---|
+| [`gamut/study.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/study.hpp), C++17 | studies of both formats, with the names of the Python package |
+| [`gamut/study.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/study.h), C | the same |
+| [`gamut/gamut.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.hpp) and [`gamut/gamut.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.h) | append for both formats, plus extract, select, model files and the earlier calls for `gamut/1` |
+| [`gamut/exchange.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.hpp) and [`gamut/exchange.h`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.h) | what only `gamut/2` has: model contracts, predictions, revisions |
+
+The C++ headers are header-only, with exceptions for errors and standard
+containers for data. All are installed with the library
+([installing](../install.md)). For the study headers use
+`find_package(gamut 3.1 REQUIRED)`. For a program that uses only calls
+available in 3.0, `find_package(gamut 3.0 REQUIRED)` is enough. Link to
+`gamut::gamut` in either case.
 
 An example written in C++ has a C++ tab, quoted from a program in
 `examples/cpp`; the [examples](../guide/README.md) say which are.
@@ -25,32 +32,105 @@ does not find a 2.x core by that name.
 
 ### The same calls
 
+`#include <gamut/study.hpp>` for studies of both formats.
+
 | Python | C++ |
 |---|---|
-| `gamut.create(path, writer=w, mesh="shared", per="fixed", ...)` | `gamut::create(path, w, "shared", "fixed")`, then `declare_...` calls |
-| `study.add_run(values, fields=...)` | `study.add_run({{"gamma", 0.5}}, {{"cp", cp}})` |
-| `gamut.open(path, mode="a")` | `gamut::open(path, "a")` |
-| `study.get_field("p", rows=r, nodes=n)` | `study.get_field("p", r, n)` |
-| `study.get_parameter("alpha")`, `study.get_constant("area")` | `study.get_parameter<double>("alpha")`, `study.get_constant<double>("area")`: the type the value is stored as, `int64_t` for one declared int64 |
-| `study.get_array("wall", rows=r)` | `study.get_array<double>("wall", r)`: a `gamut::Array`, runs × length |
+| `gamut.create(path, format=f, inputs=..., results=..., meshes=...)` | `auto study = gamut::create_study(path, f)`, then `study.input(name, entries)`, `result`, `mesh`, `label`, `mesh_label`, `axis`, and `study.start()` to check them together |
+| `constants={"area": (12.5, "m2")}` | `study.constant("area", 12.5, "m2")` |
+| `notes={"solver": "OpenFOAM"}` | `study.note("solver", "OpenFOAM")` |
+| `source="my sweep"`, `title="Polar"` | `study.set("source", "my sweep")`, `study.set("title", "Polar")` |
+| `meshes={"mesh": {"units": "m", "varies": "points", "group": "wing"}}`, one shape for the runs of each wing | `study.label("wing", {{"role", "group"}})`, `study.mesh("mesh", {{"units", "m"}, {"varies", "points"}, {"group", "wing"}})` |
+| `frames={"body": "x aft, z up"}` | `study.frame("body", "x aft, z up")` |
+| `frames={"wind": {"parent": "body", "origin": "same", "axes": {"x": "drag_direction", "z": "lift_direction"}}}` | `study.frame("wind", {{"parent", "body"}, {"origin", "same"}, {"axes", {{"x", "drag_direction"}, {"z", "lift_direction"}}}})` |
+| `"origin": ([6.0, 0.0, 0.5], "m")`, and `"x": [1.0, 0.0, 0.0]` in `"axes"` | `{"origin", {{6.0, 0.0, 0.5}, "m"}}`, `{"x", {1.0, 0.0, 0.0}}` |
+| `"reference_values": {"area": "sref"}` | `{"reference_values", {{"area", "sref"}}}` |
+| `constants={"center": {"value": [-0.5, 0.0, 0.0], "units": "m", "vector": ["x", "y", "z"], "frame": "body"}}` | `study.constant("center", {-0.5, 0.0, 0.0}, {{"units", "m"}, {"vector", {"x", "y", "z"}}, {"frame", "body"}})` |
+| `study.add_run(values, mesh=m)` | `study.add_run({{"gamma", 0.5}, {"cp", cp}}, m)` |
+| `study.add_run(values, meshes={"wing": m}, row_id=7)` | `study.add_run(values, std::map<std::string, gamut::Mesh>{{"wing", m}}, gamut::RunIds{7, {}})` |
+| `study.add_run(values, mesh=m, reasons={"cp": "failed"})` | `study.add_run(values, m, {}, {{"cp", "failed"}})` |
+| `study.add_run(values, mesh="failed")`, `meshes={"wing": "failed"}` | `study.add_run(values, "failed")`, `study.add_run(values, {{"wing", "failed"}})` |
+| `create(..., n_rows=n)`, then `add_mesh`, `add_quantity`, `add_label` | `study.n_rows(n)`, or `study.row_ids(ids)`, then `study.add_mesh`, `add_quantity`, `add_label` |
+| `study.add_frame("wind", parent="body", ...)` | `study.add_frame("wind", {{"parent", "body"}, ...})` |
+| `gamut.open(path, "a")`, then `add_run` | `auto study = gamut::add_to_study(path)`, then `study.add_run` |
+| `gamut.open(path)`, either format | `gamut::open_study(path)` |
+| `gamut.open(path, check="all")`, for `gamut/2` | `gamut::open_study(path, options)`, a `gamut::exchange::Options` whose `check` is `"all"` |
+| `print(study)` | `std::cout << study`, or `study.summary()` |
+| `study.names("results")`, `study.describe("cl").units` | the same |
+| `study.describe("cl_std").relation.of` | `study.describe("cl_std").relation->of`; `relation` is a `std::optional` |
+| `study.describe("wind").axes["z"]` | `study.describe("wind").frame_axes.at("z")` |
+| `study.describe("cl").reference_values["area"]` | `study.describe("cl").reference_values.at("area")` |
+| `study.describe().title`, `study.notes` | `study.describe().title`, `study.notes()` |
+| `study.values("cl")` | `study.values("cl")`: a `gamut::Array<double>` |
+| `study.values("p", rows=1, nodes=[0, 4])` | `study.values("p", gamut::row(1).nodes({0, 4}))` |
+| `study.values("status")` | `study.values<std::string>("status")` |
+| `study.reasons("cl")` | `study.reasons("cl")`: codes, whose words `gamut::reason_word` gives |
+| `study.reasons("wing")`, one reason per row for a changing mesh | `study.reasons("wing")` |
+| `study.reasons("position")`, one per coordinate for [positions stored as fields](../guide/03-geometry-families.md#when-a-design-has-no-mesh) in the vector `position` | `study.reasons("position")` |
+| `study.mesh("wing", row=1)` | `study.mesh("wing", gamut::row(1))`, or `""` for the one mesh of a study |
+| `gamut.Mesh(points, cells)` | a `gamut::Mesh`, whose fields have the names of the Python ones, and `dimensions` |
+| `mesh.frame`, `mesh.coordinates` | the same; a vector on a mesh from a study has its own, `mesh.point_data.at("v").frame` and `.directions` |
+| `gamut.validate(path)` | `gamut::validate(path)`, in `gamut.hpp` |
+
+`entries` are the words of a Python declaration, as
+`{{"units", "Pa"}, {"at", "cell"}}`, or the units alone where nothing else is said. An input says its
+role, `"design"`, `"condition"` or `"time"`. `create_study` writes
+`gamut/2` by default. In C, pass `NULL` as the format to `gamut_writer_new`
+to use that default. `study.start()` ends the declarations, so that a wrong one
+is refused before the first simulation. Without it the first `add_run` does so.
+`study.values<T>` reads any number that `T` holds exactly. `study.data(name)`
+gives the values in their stored type. `study.remarks()` of a new study lists
+what a call remarked on, such as arrays that were left out, which stderr shows
+too.
+
+A missing value is NaN. In `gamut/2` a run gives the reason, such as `"failed"`,
+in place of a whole result. For an array that misses some values, `reasons` has one
+word for all that are NaN, or a word or code for each value, as
+`{"", "failed", ""}`. `add_quantity` takes the same after the values. A NaN
+without a reason is stored as `"unspecified"`, and a notice on stderr says how many
+there are.
+
+Numbers are stored as float64, or as float32 or int64 where the declaration
+says `{"dtype", "float32"}` or `{"dtype", "int64"}`, and a result also as float32
+where its values are all given as `float`. A constant has the type of the value given.
+The points of a `gamut::Mesh` are doubles.
+`{"dtype", "float32"}` on a `gamut/1` mesh stores them as float32.
+
+Call `close()` to finish the file. A writer destroyed before that saves its
+completed runs. A study written by column needs an explicit `close()`.
+For `gamut/2`, `gamut::add_to_study(path)` also recovers completed runs from
+a stopped program. Check `study.row_ids()` before adding more. When the
+path of a `gamut/2` study was taken meanwhile, `study.move_to(path)` names
+another before `close()`. Several threads can read one study or add runs to one,
+and a study that is closed refuses every call.
+
+These are for `gamut/1`, in `gamut.hpp`.
+
+| Python | C++ |
+|---|---|
+| `gamut.open(path, "a")`, `study.add_run(values, fields=...)` | `gamut::open(path, "a")`, `study.add_run({{"gamma", 0.5}}, {{"cp", cp}})` |
+| `study.select("mach > 0.7")` | `gamut::open(path).select("mach > 0.7")` |
+| `study.add_runs(columns)` | `study.add_runs({{"alpha", alpha}, {"cl", cl}})` |
 | `study.outside("alpha", rows=r)` | `study.outside("alpha", r)` |
 | `study.related("cl")` | `study.related("cl")`: a `gamut::Related`, its std as `std_dev` |
-| `study.select("mach > 0.7")`, `study.get_label(...)`, `study.describe(...)` | the same names |
-| `gamut.append`, `extract`, `write_copy`, `validate` | `gamut::append`, `extract`, [`write_copy`](../guide/09-combining-files.md#write-copy), `validate` |
+| `gamut.append`, `extract`, `write_copy` | `gamut::append`, `extract`, [`write_copy`](../guide/09-combining-files.md#write-copy) |
 | `gamut.set_marking_notice(show)` | `gamut::set_marking_notice(function)`, empty for stderr |
 
-Model files, notes and private records are written and read through
+`gamut::OpenStudy(study.handle())` gives the calls of the first table to a study
+that is open already in one of the other two headers.
+
+Model files and private records of `gamut/1` are written and read through
 `gamut.h`; `study.handle()` gives the open file to pass to it.
 
-`gamut.hpp` stores fields and scalars as float64. To store one as float32,
-declare it with `gamut_declare_result(study.handle(), ...)` and
+`gamut::create` stores fields and scalars as float64. For float32, four bytes a
+value, declare one with `gamut_declare_result(study.handle(), ...)` and
 `GAMUT_FLOAT32`, in place of `declare_field` or `declare_scalar`. `add_run`
-then takes doubles as before and stores float32, four bytes a value.
-`get_field` returns doubles either way.
+takes doubles and `get_field` returns them either way.
 
-### Conventions
+### Conventions of the gamut/1 calls
 
-`create` takes the path, the writer, the mesh (`""` for a table of runs,
+`gamut::create` and `gamut::open` are the [earlier calls](earlier-calls.md) of
+`gamut/1`. `create` takes the path, the writer, the mesh (`""` for a table of runs,
 `"shared"` or `"changing"`) and how often the geometry changes (`"fixed"`,
 `"run"` or `"group:<label>"`). Declarations come next, then the mesh, then
 runs. `points` are nodes × axes in C order and `cells` a `gamut::Cells` in
@@ -181,13 +261,27 @@ static gamut_error err;
 
 ### Writing
 
+[`study.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/study.h)
+declares a new study with `gamut_writer_new` and `gamut_writer_declare`, takes
+runs with `gamut_writer_run`, `_value`, `_text`, `_mesh` and `_add`, and finishes
+with `gamut_writer_finish`. For a run without a mesh, `gamut_writer_no_mesh` takes
+the reason in place of `gamut_writer_mesh`. `gamut_writer_reasons` and
+`gamut_writer_reason` say why values that are NaN are missing. `gamut_writer_add_to`
+opens either format to add runs with the same calls. Check `gamut_writer_row_ids`
+for completed runs, including any recovered from a stopped program.
+A piece of a run that is refused ends that run. Where your
+own code fails between `gamut_writer_run` and `gamut_writer_add`, call
+`gamut_writer_drop`, since a study with a run begun cannot be finished. The header
+comments each call and lists the words
+of a declaration. The example uses the earlier calls of `gamut.h`:
+
 Declarations come first, then the mesh, then runs. A batch of one or more
 runs is staged and committed all or nothing:
 
 ```c
 CHECK(gamut_create("cylinder.gamut", "example sweep", "shared", "fixed", &f, &err));
 CHECK(gamut_declare_coordinates(f, "m", GAMUT_FLOAT64, 2, "", "", &err));
-CHECK(gamut_declare_parameter(f, "gamma", "design", "m2 s-1", GAMUT_FLOAT64, 0, 0, 0, "", &err));
+CHECK(gamut_declare_parameter(f, "gamma", "condition", "m2 s-1", GAMUT_FLOAT64, 0, 0, 0, "", &err));
 CHECK(gamut_declare_result(f, "cp", "node", "1", GAMUT_FLOAT64, "", "", 0, 0, "", "", "", "", -1,
                          "", "", &err));
 CHECK(gamut_geometry_begin(f, &err));
@@ -219,6 +313,11 @@ string leaves a text attribute out, `has_q = 0` the quantile and
 
 ### Reading
 
+For either format, `gamut_study_open` in `study.h` opens a file,
+`gamut_study_shape` gives the shape of what a read returns, and
+`gamut_study_values`, `gamut_study_texts` and `gamut_study_mesh` fill your
+arrays. With `gamut.h`, for `gamut/1`:
+
 ```c
 CHECK(gamut_open("cylinder.gamut", &f, &err));
 int64_t node = 12;
@@ -249,8 +348,19 @@ cp at the top of the cylinder, run by run: -3.00 -2.69 -2.39 -2.10 -1.83 -1.57 -
   file open to append to, only `gamut_abandon` is left, and the error names
   the copy that has the added runs.
 - `gamut_validate`, `gamut_append`, `gamut_extract` and `gamut_write_copy` work on
-  paths, as in every language; `gamut_append_marked` states the marking
-  the result carries. Appending needs the same `evaluated_from` in both
+  paths. [Appending `gamut/2` studies](../guide/09-combining-files.md#join-runs-from-parallel-jobs)
+  preserves row IDs. `gamut_append_marked` states the marking the result
+  carries in either format. For `gamut/2`, `gamut_append_files_with`
+  also accepts `marking_from` through the exchange options. Its C++
+  counterpart is `gamut::exchange::append_files_with`.
+  The C functions `gamut_append_files_with`, `gamut_exchange_create_revision_with`
+  and `gamut_exchange_add_results` can return a report. Pass `NULL` for
+  `remarks` to omit it, or collect a `gamut_strings*` and release it
+  with `gamut_strings_free`.
+  In C++ pass a pointer to `gamut::exchange::Remarks` after the options,
+  then read `lines()`. Set [`strict`](../guide/09-combining-files.md#check-the-join)
+  to refuse unresolved comparisons before writing.
+  Appending `gamut/1` needs the same `evaluated_from` in both
   files, a missing one counting as empty
   ([`gamut append`](command-line.md#building-a-file)).
 - `gamut_set_marking_notice` gives the notice on opening a marked file to
@@ -270,13 +380,12 @@ The full program is [`examples/c/one_mesh.c`](https://github.com/bijective-syste
 
 ## gamut/2 exchange
 
-The library installs two more headers for `gamut/2`
-studies, model contracts and predictions:
 [`gamut/exchange.h`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.h)
 for C and
 [`gamut/exchange.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/include/gamut/exchange.hpp),
-namespace `gamut::exchange`, for C++17. They use the same library and
-`gamut::gamut`. `gamut.h` and `gamut.hpp` keep `gamut/1`.
+namespace `gamut::exchange`, for C++17 have what only `gamut/2` needs. Rows are
+IDs there, not positions. To write and read a study, use `study.h` or
+`study.hpp`.
 
 | Step | C | C++ |
 |---|---|---|
@@ -285,6 +394,15 @@ namespace `gamut::exchange`, for C++17. They use the same library and
 | Open a model contract | `gamut_exchange_open_contract` | `gamut::exchange::open_contract` |
 | Build and publish a study | `gamut_exchange_new`, then `gamut_exchange_create` | `gamut::exchange::Study`, then `create` |
 | Add rows as a new revision | `gamut_exchange_create_revision` | `study.create_revision` |
+| Add results that arrived later | `gamut_exchange_add_results` | `study.add_results` |
+| Add a mesh or quantity to a study being built, by the words of `study.h` | `gamut_writer_of` | `gamut::NewStudy(study.handle())` |
+| Read such a study, or the inputs of a request, by position | `gamut_study_of` | `gamut::OpenStudy(study.handle())` |
+| Add or read a frame | `gamut_exchange_add_frame`, `gamut_exchange_frame` | `study.add_frame`, `study.frame` |
+| Say or read the frame of a support, the direction of a quantity, and what it was made with | `gamut_exchange_set_support_frame`, `_set_frame_component`, `_set_reference_values`, and `gamut_exchange_support_frame`, `_quantity_frame_component`, `_reference_value` | `study.set_support_frame`, `set_frame_component`, `set_reference_values`, and `support_frame`, `frame_component`, `reference_values` |
+| Give the notes of the file that either of the two writes | `gamut_exchange_options_set_notes` | `Options::notes` |
+| Check and load a whole study as it opens | `gamut_exchange_open_with` and the option `check` | `gamut::exchange::open(path, options)` |
+| Write a file for Gamut 3.0 | `gamut_exchange_repack` with the option `for_reader` | `gamut::exchange::repack` with `Options::for_reader` |
+| Restore a file that another program saved | `gamut_exchange_repack` | `gamut::exchange::repack` |
 | Write a model contract | `gamut_exchange_create_contract` | `study.create_contract` |
 | Ask a model for chosen rows | `gamut_exchange_prepare_request`, then `gamut_exchange_request_view` | `contract.prepare_request`, then `request.inputs()` |
 | Publish the answers as a prediction | `gamut_exchange_publish_prediction` | `request.publish` |
@@ -294,8 +412,7 @@ every answer, in the units the contract declares. C calls that return
 `int` return 0 on success, or nonzero and fill a `gamut_error`. C++ throws
 `gamut::Error`. Both give the rule when one applies. After a C call that
 publishes a file, read the error's `message` even on success, since it can
-carry a cleanup notice. Only C writes a quantity in parts. Each header
-comments its calls.
+carry a cleanup notice. Each header comments its calls.
 
 - [`receiver.cpp`](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/examples/receiver.cpp)
   writes a study and a contract, computes a prediction and reads it back
@@ -308,7 +425,7 @@ comments its calls.
   ([run](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/README.md#two-coupled-supports)).
 
 The guide describes
-[model contracts and predictions](../guide/exchange.md#exchange-a-model-or-a-prediction).
+[model contracts and predictions](../guide/exchange.md#ask-a-model-for-a-prediction).
 [`exchange_migrate`](command-line.md#gamut2-files) checks and
 converts `gamut/1` files.
 

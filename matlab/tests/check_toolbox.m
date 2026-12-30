@@ -1,6 +1,6 @@
 function check_toolbox(toolbox, example)
 %CHECK_TOOLBOX Installs a packaged toolbox, runs an example with it, checks
-%   the gamut/1 file it writes, writes and reads a gamut/2 study, and
+%   the gamut/2 file it writes, writes and reads both formats, and
 %   uninstalls the toolbox. Run it in a session with nothing of Gamut on the
 %   path, so the packages, the gateways and the core all come from the
 %   toolbox:
@@ -39,8 +39,11 @@ errors = findings(strcmp({findings.severity}, 'error'));    % warnings, such as 
 if ~isempty(errors)
     error('gamut:tests', '%s breaks %s', written, strjoin({errors.rule}, ', '));
 end
+if ~strcmp(gamutexchange.identify(written), 'study')
+    error('gamut:tests', 'expected a gamut/2 study from %s', example);
+end
 fprintf('%s is valid\n', written);
-check_exchange(folder, written);
+check_exchange(folder);
 rmdir(folder, 's');
 end
 
@@ -53,9 +56,8 @@ found = dir(fullfile(folder, '*.gamut'));
 written = fullfile(folder, found(1).name);
 end
 
-% A gamut/2 study written and read back, and each format told from the
-% other, through the toolbox's second gateway. Its objects end with it.
-function check_exchange(folder, v1)
+% Exercise the exchange gateway and both formats through the shared calls.
+function check_exchange(folder)
 marker = gamutexchange.format();
 if ~strcmp(marker, 'gamut/2')
     error('gamut:tests', 'expected gamut/2 from the exchange gateway, found %s', marker);
@@ -71,11 +73,26 @@ s.create(written);
 s.release();
 r = gamutexchange.openStudy(written);
 if ~isequal(r.rows(), rows) || ~isequal(r.values('speed'), [2.5; 4]) ...
-        || ~strcmp(gamutexchange.identify(written), 'study') || ~strcmp(gamutexchange.identify(v1), 'v1_data')
+        || ~strcmp(gamutexchange.identify(written), 'study')
     error('gamut:tests', '%s did not read back as written', written);
 end
 r.release();
-fprintf('%s reads back as written\n', written);
+% Request each format explicitly through the shared calls.
+kinds = {'v1_data', 'study'};
+for version = 1:2
+    format = sprintf('gamut/%d', version);
+    written = fullfile(folder, sprintf('toolbox-%d.gamut', version));
+    s = gamut.create(written, 'format', format, 'results', struct('cl', '1'));
+    s.addRun(struct('cl', 0.5));
+    s.close();
+    r = gamut.open(written);
+    if r.values('cl') ~= 0.5 || ~strcmp(r.format, format) ...
+            || ~strcmp(gamutexchange.identify(written), kinds{version})
+        error('gamut:tests', '%s did not read back as written', written);
+    end
+    r.close();
+    fprintf('%s reads back as written\n', written);
+end
 end
 
 function uninstall(addon, gateways)

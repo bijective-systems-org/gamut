@@ -1052,3 +1052,19 @@ def test_an_answer_whose_file_another_program_holds_closes(tmp_path):
         assert answer.get_scalar("y").tolist() == [2.5, 5.0]
     other.close()
     shutil.rmtree(os.path.dirname(answer.path), ignore_errors=True)
+
+
+def test_an_array_without_values_can_have_long_axes(tmp_path):
+    """Nothing is read, so the axes before the empty one ask for no memory."""
+    class Wide:
+        type = "tests.wide"
+
+        def save(self):
+            return {"w": np.empty((50000, 50000, 0))}
+
+    with gamut.create_model(tmp_path / "m.gamut", writer="t",
+                            parameters={"x": {"units": "1", "lower": 0, "upper": 1}},
+                            scalars={"y": {"units": "1", "model": "fit", "output": "y"}}) as f:
+        f.add_model("fit", Wide(), ["x"])
+    with gamut.open(tmp_path / "m.gamut") as f:
+        assert f.model_numbers("fit")["w"].shape == (50000, 50000, 0)

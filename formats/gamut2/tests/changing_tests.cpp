@@ -32,6 +32,7 @@
 #include "scratch_dir.hpp"
 #include "study.hpp"
 #include "types.hpp"
+#include "for_reader.hpp"
 
 namespace {
 
@@ -228,6 +229,7 @@ void test_shapes() {
 }
 
 void test_supply() {
+  const gamut_test::Writing old("3.0");
   ex::Study s = example();
   ex::QuantitySupply u(s, declared("u2", "Pa", "mesh", {"freq"}));
   CHECK(u.expected() == 14);
@@ -244,7 +246,7 @@ void test_supply() {
 
   // Rows no longer matching the selectors: refused, never re-shaped.
   ex::Study more = example();
-  more.rows.push_back(13);
+  more.rows.edit().push_back(13);
   CHECK(outcome([&] { ex::validate(more); }) == "X13");
   CHECK(outcome([&] {
           const ex::QuantitySupply v(more, declared("v", "K", "mesh", {}));
@@ -279,7 +281,7 @@ void test_select_support() {
   // No row selects mesh's instance 3, which stays in the catalog.
   a = ex::select_support(s, "mesh", {10, 11, 12});
   CHECK((a.instances == Positions{0, 1, 0}));
-  CHECK((a.row_offsets == m.row_offsets));
+  CHECK((m.row_offsets == a.row_offsets));
   CHECK(ex::instance_sites(m, 2).count == 1);
 
   // probe's instance 7 is not mesh's: another support, other sites.
@@ -444,7 +446,7 @@ void test_structure() {
   CHECK(with([](ex::Support& s) { s.geometry = {0, 7, 8, 6}; }) == "X13");
   CHECK(with([](ex::Support& s) { s.geometry = {0, 1, 2, 5}; }) == "X13");
   CHECK(with([](ex::Support& s) { s.geometry = {0, -1, 5, 6}; }) == "X13");
-  CHECK(with([](ex::Support& s) { s.geometry.clear(); }) == "X13");
+  CHECK(with([](ex::Support& s) { s.geometry.edit().clear(); }) == "X13");
   // Selectors.
   CHECK(with([](ex::Support& s) { s.selectors = {0, -1, 0}; }) == "X13");
   CHECK(with([](ex::Support& s) { s.selectors = {0, 3, 0}; }) == "X13");
@@ -456,7 +458,7 @@ void test_structure() {
   CHECK(with([](ex::Support& s) { s.row_offsets = {0, 2, 4, 7}; }) == "X13");
   CHECK(with([](ex::Support& s) { s.row_offsets = {0, 2, 5, 8}; }) == "X13");
   CHECK(with([](ex::Support& s) { s.row_offsets = {0, -1, 5, 7}; }) == "X13");
-  CHECK(with([](ex::Support& s) { s.row_offsets.clear(); }) == "X13");
+  CHECK(with([](ex::Support& s) { s.row_offsets.edit().clear(); }) == "X13");
   // IDs: instances unique, sites unique within each instance only.
   CHECK(with([](ex::Support& s) { s.instance_ids = {-1, kBig, 3}; }) == "X7");
   CHECK(with([](ex::Support& s) { s.instance_ids = {7, 7, 3}; }) == "X7");
@@ -464,8 +466,8 @@ void test_structure() {
   CHECK(with([](ex::Support& s) { s.site_ids = {1, 2, 1, 3, 3, 5}; }) == "X7");
   CHECK(with([](ex::Support& s) { s.site_ids = {1, 2, 1, 2, 3, -5}; }) == "X7");
   // Points, and a fixed support holding changing parts.
-  CHECK(with([](ex::Support& s) { s.points.pop_back(); }) == "X5");
-  CHECK(with([](ex::Support& s) { s.points[3] = kNan; }) == "X8");
+  CHECK(with([](ex::Support& s) { s.points.edit().pop_back(); }) == "X5");
+  CHECK(with([](ex::Support& s) { s.points.edit()[3] = kNan; }) == "X8");
   CHECK(with([](ex::Support& s) { s.kind = ex::SupportKind::Fixed; }) == "X2");
   CHECK(decided(good, 2) == "X13");
   ex::Support plain = fixed("wall", {1, 2}, {0, 0, 1, 0});
@@ -539,10 +541,15 @@ void test_zero_rows() {
 std::string counts(std::uint64_t instances, std::uint64_t sites, std::uint64_t rows,
                    std::uint64_t samples) {
   return outcome(
-      [&] { ex::check_changing_counts({instances, sites, rows, samples}, "support/c"); });
+      [&] {
+        const ex::ChangingCounts c{instances, sites, rows, samples};
+        ex::check_changing_counts(c, "support/c");
+        ex::check_unmarked_counts(c, "support/c");
+      });
 }
 
 void test_counts() {
+  const gamut_test::Writing old("3.0");
   CHECK(counts(3, 6, 3, 7) == "ok");
   CHECK(counts(0, 0, 0, 0) == "ok");
   CHECK(counts(k24, k24, 0, 0) == "ok");
@@ -550,7 +557,7 @@ void test_counts() {
   CHECK(counts(1, k24 + 1, 0, 0) == "X11");
   CHECK(counts(4, 3, 0, 0) == "X13");
   CHECK(counts(1, 1, ex::kMaxRows + 1, ex::kMaxRows + 1) == "X11");
-  CHECK(counts(1, k24, 16, ex::kMaxValues + 1) == "X11");
+  CHECK(counts(1, k24, 16, ex::kMaxValues + 1) == "X13");
   CHECK(counts(1, k24, 16, ex::kMaxValues) == "ok");
   CHECK(counts(0, 0, 1, 1) == "X13");
   CHECK(counts(1, 2, 0, 1) == "X13");
@@ -609,7 +616,7 @@ void test_counts() {
   // that fit, and charging all sites as 2D would reject the last row.
   for (auto& support : three.supports) {
     support.dimensions = 1;
-    support.points.resize(support.site_ids.size());
+    support.points.edit().resize(support.site_ids.size());
   }
   CHECK(at(fits) == "error");  // a 2D plan cannot replace a 1D support
   const auto lines = [&](std::uint64_t rows) {
@@ -833,7 +840,7 @@ void test_file_roundtrip() {
   CHECK((m->instance_ids == Ids{7, kBig, 3}) && (m->geometry == Ids{0, 2, 5, 6}));
   CHECK((m->site_ids == Ids{1, 2, 1, 2, 3, 5}) && (m->selectors == Ids{0, 1, 0}));
   CHECK((m->row_offsets == Ids{0, 2, 5, 7}) && m->units == "m");
-  CHECK(m->points == s.find_support("mesh")->points);
+  CHECK(ex::same_bits(m->points, s.find_support("mesh")->points));
   const ex::Support* wall = back.find_support("wall");
   CHECK(wall != nullptr && !wall->changing());
   using R = ex::DimensionRole;
@@ -884,6 +891,7 @@ void test_file_roundtrip() {
 }
 
 void test_file_mutations() {
+  const gamut_test::Writing old("3.0");
   const std::string good = published(example(), "good.nc");
   CHECK(read_outcome(good) == "ok");
   int copies = 0;
@@ -1264,6 +1272,7 @@ void test_mesh_label_buffers() {
 }
 
 void test_cell_buffers() {
+  const gamut_test::Writing old("3.0");
   Handle s = handle();
   auto* raw = s.get();
   gamut_error err;
@@ -1365,6 +1374,7 @@ void test_coordinate_counts() {
 }
 
 void test_c_misuse() {
+  const gamut_test::Writing old("3.0");
   gamut_error err;
   // Selectors select for the rows already set; then the rows are fixed.
   Handle early = handle();
@@ -1641,6 +1651,7 @@ void test_c_two_supports() {
 // point counts. Dense fields and correspondences use those IDs. A
 // contract's fields require the positions themselves to be fixed as well.
 void test_moving_supports() {
+  const gamut_test::Writing old("3.0");
   ex::Study s = query(false);
   auto& grid = s.supports[0];
   grid.kind = ex::SupportKind::Moving;
@@ -1653,7 +1664,7 @@ void test_moving_supports() {
   s.quantities.back().values = std::vector<double>{9};
   auto model = fixed_contract();
   model.layout.supports[0] = s.supports[0];
-  model.layout.supports[0].selectors.clear();
+  model.layout.supports[0].selectors.edit().clear();
   CHECK(outcome([&] { ex::validate_contract(model); }) == "M6");
   auto turned = fixed_contract();
   ex::Support& out = turned.layout.supports[1];
@@ -1686,10 +1697,10 @@ void test_moving_supports() {
   other.supports.back().selectors = {0};
   CHECK(!ex::same_study(s, other));
   other = s;
-  other.supports.back().points[0] = -0.;
+  other.supports.back().points.edit()[0] = -0.;
   CHECK(!ex::same_study(s, other));
   other = s;
-  other.supports.back().instance_ids[0] -= 1;
+  other.supports.back().instance_ids.edit()[0] -= 1;
   CHECK(!ex::same_study(s, other));
 
   // There is just one row and one instance. Only scales distinguish them.
@@ -1707,18 +1718,22 @@ void test_moving_supports() {
   CHECK(changed([](hid_t f) { return text_attr(f, "out", "gamut_group", "in"); }) == "X2");
 
   ex::Study empty;
-  sensor.selectors.clear();
-  sensor.points.clear();
-  sensor.instance_ids.clear();
+  sensor.selectors.edit().clear();
+  sensor.points.edit().clear();
+  sensor.instance_ids.edit().clear();
   sensor.dimensions = 3;
   ex::add_moving_support(empty, sensor);
+  empty.metadata.file_id = "empty";
+  empty.metadata.revision = 1;
   CHECK(ex::same_study(ex::read_study(published(empty, "no_rows.nc")), empty));
   // The coordinates alone would consume the entire numeric budget.
   const ex::MovingCounts full{16, k24, 0, 16 * k24, 1};
   CHECK(outcome([&] { ex::check_moving_counts({0, 1, 1, 0, 1}, "grid"); }) == "X13");
   CHECK(outcome([&] { ex::check_moving_counts(full, "grid"); }) == "ok");
   CHECK(outcome([&] { ex::check_moving_bytes_with(empty, full, "grid"); }) == "X11");
-  CHECK(outcome([&] { ex::check_moving_counts({17, k24, 0, 17 * k24, 1}, "grid"); }) == "X11");
+  CHECK(outcome([&] {
+          ex::check_unmarked_counts(ex::MovingCounts{17, k24, 0, 17 * k24, 1}, "grid");
+        }) == "X11");
 
   // An empty catalog cannot supply even a single position. The first
   // revision supplies two catalogs in a different site order. Distinct
@@ -1741,7 +1756,7 @@ void test_moving_supports() {
   // The catalogs have no common instance. Sites and cells must
   // still agree, even before the first observations arrive.
   auto renamed = batch;
-  renamed.supports[0].site_ids[0] = 7;
+  renamed.supports[0].site_ids.edit()[0] = 7;
   CHECK(outcome([&] { ex::validate(renamed); }) == "ok");
   CHECK(outcome([&] { ex::compose_revision(start, renamed, 2); }) == "R3");
   start.supports[0].cells = ex::Cells{{7}, {3}, {0, 2}, {5, 6}};
@@ -1756,11 +1771,11 @@ void test_moving_supports() {
     CHECK((track.site_ids == Ids{5, 6}));
     CHECK((track.instance_ids == Ids{8, kBig, 9}));
     CHECK((track.points == std::vector<double>{-0., 0, 0, 1, -0., 0, 0, 1, 1, 2, 3, 4}));
-    CHECK(std::signbit(track.points.at(0)));
+    CHECK(std::signbit(track.points[0]));
   }
   batch.rows = {40, 50};
   CHECK(outcome([&] { ex::compose_revision(joined, batch, 3); }) == "ok");
-  batch.supports[0].points.at(0) = 1.;  // unused instance 8 in both
+  batch.supports[0].points.edit()[0] = 1.;  // unused instance 8 in both
   CHECK(outcome([&] { ex::compose_revision(joined, batch, 3); }) == "R3");
 
   // A prospective revision can exhaust the byte allowance before it
@@ -1833,7 +1848,8 @@ void test_instance_cells() {
   ++full.rows;
   ++full.samples;
   full.cell_samples += k24;
-  CHECK(outcome([&] { ex::check_changing_counts(full, "rail"); }) == "X11");
+  CHECK(outcome([&] { ex::check_changing_counts(full, "rail"); }) == "ok");
+  CHECK(outcome([&] { ex::check_unmarked_counts(full, "rail"); }) == "X11");
   const auto base = rails(false);
   const auto batch = rails(true);
   const auto& q = *base.find_quantity("load");
@@ -1846,16 +1862,16 @@ void test_instance_cells() {
   CHECK(ex::select_block(base, q, {64}, {}).shape.dims[0].extent == 0);
   CHECK(outcome([&] { ex::select_block(base, q, {31}, {{"rail", 0, 1}}); }) == "error");
   auto wrong = base;
-  wrong.supports[0].cells->node_ids[0] = 3;  // exists in a different instance
+  wrong.supports[0].cells->node_ids.edit()[0] = 3;  // exists in a different instance
   CHECK(outcome([&] { ex::validate(wrong); }) == "X14");
   wrong = base;
-  wrong.supports[0].cells->ids[2] = 7;
+  wrong.supports[0].cells->ids.edit()[2] = 7;
   CHECK(outcome([&] { ex::validate(wrong); }) == "X7");
   wrong = base;
-  wrong.labels[0].codes[0] = 0;
+  wrong.labels[0].codes.edit()[0] = 0;
   CHECK(outcome([&] { ex::validate(wrong); }) == "X13");
   wrong = base;
-  wrong.mesh_labels[0].codes.resize(8);  // observed sites, not stored sites
+  wrong.mesh_labels[0].codes.edit().resize(8);  // observed sites, not stored sites
   CHECK(outcome([&] { ex::validate(wrong); }) == "X5");
 
   const auto joined = ex::compose_revision(base, batch, 2);
@@ -1876,16 +1892,16 @@ void test_instance_cells() {
   CHECK(temp[8] == 2.5 && temp[9] == 1.5 && temp[10] == .5 && temp[14] == 5.5);
   for (int i = 0; i < 4; ++i) {
     auto altered = batch;
-    if (i == 0) std::swap(altered.supports[0].cells->node_ids[0],
-                          altered.supports[0].cells->node_ids[1]);
-    if (i == 1) ++altered.mesh_labels[0].codes[0];
-    if (i == 2) ++altered.mesh_labels[1].codes[0];
+    if (i == 0) std::swap(altered.supports[0].cells->node_ids.edit()[0],
+                          altered.supports[0].cells->node_ids.edit()[1]);
+    if (i == 1) ++altered.mesh_labels[0].codes.edit()[0];
+    if (i == 2) ++altered.mesh_labels[1].codes.edit()[0];
     if (i == 3) altered.supports[0].group.reset();
     CHECK(outcome([&] { ex::validate(altered); }) == "ok");
     CHECK(outcome([&] { ex::compose_revision(base, altered, 2); }) == "R3");
   }
   const auto file = published(joined, "rails.nc");
-  CHECK(ex::same_study(joined, ex::read_study(file)));
+  CHECK(ex::same_study(joined, gamut_test::without_places(ex::read_study(file))));
   const auto altered = [&](const char* name, hsize_t at, std::int64_t value) {
     return read_outcome(broken(file, "rail-edit.nc", [&](hid_t f) {
       return poke(f, name, at, value);
@@ -1897,7 +1913,10 @@ void test_instance_cells() {
   ex::Study empty;
   empty.supports = {ex::changing_support("rail", "m", {}, {0}, {}, {}, {})};
   ex::set_changing_cells(empty, "rail", {{}, {}, {0}, {}, {0}});
-  CHECK(ex::same_study(empty, ex::read_study(published(empty, "empty_cells.nc"))));
+  empty.metadata.file_id = "empty";
+  empty.metadata.revision = 1;
+  CHECK(ex::same_study(empty, gamut_test::without_places(
+                                  ex::read_study(published(empty, "empty_cells.nc")))));
 
   // Row 1 selects the instance with no cells. Even the unused instance
   // must keep its labels, though new instances can reuse its cell IDs.
@@ -1926,6 +1945,7 @@ void test_instance_cells() {
 }
 
 void test_local_cell_buffers() {
+  const gamut_test::Writing old("3.0");
   Handle s = handle();
   auto* raw = s.get();
   gamut_error err;

@@ -7,9 +7,19 @@ set(GAMUT_EXCHANGE_DIR ${CMAKE_CURRENT_LIST_DIR})
 
 target_sources(gamut_core_objects PRIVATE
   ${GAMUT_EXCHANGE_DIR}/src/study.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/frames.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/frames_capi.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/marker.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/spool.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/geometry_supply.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/storage.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/stored.cpp
   ${GAMUT_EXCHANGE_DIR}/src/study_file.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/align.cpp
   ${GAMUT_EXCHANGE_DIR}/src/revision.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/results.cpp
   ${GAMUT_EXCHANGE_DIR}/src/publish.cpp
+  ${GAMUT_EXCHANGE_DIR}/src/repack.cpp
   ${GAMUT_EXCHANGE_DIR}/src/contract.cpp
   ${GAMUT_EXCHANGE_DIR}/src/operator_data.cpp
   ${GAMUT_EXCHANGE_DIR}/src/request.cpp
@@ -65,6 +75,11 @@ if(GAMUT_BUILD_TESTS)
     gamut_exchange_program(${target} ${GAMUT_EXCHANGE_DIR}/tests/${source})
     add_test(NAME ${target} COMMAND ${target}
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    # The same tests with every file written for Gamut 3.0.
+    add_test(NAME ${target}_for_3_0 COMMAND ${target}
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(${target}_for_3_0 PROPERTIES
+             ENVIRONMENT GAMUT_TEST_FOR_READER=3.0 DEPENDS ${target})
   endfunction()
 
   gamut_exchange_test(exchange_tests exchange_tests.cpp)
@@ -75,6 +90,10 @@ if(GAMUT_BUILD_TESTS)
   gamut_exchange_test(exchange_missing_tests missing_tests.cpp)
   gamut_exchange_test(exchange_parts_tests parts_tests.cpp)
   gamut_exchange_test(exchange_changing_tests changing_tests.cpp)
+  # Frames are of version 3.1 alone.
+  gamut_exchange_program(exchange_frames_tests ${GAMUT_EXCHANGE_DIR}/tests/frames_tests.cpp)
+  add_test(NAME exchange_frames_tests COMMAND exchange_frames_tests
+           WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
   # The Python examples (README.md beside this file) and the glue's own
   # test, run when Python 3.11 or later with NumPy is found; no other test
@@ -162,6 +181,13 @@ if(GAMUT_BUILD_TESTS)
       add_test(NAME exchange_cell_migration
                COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/tests/migration.py
                        $<TARGET_FILE:exchange_migrate> $<TARGET_FILE:gamut> cells)
+      foreach(kind IN ITEMS tables points models cells)
+        add_test(NAME exchange_migration_${kind}_for_3_0
+                 COMMAND ${Python3_EXECUTABLE} ${GAMUT_EXCHANGE_DIR}/tests/migration.py
+                         $<TARGET_FILE:exchange_migrate> $<TARGET_FILE:gamut> ${kind})
+        set_tests_properties(exchange_migration_${kind}_for_3_0 PROPERTIES
+                             ENVIRONMENT GAMUT_TEST_FOR_READER=3.0)
+      endforeach()
     else()
       message(STATUS "exchange: h5py not found; migration not tested")
     endif()

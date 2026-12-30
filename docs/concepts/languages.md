@@ -3,9 +3,11 @@
 Every language reads and writes through the same library: a core written
 in C++ that implements the format, writing, reading, selecting rows,
 validating and preparing model inputs, behind a C interface,
-[`gamut.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.h).
-Gamut 3 adds a second C interface, `gamut/exchange.h`, for `gamut/2`.
-Each language is a thin layer over these interfaces, C++ included.
+[`gamut/study.h`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/study.h).
+Its calls serve studies of both formats. `gamut/gamut.h` and
+`gamut/exchange.h`, in the same library, have what only `gamut/1` or only
+`gamut/2` has. Each language is a thin layer over these interfaces, C++
+included.
 
 ![Python (with the command line), MATLAB, Julia, C++, C and Rust each read and write a .gamut file through the C interface of the one C++ core; Fortran is planned.](../assets/languages.svg#only-light)
 ![Python (with the command line), MATLAB, Julia, C++, C and Rust each read and write a .gamut file through the C interface of the one C++ core; Fortran is planned.](../assets/languages-dark.svg#only-dark)
@@ -15,8 +17,8 @@ Each language is a thin layer over these interfaces, C++ included.
 | Python | `ctypes` | the `bijective-gamut` wheel, core included |
 | MATLAB | a MEX gateway | the `Gamut.mltbx` toolbox, core included |
 | Julia | `ccall` | the `GamutFile` package, pointed at a release's core or the wheel's |
-| C++ | [`gamut.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.hpp), a header over `gamut.h` | the core, from a release's `gamut-core` archive or built with CMake |
-| C | `gamut.h` | the core, from a release's `gamut-core` archive or built with CMake |
+| C++ | [`gamut/study.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/study.hpp) and [`gamut/gamut.hpp`](https://github.com/bijective-systems-org/gamut/blob/main/include/gamut/gamut.hpp), headers over the C interface | the core, from a release's `gamut-core` archive or built with CMake |
+| C | the headers themselves | the core, from a release's `gamut-core` archive or built with CMake |
 | Rust | the `bijective-gamut` crate over `bijective-gamut-sys`, the declarations of the C interfaces | the crates, linked to a release's core |
 | Command line | the Python package | `gamut` and `gamut-vtk`, installed with the wheel |
 
@@ -42,29 +44,29 @@ they are part of the file. The [reference](../reference/matlab.md) gives
 each language's spelling of the same calls.
 
 Some conveniences live in one language. Python takes pandas
-tables, imports and exports VTK, and provides the `gamut` command line.
+tables and PyVista meshes, imports and exports VTK, and provides the `gamut` command line.
 Every language reads and writes values in the declared units. The
 application handles any conversion and supplies its own
 model code. The core prepares the inputs, checks the returned arrays
 and writes the results. See [models](../guide/07-models.md).
 
-## Exchanging studies
+## Where the calls are
 
-Gamut 3 reads and writes `gamut/2` through the same core, with a separate
-interface in each language. The calls above still read and write
-`gamut/1`. The [changelog](../reference/changelog.md) lists the API
-changes since Gamut 2.
+Studies of either format are written and read with the same calls in every
+language: create, add runs, print, names, describe, values, reasons and mesh.
+What only one format has stays in an interface of its own.
 
-| Language | `gamut/2` interface |
-|---|---|
-| Python | `gamut.exchange` |
-| MATLAB | the `gamutexchange` package, included in the toolbox |
-| Julia | `GamutFile.Exchange` |
-| C++ | `gamut/exchange.hpp` |
-| C | `gamut/exchange.h` |
-| Rust | `gamut::exchange` |
+| Language | Both formats | Models, predictions and revisions of `gamut/2` |
+|---|---|---|
+| Python | `gamut` | `gamut.exchange` |
+| MATLAB | `gamut` | `gamutexchange`, included in the toolbox |
+| Julia | `GamutFile` | `GamutFile.Exchange` |
+| C++ | `gamut/study.hpp` | `gamut/exchange.hpp` |
+| C | `gamut/study.h` | `gamut/exchange.h` |
+| Rust | `gamut::study` | `gamut::exchange` |
 
-The interfaces do not all offer the same calls. On the command line,
-`gamut info` and `gamut validate` take files of both formats. The other
-`gamut` commands and `gamut-vtk` take `gamut/1` files only. See
-[exchanging studies](../guide/exchange.md).
+The interfaces for `gamut/2` do not all offer the same calls. On the command
+line, `gamut info` and `gamut validate` take files of both formats,
+`gamut repack` takes `gamut/2`, and the other `gamut` commands and `gamut-vtk`
+take `gamut/1`. The [changelog](../reference/changelog.md) lists what changed
+in each version.

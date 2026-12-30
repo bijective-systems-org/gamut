@@ -17,7 +17,7 @@ import numpy as np
 from . import _lib
 from ._lib import GamutError, b, call, file_path
 from ._study import (Study, _axes, _columns, _declare_array, _declare_result, _declared, _label_spec, _precision,
-                     _set_constant, _spec, open as _open)
+                     _set_constant, _spec, open_one as _open)
 
 # --- dictionaries <-> core trees --------------------------------------------
 
@@ -271,8 +271,8 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
     portion_marking), except:
 
     - `parameters`: each needs "lower" and "upper", the range the model
-      was fitted on, as
-      `{"alpha": {"units": "degree", "lower": 0.0, "upper": 10.0}}`.
+      was fitted on, and a "role", "design" unless given, "condition" or "time", as
+      `{"alpha": {"units": "degree", "role": "condition", "lower": 0.0, "upper": 10.0}}`.
       `evaluate` warns (W4) of an input outside it, and evaluates it.
     - `arrays`: likewise, with "lower" and "upper" holding for every value,
       as `{"wall_temperature": {"units": "K", "length": 200, "lower": 250.0,
@@ -342,12 +342,12 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
         if trained_on:
             call("gamut_set_attribute", handle, b("trained_on"), _trained_on(trained_on))
         for name, value in (labels or {}).items():
-            spec = _label_spec(value)
+            spec = _label_spec(name, value)
             cats = _lib.texts(spec.get("categories", []))
             call("gamut_declare_label", handle, b(name), b(spec.get("role", "categorical")),
                  _lib.string_array(cats), len(cats))
         for name, value in (parameters or {}).items():
-            spec = _spec(value, "units")
+            spec = _spec(name, value, "parameter")
             has = "lower" in spec or "upper" in spec
             call("gamut_declare_parameter", handle, b(name), b(spec.get("role", "design")),
                  b(spec.get("units")), _precision(spec.get("dtype")), 1 if has else 0,
@@ -361,9 +361,9 @@ def create_model(path: str, *, writer: str, parameters: Mapping[str, Any] | None
                  _precision(coordinates.get("precision")), int(coordinates.get("axes", 3)),
                  b(coordinates.get("model", "")), b(coordinates.get("output", "")))
         for name, value in (scalars or {}).items():
-            _declare_result(handle, name, _spec(value, "units"), "scalar")
+            _declare_result(handle, name, _spec(name, value, "scalar"), "scalar")
         for name, value in (fields or {}).items():
-            spec = _spec(value, "units")
+            spec = _spec(name, value, "field")
             _declare_result(handle, name, spec, spec.get("at", "node"))
         for name, value in (constants or {}).items():
             _set_constant(handle, name, value)

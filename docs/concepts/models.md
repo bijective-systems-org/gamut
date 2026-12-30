@@ -1,19 +1,24 @@
 # Models
 
-A model file is a Gamut file with no runs. It holds one or more models
-fitted to a study, and declares what they take and what they give: the
-inputs as parameters and arrays, whose bounds are the range the model
-was fitted on, and labels; the results as scalars and fields, each naming the model
-and the output that computes it; the mesh its fields live on; and the
-study's constants.
+A model file holds the model's interface and any stored parameters. It has
+no runs. In both formats an application supplies the evaluator. To follow
+a `gamut/2` model from an experiment to a prediction, start with
+[Comparing a model with measurements](../guide/compare.md).
+
+## Model files in gamut/1
+
+In `gamut/1`, a model file declares the inputs, their bounds, labels,
+constants and the mesh for any fields. Each result names the model
+and the output that computes it.
 
 ```console
 $ gamut info lift_model.gamut
-lift_model.gamut: model file
-  parameters  alpha [degree] 0 to 10
-  results     cl [1]
+Model 'lift_model.gamut' (gamut/1)
+  rows        none; evaluate computes the results for the inputs given
+  inputs      alpha  degree  one per row, condition from 0 to 10
+  results     cl     1       one per row
   model       fit: example.polynomial reading alpha
-  trained on  ...
+  trained on...
   file        ... kB
 ```
 
@@ -39,13 +44,13 @@ through the [C functions](../reference/c-and-cpp.md).
 ## Evaluating
 
 Evaluating a model file on a table of inputs gives a data file with a row
-per input: the inputs as parameters, arrays and labels, the constants, the mesh,
+per input: the inputs and labels, the constants, the mesh,
 and every result filled by its model. It is an ordinary study, read with
 the same calls as any other, and it records the model file it came from.
 
 An input outside the range a model was fitted on is evaluated, with a
 warning (W4); refusing it is the caller's choice. The answer keeps the
-model's bounds on its parameters, so `outside` can say which rows lie
+model's bounds on its inputs, so `outside` can say which rows lie
 outside them and by how much. The bounds are a box, a range per input
 and per value of an array: an input inside every range may still be
 unlike anything the model was fitted on, and the bounds do not say so.
@@ -64,9 +69,11 @@ calculation.
 ## Model contracts in gamut/2
 
 A `gamut/2` model contract also holds a model's type, inputs and numbers,
-never code. Its inputs can be scalars, arrays, categories and fields on a
-fixed support. An application prepares a request for chosen rows of a
+never code. Its inputs can be scalars, arrays, categories and fields. A model
+can also take or
+[compute a shape](../guide/exchange.md#ask-a-model-for-a-prediction).
+An application prepares a request for chosen rows of a
 study, computes the answers, and the core checks them against the
 contract and publishes a prediction. The prediction records the model and
-study the application declares it came from. See
-[exchanging studies](../guide/exchange.md).
+study the application declares it came from. The calls are
+in `gamut.exchange` ([models and predictions](../guide/exchange.md)).

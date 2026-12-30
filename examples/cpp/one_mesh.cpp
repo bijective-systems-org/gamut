@@ -8,9 +8,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 
-#include <gamut/gamut.hpp>
+#include <gamut/study.hpp>
 
 constexpr int n_theta = 48, n_r = 12, n_nodes = n_theta * n_r, n_cells = n_theta * (n_r - 1);
 const double pi = std::acos(-1.0);
@@ -28,48 +29,46 @@ std::vector<double> solve(double gamma) {
 }
 
 int main() {
-  std::vector<double> points;                       // nodes x 2, around each ring first
-  for (int k = 0; k < n_nodes; ++k) {
+  gamut::Mesh ring;
+  ring.dimensions = 2;
+  for (int k = 0; k < n_nodes; ++k) {               // around each ring first
     t[k] = 2 * pi * (k % n_theta) / n_theta;
     r[k] = std::pow(6.0, double(k / n_theta) / (n_r - 1));
-    points.insert(points.end(), {r[k] * std::cos(t[k]), r[k] * std::sin(t[k])});
+    ring.points.insert(ring.points.end(), {r[k] * std::cos(t[k]), r[k] * std::sin(t[k])});
   }
-  gamut::Cells cells;                               // VTK quadrilaterals
-  cells.offsets.push_back(0);
+  ring.cell_offsets.push_back(0);
   for (int c = 0; c < n_cells; ++c) {
     const int64_t a = c, b = c - c % n_theta + (c + 1) % n_theta;
-    cells.types.push_back(9);
-    cells.connectivity.insert(cells.connectivity.end(), {a, b, b + n_theta, a + n_theta});
-    cells.offsets.push_back(4 * (c + 1));
+    ring.celltypes.push_back(9);                    // VTK type 9, a quadrilateral
+    ring.cell_connectivity.insert(ring.cell_connectivity.end(), {a, b, b + n_theta, a + n_theta});
+    ring.cell_offsets.push_back(4 * (c + 1));
   }
-  std::vector<int64_t> surface(n_nodes, 0);          // 1 ("wall") on the first ring
-  std::fill(surface.begin(), surface.begin() + n_theta, 1);
+  std::vector<std::string> surface(n_nodes, "field");
+  std::fill(surface.begin(), surface.begin() + n_theta, "wall");  // the first ring is the wall
 
-  auto study = gamut::create("cylinder.gamut", "example sweep", "shared", "fixed");
-  study.declare_coordinates("m", 2);
-  study.declare_parameter("gamma", "design", "m2 s-1");
-  study.declare_mesh_label("surface", "node", {"field", "wall"});
-  study.declare_field("cp", "node", "1");
-  study.set_mesh(points, cells, {{"surface", surface}});
+  ring.point_data["surface"] = surface;
+  auto sweep = gamut::create_study("cylinder.gamut");
+  sweep.set("source", "example sweep");
+  sweep.input("gamma", {{"units", "m2 s-1"}, {"role", "condition"}});
+  sweep.result("cp", {{"units", "1"}, {"at", "node"}});
+  sweep.mesh_label("surface", {{"at", "node"}, {"categories", {"field", "wall"}}});
+  sweep.mesh("mesh", "m");
   for (double gamma = 0.0; gamma < 3.75; gamma += 0.5)
-    study.add_run({{"gamma", gamma}}, {{"cp", solve(gamma)}});
-  study.close();
+    sweep.add_run({{"gamma", gamma}, {"cp", solve(gamma)}}, ring);
+  sweep.close();
 
-  study = gamut::open("cylinder.gamut", "a");
-  study.add_run({{"gamma", 4.0}}, {{"cp", solve(4.0)}});
-  study.close();
+  sweep = gamut::add_to_study("cylinder.gamut");
+  sweep.add_run({{"gamma", 4.0}, {"cp", solve(4.0)}});
+  sweep.close();
 
-  study = gamut::open("cylinder.gamut");
-  std::printf("%s mesh, %lld runs, %lld nodes\n", study.type().c_str(), (long long)study.row_count(),
-              (long long)study.get_points().shape[0]);
-  const auto names = study.categories("surface");
-  // The code that means "wall" is its place in the table.
-  const int64_t wall = std::find(names.begin(), names.end(), "wall") - names.begin();
+  const auto study = gamut::open_study("cylinder.gamut");
+  std::printf("%lld runs, %lld nodes\n",
+              (long long)study.n_rows(), (long long)*study.describe("mesh").n_points);
   std::vector<int64_t> on_wall;
-  const auto label = study.get_mesh_label("surface");
-  for (int64_t k = 0; k < int64_t(label.size()); ++k)
-    if (label[size_t(k)] == wall) on_wall.push_back(k);
-  const auto block = study.get_field("cp", gamut::all, on_wall);  // runs x wall nodes
+  const auto zone = study.values<std::string>("surface");
+  for (size_t k = 0; k < zone.size(); ++k)
+    if (zone[k] == "wall") on_wall.push_back(int64_t(k));
+  const auto block = study.values("cp", gamut::nodes(on_wall));   // runs x wall nodes
   std::printf("lowest cp on the wall, by run:");
   for (int64_t run = 0; run < block.shape[0]; ++run) {
     double lowest = block(run, 0);
@@ -77,8 +76,7 @@ int main() {
     std::printf(" %.2f", lowest);
   }
   std::printf("\n");
-  const auto top = study.get_field("cp", gamut::all, {12});       // node 12, the top, in every run
   std::printf("cp at the top of the cylinder, run by run:");
-  for (double v : top) std::printf(" %.2f", v);
+  for (const double v : study.values("cp", gamut::node(12))) std::printf(" %.2f", v);   // the top, in every run
   std::printf("\n");
 }

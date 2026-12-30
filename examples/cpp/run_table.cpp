@@ -6,41 +6,45 @@
 //   c++ -std=c++17 run_table.cpp -I<prefix>/include -L<prefix>/lib -lgamut3 -o run_table
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 
-#include <gamut/gamut.hpp>
+#include <gamut/study.hpp>
 
 int main() {
-  auto study = gamut::create("polar.gamut", "example sweep");
-  study.declare_parameter("mach", "condition", "1");
-  study.declare_parameter("alpha", "condition", "degree");
-  study.declare_label("status", "status", {"converged", "failed"});
-  study.declare_scalar("cl", "1");
-  study.declare_scalar("cd", "1");
-  study.set_constant("reference_area", 12.5, "m2");
-  study.set_attribute("title", "Wing A polar");
+  auto polar = gamut::create_study("polar.gamut");
+  polar.set("source", "example sweep");
+  polar.set("title", "Wing A polar");
+  polar.input("mach", {{"units", "1"}, {"role", "condition"}});
+  polar.input("alpha", {{"units", "degree"}, {"role", "condition"}});
+  polar.label("status", {{"role", "status"}, {"categories", {"converged", "failed"}}});
+  polar.result("cl", "1");
+  polar.result("cd", "1");
+  polar.constant("reference_area", 12.5, "m2");
   for (const double mach : {0.6, 0.7, 0.8}) {
     for (int alpha = -2; alpha <= 8; alpha += 2) {
       const double cl = 0.11 * alpha / std::sqrt(1 - mach * mach);  // stand-in for a solver
       const double cd = 0.008 + 0.04 * cl * cl;
-      const bool failed = mach == 0.8 && alpha == 8;
-      study.add_run({{"mach", mach}, {"alpha", double(alpha)},
-                     {"status", failed ? "failed" : "converged"},
-                     {"cl", failed ? NAN : cl}, {"cd", failed ? NAN : cd}});
+      if (mach == 0.8 && alpha == 8)
+        polar.add_run({{"mach", mach}, {"alpha", alpha}, {"status", "failed"}, {"cl", "failed"}, {"cd", "failed"}});
+      else
+        polar.add_run({{"mach", mach}, {"alpha", alpha}, {"status", "converged"}, {"cl", cl}, {"cd", cd}});
     }
   }
-  study.close();
+  polar.close();
 
-  study = gamut::open("polar.gamut");
-  std::printf("%lld runs; %s\n", (long long)study.row_count(), study.describe()["title"].c_str());
-  const std::vector<double> cl = study.get_scalar("cl", study.select("mach == 0.7"));
+  const auto study = gamut::open_study("polar.gamut");
+  std::printf("%lld runs; %s\n", (long long)study.n_rows(), study.describe().title.c_str());
+  const auto mach = study.values("mach"), alpha = study.values("alpha");
+  std::vector<int64_t> at_07;                                    // the rows at Mach 0.7
+  for (size_t row = 0; row < mach.size(); ++row)
+    if (mach[row] == 0.7) at_07.push_back(int64_t(row));
   std::printf("lift at Mach 0.7:");
-  for (const double v : cl) std::printf(" %.3f", v);
+  for (const double v : study.values("cl", gamut::rows(at_07))) std::printf(" %.3f", v);
   std::printf("\n");
-  const auto failed = study.select("status == failed");
-  const double mach = study.get_parameter<double>("mach", failed)[0];
-  const double alpha = study.get_parameter<double>("alpha", failed)[0];
-  std::printf("failed: Mach %.1f, alpha %g degree\n", mach, alpha);
-  std::printf("reference area: %g %s\n", study.get_constant<double>("reference_area"),
-              study.describe("reference_area")["units"].c_str());
+  const auto status = study.values<std::string>("status");
+  for (size_t row = 0; row < status.size(); ++row)
+    if (status[row] == "failed") std::printf("failed: Mach %.1f, alpha %g degree\n", mach[row], alpha[row]);
+  std::printf("reference area: %g %s\n", study.values("reference_area")[0],
+              study.describe("reference_area").units.c_str());
 }

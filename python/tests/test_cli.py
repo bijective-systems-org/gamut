@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import errno
 import json
+import re
 import os
 import signal
 import subprocess
@@ -64,7 +65,8 @@ def test_build_info_validate_get(tmp_path, capsys):
     assert [p["name"] for p in info["parameters"]] == ["alpha", "mach"]
     assert info["labels"][0]["counts"] == {"converged": 3, "failed": 1}
     code, text, err = run(capsys, "info", target)
-    assert "shared mesh, 4 runs" in text and "p [Pa] at nodes" in text
+    assert re.search(r"  rows +4, IDs 0, 1, 2, 3\n", text) and re.search(r" p +Pa +at the nodes of the mesh", text)
+    assert re.search(r"  meshes +mesh +m +.*, 6 points, 2 cells\n", text) and re.search(r"status +one per row, status: 3 converged, 1 failed\n", text)
     assert "---- portion marking ----\nExample marking\n---- end of portion marking ----" in text
     assert err == ""                       # shown in the output, not again on stderr
 
@@ -434,6 +436,230 @@ def test_rows_of_a_model_file_are_a_usage_error(tmp_path, capsys):
     assert not (tmp_path / "sub.gamut").exists()
 
 
+def _part(path, row, member, *, units="Pa", marking="Design team", offset=0, notes=None):
+    # Each job's only member has local category code zero.
+    with gamut.create(path, format="gamut/2", source="solver", portion_marking=marking, notes=notes,
+                      labels={"member": {"role": "group"}},
+                      meshes={"wing": {"units": "m", "varies": "points", "group": "member"}},
+                      results={"p": {"at": "node", "units": units}}) as study:
+        points = np.array([[offset, 0., 0.], [offset, 1., 0.]])
+        study.add_run({"member": member, "p": [float(offset), np.nan]},
+                      row_id=row, mesh=gamut.Mesh(points))
+    with gamut.open(path) as study:
+        return study.describe()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_append_explains_an_absent_result_in_either_file(tmp_path, capsys, reverse):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for path, row in ((a, 1), (b, 3)):
+        angle = {"role": "condition", "units": "degree"}
+        with gamut.create(path, inputs={"angle": angle}, results={"lift": "N"} if path == a else {}) as s:
+            s.add_run({"angle": float(row), **({"lift": 9.0} if path == a else {})}, row_id=row)
+    dst, src = (b, a) if reverse else (a, b)
+    code, report, _ = run(capsys, "append", str(dst), str(src), "--json")
+    problem = json.loads(report)["problems"][0]
+    assert code == 2 and problem["rule"] == "R3" and problem["path"] == "quantity/lift"
+    assert ("missing from the base" if reverse else "missing from the batch") in problem["message"]
+    assert "--fill-missing-results" in problem["message"] and "unspecified" in problem["message"]
+
+
+def test_append_fills_only_absent_result_columns_on_request(tmp_path, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    for path, row, name in ((a, 1, "lift"), (b, 3, "drag")):
+        with gamut.create(path, results={name: "N"}) as study:
+            study.add_run({name: float(row)}, row_id=row)
+    code, _, _ = run(capsys, "append", str(a), str(b))
+    assert code == 2
+    code, report, _ = run(capsys, "append", str(a), str(b), "--fill-missing-results", "--strict", "--json")
+    assert code == 0 and json.loads(report)["rows"] == 1
+    lines = json.loads(report)["remarks"]
+    assert len(lines) == 2 and 'base lacks "drag"' in lines[0] and 'batch lacks "lift"' in lines[1]
+    assert all(f'base "{a}", batch "{b}"' in line for line in lines)
+    with gamut.open(a) as study:
+        assert study.reasons("lift").tolist() == ["", "unspecified"]
+        assert study.reasons("drag").tolist() == ["unspecified", ""]
+
+
+def test_append_reports_members_still_without_runs(tmp_path, capsys):
+    dst, src = tmp_path / "first.nc", tmp_path / "second.nc"
+    for path, row, name, members in ((dst, 2, "b", ["c", "a", "b"]), (src, 5, "a", ["a", "b", "c"])):
+        with gamut.create(path, labels={"member": {"role": "group", "categories": members}},
+                          meshes={"wing": {"units": "m", "varies": "points", "group": "member"}}) as study:
+            study.add_run({"member": name}, row_id=row, mesh=gamut.Mesh(np.array([[float(row), 0.]])))
+    with gamut.open(dst) as study:
+        assert study.describe("member").without_rows == ["c", "a"]
+    original = src.read_bytes()
+    assert run(capsys, "append", str(dst), str(src), "--strict")[0] == 0
+    assert src.read_bytes() == original
+    assert "group: a and b; without rows: c" in run(capsys, "info", str(dst))[1]
+    with gamut.open(dst) as joined:
+        assert joined.values("member").tolist() == ["b", "a"]
+        assert joined.describe("member").without_rows == ["c"]
+        assert joined.describe("wing").n_shapes == 2
+
+
+def test_append_parallel_studies(tmp_path, capsys):
+    dst, a, b = (tmp_path / name for name in ("family.gamut", "second.nc", "third"))
+    big = 2**53 + 1
+    first = _part(dst, 42, "root")
+    second = _part(a, big, "tip", offset=4)
+    third = _part(b, 7, "mid", offset=2)
+    originals = a.read_bytes(), b.read_bytes()
+    before = dst.read_bytes()
+    code, out, err = run(capsys, "append", str(dst), str(a), str(b), "--strict")
+    assert code == 2 and 'neither file describes "p"' in out + err
+    assert dst.read_bytes() == before
+    code, out, err = run(capsys, "append", str(dst), str(a), str(b), "--json")
+    assert code == 0, (out, err)
+    report = json.loads(out)
+    lines = report.pop("remarks")
+    assert report == {"appended": str(dst), "rows": 2}
+    assert len(lines) == 2
+    for line, path in zip(lines, (a, b)):
+        assert str(path) in line and 'neither file describes "p"' in line
+    assert (a.read_bytes(), b.read_bytes()) == originals
+    assert gamut.validate(dst).ok
+    with gamut.open(dst) as joined:
+        assert joined.row_ids.tolist() == [42, big, 7]
+        assert joined.values("member").tolist() == ["root", "tip", "mid"]
+        for row, expected in [(42, 0), (big, 4), (7, 2)]:
+            assert joined.mesh("wing", row_id=row).points[0, 0] == expected
+        assert joined.values("p")[:, 0].tolist() == [0, 4, 2]
+        assert joined.reasons("p")[:, 1].tolist() == ["unspecified"] * 3
+        info = joined.describe()
+        assert info.file_id == first.file_id and info.version_id != first.version_id
+        assert (info.revision, info.parent_revision) == (2, 1)
+        assert info.ancestor_version_ids == [first.version_id]
+        assert info.added_version_ids == [third.version_id, second.version_id]
+        assert info.portion_marking == "Design team"
+    with gamut.exchange.open_study(dst) as study:
+        assert study.text("ancestor_row_counts") == "1"
+    doc = json.loads(run(capsys, "info", str(dst), "--json")[1])
+    assert doc["ancestor_version_ids"] == info.ancestor_version_ids
+    assert doc["ancestor_row_counts"] == list(info.ancestor_row_counts) == [1]
+    assert doc["added_version_ids"] == info.added_version_ids
+    assert "computed_from_version_id" not in doc
+
+
+@pytest.mark.parametrize("suffix", [".appending", ".appending-1234abcd"])
+@pytest.mark.parametrize("fmt", ["gamut/1", "gamut/2"])
+def test_append_preserves_a_source_named_like_session_files(tmp_path, capsys, suffix, fmt):
+    dst = tmp_path / "family.gamut"
+    src = dst.with_name(dst.name + suffix)
+    for row, path in enumerate((dst, src)):
+        with gamut.create(path, format=fmt, results={"p": "Pa"}) as study:
+            study.add_run({"p": float(row)}, **({"row_id": row} if fmt == "gamut/2" else {}))
+    before = dst.read_bytes(), src.read_bytes()
+    code, out, err = run(capsys, "append", str(dst), str(src))
+    assert (dst.read_bytes(), src.read_bytes()) == before
+    assert code == 2 and "rename" in err, (out, err)
+
+
+@pytest.mark.parametrize("problem, rule", [("row", "R4"), ("units", "R3"), ("member", "R3"),
+                                         ("note", "R2"), ("marking", "R2"), ("unfinished", ""), ("legacy", "E1")])
+def test_append_refuses_the_whole_batch(tmp_path, capsys, problem, rule):
+    dst, a, b = (tmp_path / name for name in ("family.gamut", "a.gamut", "b.gamut"))
+    notes = {"spacing": "coarse"} if problem == "note" else None
+    _part(dst, 0, "root", notes=notes)
+    _part(a, 1, "tip", offset=1, notes=notes)
+    if problem == "legacy":
+        with gamut.create(b, format="gamut/1", results={"p": "Pa"}) as study:
+            study.add_run({"p": 1.})
+    else:
+        _part(b, 1 if problem == "row" else 2, "tip" if problem == "member" else "mid",
+              offset=2, units="K" if problem == "units" else "Pa",
+              marking=None if problem == "marking" else "Design team",
+              notes={"spacing": "fine"} if notes else None)
+    if problem == "unfinished":
+        (tmp_path / "b.gamut.unfinished").write_bytes(b"pending")
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    code, out, _ = run(capsys, "append", str(dst), str(a), str(b), "--json")
+    assert code == (1 if problem == "legacy" else 2)
+    error = json.loads(out)["problems"][0]
+    assert error["rule"] == rule and "source 2 of 2" in error["message"]
+    if problem == "row":
+        message = error["message"]
+        assert 'row ID 1 is in the base (member="tip") and in the batch (member="mid")' in message
+        assert "include it only once" in message and "new ID only for a different observation" in message
+    if problem == "marking":
+        assert "--marking-from destination" in error["message"] and "--marking-from source:N" in error["message"]
+        assert "marking_from" not in error["message"]
+    if problem == "note":
+        assert error["path"] == "keyed_note/spacing"
+        assert '"fine"' in error["message"] and '"coarse"' in error["message"]
+        assert error["message"].index("files belong together") < error["message"].index("Give the note")
+        assert "Python" in error["message"] and "create_revision" in error["message"]
+    if problem == "units":
+        assert "--fill-missing-results" not in error["message"]
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+@pytest.mark.parametrize("option,choice,expected", [("--marking", "Shared", "Shared"),
+                                                  ("--marking-from", "destination", "Original"),
+                                                  ("--marking-from", "source:2", "Later")])
+def test_append_selects_a_marking_for_all_sources(tmp_path, capsys, option, choice, expected):
+    dst, a, b = (tmp_path / name for name in ("family.gamut", "a.gamut", "b.gamut"))
+    _part(dst, 0, "root", marking="Original")
+    _part(a, 1, "tip", offset=1, marking=None)
+    _part(b, 2, "mid", offset=2, marking="Later")
+    before = dst.read_bytes(), a.read_bytes(), b.read_bytes()
+    code, out, _ = run(capsys, "append", str(dst), str(b), "--json")
+    message = json.loads(out)["problems"][0]["message"]
+    assert code == 2 and "--marking-from source" in message and "source:N" not in message
+    assert dst.read_bytes() == before[0] and b.read_bytes() == before[2]
+    for selected in ("source", "source:0", "source:1", "source:3", "batch", ""):
+        code, out, err = run(capsys, "append", str(dst), str(a), str(b), "--marking-from", selected)
+        assert "marking_from" not in out + err
+        assert code == 2 and (dst.read_bytes(), a.read_bytes(), b.read_bytes()) == before
+    code, out, err = run(capsys, "append", str(dst), str(a), str(b), option, choice, "--json")
+    assert code == 0 and json.loads(out)["rows"] == 2, err
+    with gamut.open(dst) as joined:
+        assert joined.describe().portion_marking == expected
+        assert joined.row_ids.tolist() == [0, 1, 2]
+    assert (a.read_bytes(), b.read_bytes()) == before[1:]
+
+
+@pytest.mark.parametrize("invalid", ["  ", None])
+def test_append_names_the_source_of_an_invalid_marking(tmp_path, capsys, invalid):
+    dst, a, b = (tmp_path / name for name in ("dst", "a", "b"))
+    _part(dst, 0, "root")
+    _part(a, 1, "tip", offset=1)
+    _part(b, 2, "mid", offset=2, marking=invalid)
+    before = dst.read_bytes(), a.read_bytes(), b.read_bytes()
+    code, out, _ = run(capsys, "append", str(dst), str(a), str(b), "--marking-from", "source:2", "--json")
+    problem, = json.loads(out)["problems"]
+    assert code == 2 and problem["rule"] == "R2" and "source 2 of 2" in problem["message"]
+    assert (dst.read_bytes(), a.read_bytes(), b.read_bytes()) == before
+
+
+def test_append_rejects_a_blank_choice_even_when_markings_agree(tmp_path, capsys):
+    a, b = tmp_path / "a", tmp_path / "b"
+    _part(a, 0, "root")
+    _part(b, 1, "tip", offset=1)
+    before = a.read_bytes(), b.read_bytes()
+    for option, expected in (("--marking", "nonblank"), ("--marking-from", "destination")):
+        code, out, _ = run(capsys, "append", str(a), str(b), option, "", "--json")
+        assert code == 2 and expected in json.loads(out)["problems"][0]["message"]
+        assert (a.read_bytes(), b.read_bytes()) == before
+
+
+def test_append_keeps_recovery_files_and_refuses_ambiguous_choices(tmp_path, capsys):
+    dst, src = tmp_path / "a.gamut", tmp_path / "b.gamut"
+    _part(dst, 1, "a")
+    _part(src, 2, "b")
+    doc = tmp_path / "rows.json"
+    doc.write_text("{}")
+    before = dst.read_bytes()
+    for args in [(src, "--marking", "Other", "--marking-from", "destination"), (doc,), (src, src), (dst,)]:
+        code, out, _ = run(capsys, "append", str(dst), *map(str, args), "--json")
+        assert code == 2 and json.loads(out)["problems"]
+        assert dst.read_bytes() == before
+    log = tmp_path / "a.gamut.unfinished"
+    log.write_bytes(b"pending")
+    code, _, err = run(capsys, "append", str(dst), str(src))
+    assert code == 2 and "unfinished" in err
+    assert dst.read_bytes() == before and log.read_bytes() == b"pending"
 
 
 def test_appending_files_that_do_not_fit_together_is_a_usage_error(tmp_path, capsys):
@@ -444,6 +670,8 @@ def test_appending_files_that_do_not_fit_together_is_a_usage_error(tmp_path, cap
         s.add_runs({"x": [2.0], "y": [3.0]})
     code, out, _ = run(capsys, "append", a, b, "--json")
     assert code == 2 and "only in the source" in json.loads(out)["problems"][0]["message"], out
+    code, out, _ = run(capsys, "append", a, b, "--marking-from", "source", "--json")
+    assert code == 2 and "gamut/2" in json.loads(out)["problems"][0]["message"]
 
 
 
@@ -526,9 +754,10 @@ def test_info_names_a_point_cloud_and_marks_the_generalisation_group(tmp_path, c
         s.add_runs({"shape": ["a", "b"], "split": ["train", "test"]}, fields={"p": np.zeros((2, 1500))})
     code, out, _ = run(capsys, "info", p)
     assert code == 0
-    assert "  mesh        1500 nodes, point cloud, fixed" in out
-    assert "  labels      shape (group; generalisation group): 1 a, 1 b" in out
-    assert "  labels      split (split): 1 train, 1 test" in out
+    assert re.search(r"  meshes +mesh +m +the same in every row, 1500 points\n", out)
+    assert re.search(r"  labels +shape +one per row, group: 1 a, 1 b\n", out)
+    assert "  grouping  by shape for generalisation tests\n" in out
+    assert re.search(r"\n +split +one per row, split: 1 train, 1 test\n", out)
     assert out.rstrip().endswith(" kB")          # thousands of bytes: kB, not KB
 
 
@@ -550,7 +779,7 @@ def test_arrays_are_built_appended_described_and_read(tmp_path, capsys):
     assert run(capsys, "build", str(tmp_path / "doc.json"), "-o", out_file)[0] == 0
     assert run(capsys, "append", out_file, str(tmp_path / "doc.json"))[0] == 0
     code, out, _ = run(capsys, "info", out_file)
-    assert code == 0 and "  arrays      wall [K] (3 values) 300 to 320" in out
+    assert code == 0 and re.search(r" wall +K +3 per row, condition.*; values 300 to 320\n", out)
     code, out, _ = run(capsys, "info", out_file, "--json")
     entry = json.loads(out)["arrays"][0]
     assert (entry["name"], entry["role"], entry["length"], entry["range"]) == ("wall", "condition", 3, [300, 320])
@@ -577,7 +806,7 @@ def test_info_shows_a_files_text_as_the_core_shows_a_marking(tmp_path, capsys):
         s.add_runs({"mach": [0.3], "case": [HOSTILE], "cl": [0.1]})
     code, out, _ = run(capsys, "info", str(path))
     assert code == 0
-    assert "case (categorical): 1 a\ufffd[2Jb\ufffdc\ufffdd\ne\ufffdf" in out
+    assert re.search("case +one per row, categorical: 1 a\ufffd\\[2Jb\ufffdc\ufffdd\ne\ufffdf", out)
     assert not any(c in out for c in RAW)
 
 
@@ -1064,7 +1293,7 @@ import os, signal, sys
 from gamut import cli, _files
 done = _files.call
 def interrupted(*args):
-    if args[0] == "gamut_append":
+    if args[0] == "gamut_append_files_with":
         os.kill(os.getpid(), signal.SIGINT)
     done(*args)
     if args[0] == "gamut_extract":
@@ -1143,10 +1372,11 @@ def test_info_gives_ranges_with_the_digits_they_have(tmp_path, capsys):
                     "t": [1735084801.25, 1735084900], "a": [0.1 + 0.2, 1e-7], "w": [[2**53 + 1, 0], [1, 2]],
                     "y": [1.0, 2.0], "y_hi": [1.0, 2.0]})
     _, out, _ = run(capsys, "info", p)
-    for shown in ("seed [1] 20260101 to 20260131", "id [1] 9007199254740993 to 9007199254740995", "p [Pa] 101325.6,",
-                  "t [s] 1735084801.25 to 1735084900", "a [1] 1e-07 to 0.3,", "w [1] (2 values) 0 to 9007199254740993",
-                  "99.999999% quantile"):
-        assert shown in out
+    for name, shown in (("seed", "20260101 to 20260131"), ("id", "9007199254740993 to 9007199254740995"),
+                        ("p", "101325.6"), ("t", "1735084801.25 to 1735084900"), ("a", "1e-07 to 0.3"),
+                        ("w", "0 to 9007199254740993")):
+        assert re.search(rf" {name} .*; values {re.escape(shown)}\n", out), (name, out)
+    assert "quantile 0.99999999 of y" in out
     doc = json.loads(run(capsys, "info", p, "--json")[1])
     ranges = {x["name"]: x["range"] for x in doc["parameters"] + doc["arrays"]}
     assert ranges["id"] == [2**53 + 1, 2**53 + 3] and ranges["w"] == [0, 2**53 + 1]
@@ -1157,7 +1387,8 @@ def test_info_gives_ranges_with_the_digits_they_have(tmp_path, capsys):
                             scalars={"y": {"units": "1", "model": "m", "output": "y"}}) as f:
         f.add_model("m", Stored("t.data", {"k": 1}), ["x", "n"])
     _, out, _ = run(capsys, "info", m)
-    assert "x [K] 299.99999 to 300.0000001" in out and "n [1] 2 to 20260131" in out
+    assert re.search(r"x +K +one per row, design from 299.99999 to 300.0000001\n", out)
+    assert re.search(r"n +1 +one per row, design from 2 to 20260131, int64\n", out)
 
 
 def test_names_may_stand_on_both_sides_of_an_option(tmp_path, capsys):
@@ -1260,7 +1491,7 @@ def test_an_interrupted_append_of_a_document_says_the_runs_were_added(tmp_path, 
         assert ("2 rows were already added" in err) is (runs == 3) and err.count("already") <= 1, err
 
     # A build leaves no file, so it does not say that the file has the runs.
-    (tmp_path / "d.json").write_text(json.dumps({"writer": "t", "parameters": {"a": "1"}, "runs": "r.csv"}))
+    (tmp_path / "d.json").write_text(json.dumps({"writer": "t", "parameters": {"a": {"units": "1", "role": "design"}}, "runs": "r.csv"}))
     monkeypatch.setattr(_study, "call", interrupted("gamut_batch_commit"))
     code, _, err = run(capsys, "build", str(tmp_path / "d.json"), "-o", str(tmp_path / "new.gamut"))
     assert code == 130 and err.strip() == "interrupted" and not (tmp_path / "new.gamut").exists()
@@ -1282,7 +1513,7 @@ def test_a_report_goes_to_any_object_that_can_be_written_to(tmp_path, monkeypatc
             raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(sys, "stdout", Writes())
-    assert cli.main(["info", p]) == 0 and "table, 1 run" in sys.stdout.text
+    assert cli.main(["info", p]) == 0 and "  rows      1, ID 0\n" in sys.stdout.text
     monkeypatch.setattr(sys, "stdout", Refuses())
     with pytest.raises(SystemExit):
         cli.main(["info", p])
@@ -1315,8 +1546,8 @@ def test_info_names_what_a_smaller_file_still_holds(tmp_path, capsys):
         s.add_runs({"a": [1.0, 2.0], "y": np.array([1.0, 2.0], "f4"), "customer": ["Alpha", "Beta Ltd"]})
     assert run(capsys, "get", p, "--where", "customer == Alpha", "-o", part)[0] == 0
     out = run(capsys, "info", part)[1]
-    assert "customer (categorical): 1 Alpha; without runs: Beta Ltd\n" in out
-    assert "notes       contact" in out and "private     deck" in out and "y [1] float32" in out
+    assert re.search(r"customer +one per row, categorical: 1 Alpha; without rows: Beta Ltd\n", out)
+    assert "  notes     contact: Beta Ltd\n" in out and "  private   deck\n" in out and re.search(r"y +1 +one per row, float32\n", out)
     doc = json.loads(run(capsys, "info", part, "--json")[1])
     assert doc["notes"] == {"contact": "Beta Ltd"} and doc["private_records"] == ["deck"]
 
@@ -1326,7 +1557,8 @@ def test_info_cuts_a_long_list_of_names_without_runs(tmp_path, capsys):
     with gamut.create(p, writer="t", parameters={"a": "1"},
                       labels={"c": {"role": "categorical", "categories": [f"n{i}" for i in range(9)]}}) as s:
         s.add_run({"a": 1.0, "c": "n0"})
-    assert "c (categorical): 1 n0; without runs: n1, n2, n3, n4, n5, n6 and 2 more\n" in run(capsys, "info", p)[1]
+    assert re.search(r"c +one per row, categorical: 1 n0; without rows: n1, n2, n3, n4, n5, n6 and 2 more\n",
+                     run(capsys, "info", p)[1])
 
 
 @pytest.mark.parametrize("out", ["o.csv", "o.gamut"])
@@ -1384,3 +1616,25 @@ def test_append_takes_a_study_file_whatever_its_suffix(tmp_path, capsys):
     (tmp_path / "doc.json").write_text("{")
     code, _, err = run(capsys, "append", dst, str(tmp_path / "doc.json"))
     assert code == 1 and "is not JSON at line 1" in err
+
+
+def test_a_document_that_does_not_say_what_is_built(tmp_path, capsys):
+    (tmp_path / "r.csv").write_text("a,b,c\n1,2,3\n")
+    (tmp_path / "d.json").write_text(json.dumps({
+        "writer": "t", "parameters": {"a": "1", "b": {"units": "1"}, "c": {"units": "1", "role": "condition"}}, "runs": "r.csv"}))
+    code, _, err = run(capsys, "build", str(tmp_path / "d.json"), "-o", str(tmp_path / "s.gamut"))
+    assert code == 0 and 'note: a, b: no role is given, so it is "design"' in err
+
+
+def test_appending_a_document_says_what_the_file_does_not_take(tmp_path, capsys):
+    (tmp_path / "r.csv").write_text("a,cl\n1,2\n")
+    doc = {"writer": "t", "parameters": {"a": {"units": "1", "role": "design"}}, "scalars": {"cl": "1"}, "runs": "r.csv"}
+    p, d = str(tmp_path / "s.gamut"), tmp_path / "d.json"
+    d.write_text(json.dumps({**doc, "title": "first", "source": "A"}))
+    assert run(capsys, "build", str(d), "-o", p)[0] == 0
+    d.write_text(json.dumps({**doc, "title": "second", "source": "B"}))
+    code, _, err = run(capsys, "append", p, str(d))
+    assert code == 0 and "which has its own or none: title, source" in err and "no source" not in err
+    d.write_text(json.dumps(doc))
+    code, _, err = run(capsys, "append", p, str(d))
+    assert code == 0 and 'the document has no source, and its runs now stand under that of' in err and '"A"' in err

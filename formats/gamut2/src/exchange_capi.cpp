@@ -14,11 +14,20 @@
 #include <vector>
 
 #include "capi_common.hpp"
+#include "copy.hpp"
 #include "exchange_capi.hpp"
+#include "frames.hpp"
+#include "handles.hpp"
 #include "identify.hpp"
 #include "notice.hpp"
 #include "publish.hpp"
+#include "repack.hpp"
+#include "results.hpp"
 #include "revision.hpp"
+#include "run_log.hpp"
+#include "spool.hpp"
+#include "storage.hpp"
+#include "stored.hpp"
 #include "study.hpp"
 #include "types.hpp"
 
@@ -34,10 +43,31 @@ using gamut_core::internal::hdf5_mutex;
 using gamut_core::internal::Lock;
 using namespace gamut_core::exchange::capi;
 
-void room(std::size_t have, std::size_t most, const char* what) {
-  if (have >= most) {
+// Prepare the entire list before publication. On success only the
+// ownership of the handle changes. No state belongs to the options.
+class JoinReport {
+ public:
+  explicit JoinReport(gamut_strings** out) : out_(out) {
+    if (out_) *out_ = nullptr;
+  }
+  std::vector<std::string>* prepare() {
+    if (!out_) return nullptr;
+    list_ = std::make_unique<gamut_strings>();
+    return &list_->items;
+  }
+  void deliver() noexcept {
+    if (out_) *out_ = list_.release();
+  }
+
+ private:
+  gamut_strings** out_;
+  std::unique_ptr<gamut_strings> list_;
+};
+
+void room(const ex::Study& study, std::size_t have, std::size_t most, const char* what) {
+  if (study.version == ex::Version::V3_0 && have >= most) {
     throw Error("X11", std::string("the study already holds ") + std::to_string(have) + " " +
-                           what + ", the most gamut/2 takes");
+                           what + ", the most an unmarked gamut/2 file holds");
   }
 }
 
@@ -80,7 +110,7 @@ ex::QuantitySupply declare_quantity(const ex::Study& study, const char* name, co
                                     const char* support, std::vector<std::string> axes,
                                     DType dtype = DType::Float64,
                                     std::optional<ex::Association> at = {}) {
-  room(study.quantities.size(), ex::kMaxQuantities, "quantities");
+  room(study, study.quantities.size(), ex::kMaxQuantities, "quantities");
   ex::Quantity q;
   q.name = text_in(name, kMaxInputBytes, "the name");
   q.units = text_in(units, kMaxInputBytes, "the units");
@@ -144,8 +174,8 @@ void add_quantity_to(ex::Study& study, const char* name, const char* units, cons
                      std::optional<ex::Association> at = {}) {
   ex::QuantitySupply supply =
       declare_quantity(study, name, units, support, std::move(axes), ex::value_dtype<T>(), at);
-  const std::size_t n = count_in(n_values, ex::kMaxValues, "values");
-  const std::size_t n_codes = count_in(n_reasons, ex::kMaxValues, "reason codes");
+  const std::size_t n = count_in(n_values, limit(study, ex::kMaxValues), "values");
+  const std::size_t n_codes = count_in(n_reasons, limit(study, ex::kMaxValues), "reason codes");
   supply.check_whole(n, n_codes);
   check_pointers(values, n, reasons, n_codes);
   supply.append(values, n, n_codes == 0 ? nullptr : reasons);
@@ -176,11 +206,11 @@ std::string optional_text_in(const char* part, const char* what) {
 }
 
 std::size_t missing_in(const ex::Quantity& q) {
-  std::size_t n = 0;
-  for (const std::uint8_t code : q.reasons) {
-    if (code != ex::kPresent) ++n;
-  }
-  return n;
+  std::size_t missing = 0;
+  q.reasons.each_block([&](std::size_t, const std::uint8_t* codes, std::size_t n) {
+    for (std::size_t k = 0; k < n; ++k) missing += codes[k] != ex::kPresent ? 1 : 0;
+  });
+  return missing;
 }
 
 // Values are never read without their reasons when `missing` of those read
@@ -210,13 +240,16 @@ std::vector<ex::Span> spans_in(const gamut_exchange_span* spans, int64_t n) {
 
 // Room for one more axis of n positions, decided before they are copied.
 void axis_room(const ex::Study& study, int64_t n, std::size_t most, const char* what) {
-  room(study.axes.size(), ex::kMaxAxes, "axes");
+  room(study, study.axes.size(), ex::kMaxAxes, "axes");
   piece_room(study, ex::Piece::Axis, n, most, what);
 }
 
 void add_axis_to(ex::Study& study, ex::Axis a) {
   ex::check_unused(study, a.name, ex::axis_path(a.name));
   ex::check_axis(a);
+  if (study.version == ex::Version::V3_0) {
+    ex::check_unmarked_labels(a.labels, ex::axis_path(a.name));
+  }
   study.axes.push_back(std::move(a));
 }
 
@@ -228,13 +261,64 @@ const ex::Support& fixed_support_at(const gamut_exchange* s, int64_t index, cons
   return sup;
 }
 
+// Where one instance of a support is in its arrays. A fixed support is one
+// instance, whatever its ID; `points` counts sites.
+struct Instance {
+  const ex::Support* from = nullptr;   // the support to read it from
+  ex::Segment sites, cells, refs;
+  std::size_t points = 0;
+};
+
+Instance instance_of(const ex::Study& study, const ex::Support& s, int64_t id) {
+  Instance out;
+  out.from = &s;
+  out.sites.count = s.site_ids.size();
+  if (s.cells) out.cells.count = s.cells->ids.size();
+  need(!s.position_fields(),
+       ex::support_path(s.name) + " has no instances; its positions are fields. "
+                                  "gamut_exchange_row_positions gives those of a row");
+  if (!s.fixed()) {
+    const auto at = std::find(s.instance_ids.begin(), s.instance_ids.end(), id);
+    if (at == s.instance_ids.end()) {
+      throw Error("X13", ex::support_path(s.name) + " has no instance ID " + std::to_string(id),
+                  ex::support_path(s.name));
+    }
+    const auto k = static_cast<std::size_t>(at - s.instance_ids.begin());
+    if (s.moving()) {
+      out.points = k * s.site_ids.size();
+    } else {
+      out.sites = ex::instance_sites(s, k);
+      out.points = out.sites.first;
+      if (s.cells) out.cells = ex::instance_cells(s, k);
+      if (study.stored) out.from = &study.stored->instance_source(s.name, k);
+    }
+  }
+  if (s.cells) {
+    int64_t ends[2] = {0, 0};
+    out.from->cells->offsets.read(out.cells.first, 1, &ends[0]);
+    out.from->cells->offsets.read(out.cells.first + out.cells.count, 1, &ends[1]);
+    out.refs = {static_cast<std::size_t>(ends[0]), static_cast<std::size_t>(ends[1] - ends[0])};
+  }
+  return out;
+}
+
 // A changing support for a call that describes its catalog or selection.
 const ex::Support& changing_support_at(const gamut_exchange* s, int64_t index, const char* call) {
   const ex::Support& sup = at_index(study_of(s).supports, index, "support");
   need(!sup.moving(), "\"" + sup.name + "\" has moving sites; use gamut_exchange_moving_support");
+  need(!sup.position_fields(), "\"" + sup.name + "\" takes its positions from fields; use "
+                                   "gamut_exchange_row_positions");
   need(sup.changing(), "\"" + sup.name + "\" is a fixed support; " + call +
                            " describes a changing support only, and "
                            "gamut_exchange_support_sites reads a fixed one");
+  return sup;
+}
+
+// A support whose positions are fields.
+const ex::Support& position_support_at(const gamut_exchange* s, int64_t index, const char* call) {
+  const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+  need(sup.position_fields(), ex::support_path(sup.name) + " is a " + ex::support_kind_name(sup) +
+                                  " support; " + call + " describes one whose positions are fields");
   return sup;
 }
 
@@ -266,6 +350,26 @@ const ex::Quantity& row_quantity_at(const gamut_exchange* s, int64_t index, cons
   return q;
 }
 
+// What the object `name` of `study` tells people, whatever it is.
+template <class S>
+auto shown_slot(S& study, const std::string& name) -> decltype(&study.axes.front().shown) {
+  decltype(&study.axes.front().shown) found = nullptr;
+  const auto look = [&](auto& items) {
+    for (auto& item : items) {
+      if (item.name == name) found = &item.shown;
+    }
+  };
+  look(study.supports);
+  look(study.axes);
+  look(study.quantities);
+  look(study.correspondences);
+  look(study.labels);
+  look(study.mesh_labels);
+  look(study.frames);
+  need(found != nullptr, "the study has nothing named \"" + name + "\"");
+  return found;
+}
+
 // The caller's outputs of a block, shared by every block call.
 struct BlockOut {
   int64_t* extents;
@@ -286,20 +390,26 @@ struct BlockCount {
 // Decide every requested output before writing any. A shape or count
 // alone needs no values buffer.
 BlockCount check_block_out(const ex::Quantity& q, const ex::Block& block, const BlockOut& o,
-                           DType dtype) {
+                           DType dtype, bool stored) {
   if (o.values != nullptr && dtype != q.values.dtype()) {
     throw Error("", q.name + " is stored as " + dtype_name(q.values.dtype()) + ", and was asked for as " +
                         dtype_name(dtype) + "; read it in its stored type");
   }
   BlockCount c;
-  // Within the quantity's own values, so within kMaxValues.
   c.values = static_cast<std::size_t>(block.shape.size.values());
+  if (stored) {
+    // The missing values are counted as they are read.
+    fits(o.extents, o.extents_capacity, block.shape.dims.size(), "the extents");
+    fits(o.values, o.values_capacity, c.values, "the values");
+    fits(o.reasons, o.reasons_capacity, c.values, "the reason codes");
+    return c;
+  }
   if (!q.reasons.empty() &&
       (o.n_missing != nullptr || (o.values != nullptr && o.reasons == nullptr))) {
+    ex::Window<std::uint8_t> window(q.reasons);
     block.each_run([&](std::size_t from, std::size_t run) {
-      for (std::size_t k = from; k < from + run; ++k) {
-        if (q.reasons[k] != ex::kPresent) ++c.missing;
-      }
+      const std::uint8_t* codes = window.at(from, run);
+      for (std::size_t k = 0; k < run; ++k) c.missing += codes[k] != ex::kPresent ? 1 : 0;
     });
   }
   coupled(q, o.values, o.reasons, c.missing);
@@ -309,7 +419,8 @@ BlockCount check_block_out(const ex::Quantity& q, const ex::Block& block, const 
   return c;
 }
 
-// Writes what check_block_out decided; nothing here throws.
+// Writes what check_block_out decided. Only values that a study being built
+// has in its file can fail to be read; then no value is left.
 void write_block(const ex::Quantity& q, const ex::Block& block, const BlockCount& c,
                  const BlockOut& o) {
   if (o.extents != nullptr) {
@@ -320,25 +431,53 @@ void write_block(const ex::Quantity& q, const ex::Block& block, const BlockCount
   put(o.n_values, count_of(c.values));
   put(o.n_missing, count_of(c.missing));
   if (o.values == nullptr && o.reasons == nullptr) return;
-  auto* out = static_cast<unsigned char*>(o.values);
-  const std::size_t width = gamut_core::dtype_size(q.values.dtype());
-  const auto* data = q.values.visit([](const auto& v) {
-    return reinterpret_cast<const unsigned char*>(v.data());
-  });
-  std::size_t to = 0;
-  block.each_run([&](std::size_t from, std::size_t run) {
-    if (o.values != nullptr) {
-      std::memcpy(out + to * width, data + from * width, run * width);
+  q.values.visit([&](const auto& values) {
+    using T = typename std::decay_t<decltype(values)>::value_type;
+    T* out = static_cast<T*>(o.values);
+    ex::Window<T> window(values);
+    ex::Window<std::uint8_t> codes(q.reasons);
+    std::size_t to = 0;
+    try {
+      block.each_run([&](std::size_t from, std::size_t run) {
+        if (out != nullptr) std::copy_n(window.at(from, run), run, out + to);
+        if (o.reasons != nullptr) {
+          if (q.reasons.empty()) {
+            std::memset(o.reasons + to, ex::kPresent, run);
+          } else {
+            std::copy_n(codes.at(from, run), run, o.reasons + to);
+          }
+        }
+        to += run;
+      });
+    } catch (...) {
+      if (out != nullptr) std::fill(out, out + c.values, ex::no_value<T>());
+      throw;
     }
-    if (o.reasons != nullptr) {
-      if (q.reasons.empty()) {
-        std::memset(o.reasons + to, ex::kPresent, run);
-      } else {
-        std::memcpy(o.reasons + to, q.reasons.data() + from, run);
-      }
-    }
-    to += run;
   });
+}
+
+// The block of `q` for the caller, from memory or from the study's file.
+void block_out(const ex::Study& study, const ex::Quantity& q, const ex::Block& block,
+               const BlockOut& o, DType dtype) {
+  const bool stored = study.stored != nullptr;
+  BlockCount c = check_block_out(q, block, o, dtype, stored);
+  if (stored) {
+    const bool wants = o.values != nullptr || o.reasons != nullptr;
+    if (wants || (o.n_missing != nullptr && !q.reasons.empty())) {
+      q.values.visit([&](const auto& values) {
+        using T = typename std::decay_t<decltype(values)>::value_type;
+        c.missing = study.stored->read_block(
+            q, block, static_cast<T*>(o.values), o.reasons,
+            [&](std::size_t missing) { coupled(q, o.values, o.reasons, missing); });
+      });
+    }
+    BlockOut rest = o;
+    rest.values = nullptr;
+    rest.reasons = nullptr;
+    write_block(q, block, c, rest);
+    return;
+  }
+  write_block(q, block, c, o);
 }
 
 const ex::Axis& axis_of(const gamut_exchange* s, int64_t index, ex::AxisKind kind) {
@@ -385,7 +524,9 @@ void label_codes_out(const Label& l, int dtype, void* codes, int64_t capacity, i
   } else {
     // The core checked every code against the declared width.
     auto* out = static_cast<std::int32_t*>(codes);
-    for (std::size_t r = 0; r < n; ++r) out[r] = static_cast<std::int32_t>(l.codes[r]);
+    l.codes.each_block([&](std::size_t first, const std::int64_t* from, std::size_t count) {
+      for (std::size_t r = 0; r < count; ++r) out[first + r] = static_cast<std::int32_t>(from[r]);
+    });
   }
 }
 
@@ -462,7 +603,7 @@ int read_block(ex::Association expected, const gamut_exchange* s, int64_t index,
     } else {
       ex::check_changing(study, q, text_in(support, kMaxInputBytes, "the support"), expected);
     }
-    const std::size_t n = count_in(n_rows, ex::kMaxRows, "row IDs");
+    const std::size_t n = count_in(n_rows, limit(study, ex::kMaxRows), "row IDs");
     // Samples leave only with the boundaries of the rows they were read for.
     need(!support || (values == nullptr && reasons == nullptr) ||
              (row_offsets != nullptr && (n == 0 || instance_ids != nullptr)),
@@ -471,11 +612,11 @@ int read_block(ex::Association expected, const gamut_exchange* s, int64_t index,
     fits(instance_ids, ids_capacity, n, "the instance IDs");
     fits(row_offsets, offsets_capacity, n + 1, "the row offsets");
     const ex::Block block =
-        ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),
+        ex::select_block(study, q, rows_in(study, row_ids, n_rows),
                          spans_in(spans, n_spans));
     const BlockOut o{extents, extents_capacity, values,   values_capacity,
                      reasons, reasons_capacity, n_values, n_missing};
-    write_block(q, block, check_block_out(q, block, o, type), o);
+    block_out(study, q, block, o, type);
     if (support == nullptr) return 0;
     // The offsets and IDs of the block's own segments, in its row order.
     array_out(block.instance_ids, instance_ids, ids_capacity, "the instance IDs");
@@ -499,8 +640,9 @@ namespace gamut_core {
 namespace exchange {
 namespace capi {
 
-KeyedNotes notes_in(const gamut_exchange_note* notes, int64_t count) {
-  const auto size = count_in(count, kMaxKeyedNotes, "public notes");
+KeyedNotes notes_in(const gamut_exchange_note* notes, int64_t count, Version version) {
+  const auto size = count_in(
+      count, version == Version::V3_0 ? kMaxKeyedNotes : kMaxMarkedNotes, "public notes");
   need(notes || !size, "the notes pointer is NULL");
   KeyedNotes result;
   std::size_t bytes = 0;
@@ -521,7 +663,7 @@ KeyedNotes notes_in(const gamut_exchange_note* notes, int64_t count) {
     }
     count_note_bytes(bytes, key, value);
   }
-  check_keyed_notes(result);
+  check_keyed_notes(result, version);
   return result;
 }
 
@@ -579,6 +721,99 @@ int gamut_exchange_identify(const char* path, int* reader, gamut_error* err) {
   }
 }
 
+int gamut_exchange_options_new(gamut_exchange_options** out, gamut_error* err) {
+  try {
+    clear(err);
+    need(out != nullptr, "out is NULL");
+    *out = new gamut_exchange_options;
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+void gamut_exchange_options_release(gamut_exchange_options* o) { delete o; }
+
+int gamut_append_files_with(const char* dst_path, const char* const* src_paths, int64_t count,
+                            const gamut_exchange_options* options, int64_t* rows_added, gamut_strings** remarks,
+                            gamut_error* err) {
+  JoinReport report(remarks);
+  const gamut_core::internal::DeliverNotices notices;
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    need(count >= 0 && (count == 0 || src_paths != nullptr), "src_paths holds count source paths");
+    if (options) {
+      need(!options->version && !options->level && !options->memory && !options->as_read &&
+               !options->use_model_constants && options->stated.texts.empty() &&
+               options->stated.notes.empty(),
+           "append takes only marking, marking_from, strict and fill_missing_results. To change notes or descriptive text, use create_revision");
+    }
+    std::vector<std::string> paths;
+    for (int64_t k = 0; k < count; ++k) paths.push_back(text_in(src_paths[k], kMaxPathBytes, "the source path"));
+    const auto n = gamut_core::internal::append_files_with(text_in(dst_path, kMaxPathBytes, "the destination path"),
+                                                           paths, options ? options->stated : ex::Stated{},
+                                                           options && options->strict, report.prepare());
+    report.deliver();
+    put(rows_added, n);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_options_set(gamut_exchange_options* o, const char* key, const char* value,
+                               gamut_error* err) {
+  try {
+    clear(err);
+    need(o != nullptr, "the options are NULL");
+    const std::string name = text_in(key, ex::kMaxNameBytes, "the option");
+    set_option(*o, name, text_in(value, ex::kMaxTextBytes, name.c_str()));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_options_set_notes(gamut_exchange_options* o, const gamut_exchange_note* notes,
+                                     int64_t count, gamut_error* err) {
+  try {
+    clear(err);
+    need(o != nullptr, "the options are NULL");
+    o->stated.notes = notes_in(notes, count, ex::kLatest);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_validate(gamut_exchange* s, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    const ex::Study& study = study_of(static_cast<const gamut_exchange*>(s));
+    if (study.stored) {
+      study.stored->check_all();
+    } else {
+      ex::validate(study);
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_checked(const gamut_exchange* s, int* all, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    put(all, !study.stored || study.stored->all_checked() ? 1 : 0);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_new(gamut_exchange** out, gamut_error* err) {
   try {
     clear(err);
@@ -590,7 +825,12 @@ int gamut_exchange_new(gamut_exchange** out, gamut_error* err) {
   }
 }
 
-void gamut_exchange_release(gamut_exchange* s) { delete s; }
+void gamut_exchange_release(gamut_exchange* s) {
+  if (s == nullptr) return;
+  // It may close a file.
+  const Lock lock(hdf5_mutex());
+  delete s;
+}
 
 int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* value,
                             gamut_error* err) {
@@ -598,11 +838,15 @@ int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* valu
     clear(err);
     ex::Study& study = buildable(s);
     ex::Metadata next = study.metadata;
-    auto* slot = text_slot(next, text_in(key, ex::kMaxNameBytes, "the key"));
-    if (value == nullptr) {
-      slot->reset();
+    const std::string given = text_in(key, ex::kMaxNameBytes, "the key");
+    std::optional<std::string> text;
+    if (value != nullptr) text = text_in(value, kMaxInputBytes, "the value");
+    if (given == kDerivedFromKey) {
+      next.derived_from = text ? ex::split_names(*text) : std::vector<std::string>();
+    } else if (given == kTrainedOnKey) {
+      next.trained_on = text ? ex::split_names(*text) : std::vector<std::string>();
     } else {
-      *slot = text_in(value, kMaxInputBytes, "the value");
+      *text_slot(next, given) = std::move(text);
     }
     ex::check_metadata(next);
     study.metadata = std::move(next);
@@ -612,12 +856,60 @@ int gamut_exchange_set_text(gamut_exchange* s, const char* key, const char* valu
   }
 }
 
+namespace {
+
+int set_shown(gamut_exchange* s, const char* name, const char* value, std::string ex::Shown::*part,
+              const std::string& what, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    const std::string given = value ? text_in(value, kMaxInputBytes, ("the " + what).c_str()) : "";
+    need(value == nullptr || !given.empty(), "the " + what + " is empty; NULL removes it");
+    const std::string named = text_in(name, kMaxInputBytes, "the name");
+    ex::Shown* slot = shown_slot(study, named);
+    ex::Shown next = *slot;
+    next.*part = given;
+    ex::check_shown(next, named);
+    *slot = std::move(next);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int shown_out(const gamut_exchange* s, const char* name, char* value, size_t size, size_t* length,
+              int* present, std::string ex::Shown::*part, const char* what, gamut_error* err) {
+  try {
+    clear(err);
+    const std::string& given =
+        shown_slot(study_of(s), text_in(name, kMaxInputBytes, "the name"))->*part;
+    if (!given.empty()) text_out(given, value, size, what);
+    put(length, given.size());
+    put(present, given.empty() ? 0 : 1);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+}  // namespace
+
+int gamut_exchange_set_long_name(gamut_exchange* s, const char* name, const char* long_name,
+                                    gamut_error* err) {
+  return set_shown(s, name, long_name, &ex::Shown::name, "long name", err);
+}
+
+int gamut_exchange_set_description(gamut_exchange* s, const char* name, const char* description,
+                                   gamut_error* err) {
+  return set_shown(s, name, description, &ex::Shown::description, "description", err);
+}
+
 int gamut_exchange_set_notes(gamut_exchange* s, const gamut_exchange_note* notes,
                              int64_t count, gamut_error* err) {
   try {
     clear(err);
     ex::Study& study = buildable(s);
-    study.metadata.keyed_notes = notes_in(notes, count);
+    study.metadata.keyed_notes = notes_in(notes, count, study.version);
     return 0;
   } catch (...) {
     return fail(err);
@@ -668,8 +960,8 @@ int gamut_exchange_set_rows(gamut_exchange* s, const int64_t* ids, int64_t n, ga
   try {
     clear(err);
     ex::Study& study = buildable(s);
-    ex::check_replacement_rows(study, count_in(n, ex::kMaxRows, "row IDs"));
-    std::vector<std::int64_t> rows = array_in(ids, n, ex::kMaxRows, "row IDs");
+    ex::check_replacement_rows(study, count_in(n, limit(study, ex::kMaxRows), "row IDs"));
+    std::vector<std::int64_t> rows = array_in(ids, n, limit(study, ex::kMaxRows), "row IDs");
     ex::check_rows(rows);
     study.rows = std::move(rows);
     return 0;
@@ -692,17 +984,48 @@ int gamut_exchange_add_support_nd(
   try {
     clear(err);
     ex::Study& study = buildable(s);
-    room(study.supports.size(), ex::kMaxSupports, "supports");
+    room(study, study.supports.size(), ex::kMaxSupports, "supports");
     ex::Support sup;
     sup.name = text_in(name, kMaxInputBytes, "the name");
     sup.units = text_in(units, kMaxInputBytes, "the units");
-    const auto count = count_in(n_sites, ex::kMaxSites, "site IDs");
+    const auto count = count_in(n_sites, limit(study, ex::kMaxSites), "site IDs");
     sup.dimensions = count_in(dimensions, SIZE_MAX, "dimensions");
-    ex::check_site_counts(count, count_in(n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates"),
+    ex::check_site_counts(count, count_in(n_point_values, limit(study, ex::kMaxDimensions * ex::kMaxSites), "coordinates"),
                           ex::support_path(sup.name), sup.dimensions);
     ex::check_bytes_with(study, ex::Piece::Support, count, sup.dimensions);
-    sup.site_ids = array_in(site_ids, n_sites, ex::kMaxSites, "site IDs");
-    sup.points = array_in(points, n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates");
+    sup.site_ids = array_in(site_ids, n_sites, limit(study, ex::kMaxSites), "site IDs");
+    sup.points = array_in(points, n_point_values, limit(study, ex::kMaxDimensions * ex::kMaxSites), "coordinates");
+    ex::check_unused(study, sup.name, ex::support_path(sup.name));
+    ex::check_support(sup);
+    study.supports.push_back(std::move(sup));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_position_field_support(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* site_ids, int64_t n_sites, const double* reference_points,
+    int64_t n_point_values, const char* vector, gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    ex::Support sup;
+    sup.kind = ex::SupportKind::PositionFields;
+    sup.name = text_in(name, kMaxInputBytes, "the name");
+    if (study.version == ex::Version::V3_0) ex::check_unmarked_kind(sup);
+    sup.units = text_in(units, kMaxInputBytes, "the units");
+    sup.position_vector = text_in(vector, kMaxInputBytes, "the vector");
+    sup.dimensions = count_in(dimensions, SIZE_MAX, "dimensions");
+    sup.reference = reference_points != nullptr;
+    need(sup.reference || n_point_values == 0,
+         "the reference points are NULL and counted; pass NULL and 0 for no reference shape");
+    sup.site_ids = array_in(site_ids, n_sites, limit(study, ex::kMaxSites), "site IDs");
+    if (sup.reference) {
+      sup.points = array_in(reference_points, n_point_values,
+                            limit(study, ex::kMaxDimensions * ex::kMaxSites), "coordinates");
+    }
     ex::check_unused(study, sup.name, ex::support_path(sup.name));
     ex::check_support(sup);
     study.supports.push_back(std::move(sup));
@@ -720,16 +1043,16 @@ int gamut_exchange_set_cells(
     clear(err);
     ex::Study& study = buildable(s);
     const auto name = text_in(support, kMaxInputBytes, "the support");
-    const auto count = count_in(n_cells, ex::kMaxSites, "cell IDs");
-    const auto refs = count_in(n_node_ids, ex::kMaxValues, "cell node IDs");
-    ex::check_cell_counts(count, count_in(n_types, ex::kMaxSites, "cell types"),
-                          count_in(n_offsets, ex::kMaxSites + 1, "cell offsets"),
+    const auto count = count_in(n_cells, limit(study, ex::kMaxSites), "cell IDs");
+    const auto refs = count_in(n_node_ids, limit(study, ex::kMaxValues), "cell node IDs");
+    ex::check_cell_counts(count, count_in(n_types, limit(study, ex::kMaxSites), "cell types"),
+                          count_in(n_offsets, limit(study, ex::kMaxSites + 1), "cell offsets"),
                           refs, ex::support_path(name));
     ex::check_cell_bytes_with(study, count, refs);
-    ex::set_cells(study, name, {array_in(cell_ids, n_cells, ex::kMaxSites, "cell IDs"),
-                                array_in(types, n_types, ex::kMaxSites, "cell types"),
-                                array_in(offsets, n_offsets, ex::kMaxSites + 1, "cell offsets"),
-                                array_in(node_ids, n_node_ids, ex::kMaxValues, "cell node IDs")});
+    ex::set_cells(study, name, {array_in(cell_ids, n_cells, limit(study, ex::kMaxSites), "cell IDs"),
+                                array_in(types, n_types, limit(study, ex::kMaxSites), "cell types"),
+                                array_in(offsets, n_offsets, limit(study, ex::kMaxSites + 1), "cell offsets"),
+                                array_in(node_ids, n_node_ids, limit(study, ex::kMaxValues), "cell node IDs")});
     return 0;
   } catch (...) {
     return fail(err);
@@ -746,18 +1069,18 @@ int gamut_exchange_set_changing_cells(
     ex::Study& study = buildable(s);
     const auto name = text_in(support, kMaxInputBytes, "the support");
     const ex::ChangingCellCounts counts{
-        count_in(n_cells, ex::kMaxSites, "cell IDs"),
-        count_in(n_types, ex::kMaxSites, "cell types"),
-        count_in(n_offsets, ex::kMaxSites + 1, "cell offsets"),
-        count_in(n_node_ids, ex::kMaxValues, "cell node IDs"),
-        count_in(n_boundaries, ex::kMaxSites + 1, "instance boundaries")};
+        count_in(n_cells, limit(study, ex::kMaxSites), "cell IDs"),
+        count_in(n_types, limit(study, ex::kMaxSites), "cell types"),
+        count_in(n_offsets, limit(study, ex::kMaxSites + 1), "cell offsets"),
+        count_in(n_node_ids, limit(study, ex::kMaxValues), "cell node IDs"),
+        count_in(n_boundaries, limit(study, ex::kMaxSites + 1), "instance boundaries")};
     ex::check_changing_cell_bytes_with(study, name, counts);
     ex::set_changing_cells(
-        study, name, {array_in(cell_ids, n_cells, ex::kMaxSites, "cell IDs"),
-                      array_in(types, n_types, ex::kMaxSites, "cell types"),
-                      array_in(offsets, n_offsets, ex::kMaxSites + 1, "cell offsets"),
-                      array_in(node_ids, n_node_ids, ex::kMaxValues, "cell node IDs"),
-                      array_in(instance_offsets, n_boundaries, ex::kMaxSites + 1,
+        study, name, {array_in(cell_ids, n_cells, limit(study, ex::kMaxSites), "cell IDs"),
+                      array_in(types, n_types, limit(study, ex::kMaxSites), "cell types"),
+                      array_in(offsets, n_offsets, limit(study, ex::kMaxSites + 1), "cell offsets"),
+                      array_in(node_ids, n_node_ids, limit(study, ex::kMaxValues), "cell node IDs"),
+                      array_in(instance_offsets, n_boundaries, limit(study, ex::kMaxSites + 1),
                                "instance boundaries")});
     return 0;
   } catch (...) {
@@ -775,22 +1098,22 @@ int gamut_exchange_add_moving_support(
     ex::Study& study = buildable(s);
     ex::Support sup;
     sup.kind = ex::SupportKind::Moving;
-    room(study.supports.size(), ex::kMaxSupports, "supports");
+    room(study, study.supports.size(), ex::kMaxSupports, "supports");
     sup.name = text_in(name, kMaxInputBytes, "the name");
     sup.units = text_in(units, kMaxInputBytes, "the units");
     sup.group = link_in(group);
     sup.dimensions = count_in(dimensions, SIZE_MAX, "dimensions");
     // Check the whole shape and the study budget before touching a buffer.
-    const ex::MovingCounts counts{count_in(n_instances, ex::kMaxSites, "instance IDs"),
-                                  count_in(n_sites, ex::kMaxSites, "site IDs"),
-                                  count_in(n_selectors, ex::kMaxRows, "selectors"),
-                                  count_in(n_point_values, ex::kMaxValues, "coordinates"),
+    const ex::MovingCounts counts{count_in(n_instances, limit(study, ex::kMaxSites), "instance IDs"),
+                                  count_in(n_sites, limit(study, ex::kMaxSites), "site IDs"),
+                                  count_in(n_selectors, limit(study, ex::kMaxRows), "selectors"),
+                                  count_in(n_point_values, limit(study, ex::kMaxValues), "coordinates"),
                                   sup.dimensions};
     ex::check_moving_bytes_with(study, counts, ex::support_path(sup.name));
-    sup.instance_ids = array_in(instance_ids, n_instances, ex::kMaxSites, "instance IDs");
-    sup.site_ids = array_in(site_ids, n_sites, ex::kMaxSites, "site IDs");
-    sup.points = array_in(points, n_point_values, ex::kMaxValues, "coordinates");
-    sup.selectors = array_in(selectors, n_selectors, ex::kMaxRows, "selectors");
+    sup.instance_ids = array_in(instance_ids, n_instances, limit(study, ex::kMaxSites), "instance IDs");
+    sup.site_ids = array_in(site_ids, n_sites, limit(study, ex::kMaxSites), "site IDs");
+    sup.points = array_in(points, n_point_values, limit(study, ex::kMaxValues), "coordinates");
+    sup.selectors = array_in(selectors, n_selectors, limit(study, ex::kMaxRows), "selectors");
     ex::add_moving_support(study, std::move(sup));
     return 0;
   } catch (...) {
@@ -828,29 +1151,157 @@ int gamut_exchange_add_changing_support_with_group(
   try {
     clear(err);
     ex::Study& study = buildable(s);
-    room(study.supports.size(), ex::kMaxSupports, "supports");
+    room(study, study.supports.size(), ex::kMaxSupports, "supports");
     std::string sup_name = text_in(name, kMaxInputBytes, "the name");
     std::string sup_units = text_in(units, kMaxInputBytes, "the units");
     const std::string path = ex::support_path(sup_name);
     ex::check_unused(study, sup_name, path);
     // Every length, and the bytes they make with the derived row offsets,
     // before any array is read.
-    const ex::CatalogCounts c{count_in(n_instances, ex::kMaxSites, "instance IDs"),
-                              count_in(n_geometry, ex::kMaxSites + 1, "geometry offsets"),
-                              count_in(n_sites, ex::kMaxSites, "site IDs"),
-                              count_in(n_selectors, ex::kMaxRows, "selectors"),
+    const ex::CatalogCounts c{count_in(n_instances, limit(study, ex::kMaxSites), "instance IDs"),
+                              count_in(n_geometry, limit(study, ex::kMaxSites + 1), "geometry offsets"),
+                              count_in(n_sites, limit(study, ex::kMaxSites), "site IDs"),
+                              count_in(n_selectors, limit(study, ex::kMaxRows), "selectors"),
                               count_in(dimensions, SIZE_MAX, "dimensions")};
-    ex::check_site_counts(c.sites, count_in(n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates"),
+    ex::check_site_counts(c.sites, count_in(n_point_values, limit(study, ex::kMaxDimensions * ex::kMaxSites), "coordinates"),
                           path, c.dimensions);
     ex::check_catalog_bytes_with(study, c, path);
     ex::Support sup = ex::changing_support(
         std::move(sup_name), std::move(sup_units),
-        array_in(instance_ids, n_instances, ex::kMaxSites, "instance IDs"),
-        array_in(geometry, n_geometry, ex::kMaxSites + 1, "geometry offsets"),
-        array_in(site_ids, n_sites, ex::kMaxSites, "site IDs"),
-        array_in(points, n_point_values, ex::kMaxDimensions * ex::kMaxSites, "coordinates"),
-        array_in(selectors, n_selectors, ex::kMaxRows, "selectors"), c.dimensions, link_in(group));
+        array_in(instance_ids, n_instances, limit(study, ex::kMaxSites), "instance IDs"),
+        array_in(geometry, n_geometry, limit(study, ex::kMaxSites + 1), "geometry offsets"),
+        array_in(site_ids, n_sites, limit(study, ex::kMaxSites), "site IDs"),
+        array_in(points, n_point_values, limit(study, ex::kMaxDimensions * ex::kMaxSites), "coordinates"),
+        array_in(selectors, n_selectors, limit(study, ex::kMaxRows), "selectors"), c.dimensions, link_in(group));
     ex::add_changing_support(study, std::move(sup));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_begin_moving_support(gamut_exchange* s, const char* name, const char* units,
+                                        int64_t dimensions, const int64_t* instance_ids,
+                                        int64_t n_instances, const int64_t* site_ids,
+                                        int64_t n_sites, const int64_t* selectors,
+                                        int64_t n_selectors, const char* group,
+                                        gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    room(study, study.supports.size(), ex::kMaxSupports, "supports");
+    ex::Support sup;
+    sup.kind = ex::SupportKind::Moving;
+    sup.name = text_in(name, kMaxInputBytes, "the name");
+    sup.units = text_in(units, kMaxInputBytes, "the units");
+    sup.group = link_in(group);
+    sup.dimensions = count_in(dimensions, SIZE_MAX, "dimensions");
+    const std::size_t sites = limit(study, ex::kMaxSites);
+    sup.instance_ids = array_in(instance_ids, n_instances, sites, "instance IDs");
+    sup.site_ids = array_in(site_ids, n_sites, sites, "site IDs");
+    sup.selectors = array_in(selectors, n_selectors, limit(study, ex::kMaxRows), "selectors");
+    s->geometry.emplace(study, std::move(sup), 0);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_begin_changing_support(
+    gamut_exchange* s, const char* name, const char* units, int64_t dimensions,
+    const int64_t* instance_ids, int64_t n_instances, const int64_t* site_offsets,
+    int64_t n_site_offsets, const int64_t* cell_offsets, int64_t n_cell_offsets,
+    int64_t n_node_ids, const int64_t* selectors, int64_t n_selectors, const char* group,
+    gamut_error* err) {
+  try {
+    clear(err);
+    ex::Study& study = buildable(s);
+    room(study, study.supports.size(), ex::kMaxSupports, "supports");
+    ex::Support sup;
+    sup.kind = ex::SupportKind::Changing;
+    sup.name = text_in(name, kMaxInputBytes, "the name");
+    sup.units = text_in(units, kMaxInputBytes, "the units");
+    sup.group = link_in(group);
+    sup.dimensions = count_in(dimensions, SIZE_MAX, "dimensions");
+    const std::size_t most = limit(study, ex::kMaxSites);
+    sup.instance_ids = array_in(instance_ids, n_instances, most, "instance IDs");
+    sup.geometry = array_in(site_offsets, n_site_offsets, most + 1, "site offsets");
+    if (cell_offsets != nullptr || n_cell_offsets != 0) {
+      sup.cells.emplace();
+      sup.cells->instance_offsets = array_in(cell_offsets, n_cell_offsets, most + 1, "cell offsets");
+    }
+    const std::size_t refs = count_in(n_node_ids, limit(study, ex::kMaxValues), "cell node IDs");
+    need(sup.cells || refs == 0, "node IDs are declared without cells");
+    sup.selectors = array_in(selectors, n_selectors, limit(study, ex::kMaxRows), "selectors");
+    s->geometry.emplace(study, std::move(sup), refs);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_write_instance(gamut_exchange* s, int64_t instance_id, const int64_t* site_ids,
+                                  int64_t n_sites, const double* points, int64_t n_point_values,
+                                  const int64_t* cell_ids, const uint8_t* types, int64_t n_cells,
+                                  const int64_t* offsets, int64_t n_offsets,
+                                  const int64_t* node_ids, int64_t n_node_ids, gamut_error* err) {
+  try {
+    clear(err);
+    ex::GeometrySupply& supply = geometry_of(s);
+    const auto given = [](const void* p, int64_t n, const char* what) {
+      const std::size_t count = count_in(n, kAnyCount, what);
+      need(count == 0 || p != nullptr, std::string("the pointer to the ") + what + " is NULL");
+      return count;
+    };
+    ex::InstancePart part;
+    part.sites = given(site_ids, n_sites, "site IDs");
+    part.coordinates = given(points, n_point_values, "coordinates");
+    part.cells = given(cell_ids, n_cells, "cell IDs");
+    given(types, n_cells, "cell types");
+    part.n_offsets = given(offsets, n_offsets, "cell offsets");
+    part.refs = given(node_ids, n_node_ids, "cell node IDs");
+    part.site_ids = site_ids;
+    part.points = points;
+    part.cell_ids = cell_ids;
+    part.types = types;
+    part.offsets = offsets;
+    part.node_ids = node_ids;
+    supply.append(instance_id, part);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_write_no_instance(gamut_exchange* s, int64_t instance_id, int reason,
+                                     gamut_error* err) {
+  try {
+    clear(err);
+    need(reason >= 0 && reason <= 255, "reason " + std::to_string(reason) + " is no reason code");
+    geometry_of(s).append_none(instance_id, static_cast<std::uint8_t>(reason));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_finish_support(gamut_exchange* s, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    geometry_of(s).add_to(s->study);
+    s->geometry.reset();
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_discard_support(gamut_exchange* s, gamut_error* err) {
+  try {
+    clear(err);
+    geometry_of(s);
+    s->geometry.reset();
     return 0;
   } catch (...) {
     return fail(err);
@@ -1076,6 +1527,11 @@ int gamut_exchange_quantity_component(const gamut_exchange* s, int64_t index, in
       put(present, 0);
       return 0;
     }
+    // Who asks here takes x, y and z for the coordinates of the support.
+    need(ex::component_without_frames(study_of(s), quantity_at(s, index)),
+         "\"" + quantity_at(s, index).name + "\" is along " + c.axis +
+             (c.frame.empty() ? " of a support that names its coordinates" : " of the frame \"" + c.frame + "\"") +
+             "; gamut_exchange_quantity_frame_component describes it");
     text_fits(c.vector, vector, vector_size, "the vector");
     text_fits(c.axis, axis, axis_size, "the component axis");
     put(present, 1);
@@ -1127,6 +1583,87 @@ int gamut_exchange_quantity_input(const gamut_exchange* s, int64_t index, int* d
   }
 }
 
+int gamut_exchange_declare_result(gamut_exchange* s, const char* quantity, int result,
+                                  gamut_error* err) {
+  try {
+    clear(err);
+    need(result == 0 || result == 1, "result must be 0 or 1");
+    ex::declare_result(buildable(s), text_in(quantity, kMaxInputBytes, "the quantity"), result != 0);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_new_at(const char* path, const gamut_exchange_options* options,
+                          gamut_exchange** out, gamut_error* err) {
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    need(out != nullptr, "out is NULL");
+    *out = nullptr;
+    const std::string target = text_in(path, kMaxPathBytes, "the path");
+    need(!target.empty(), "the path is empty");
+    auto handle = std::make_unique<gamut_exchange>();
+    handle->study.version = ex::kLatest;
+    handle->study.spool = ex::Spool::begin(target, write_options(options));
+    *out = handle.release();
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_begin_typed_quantity(gamut_exchange* s, const char* name, const char* units,
+                                        const char* support, const char* const* axes,
+                                        int64_t n_axes, int dtype, int association,
+                                        int64_t* n_values, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = buildable(s);
+    const DType type = quantity_dtype_in(dtype);
+    need(association >= GAMUT_EXCHANGE_ROW_VALUES && association <= GAMUT_EXCHANGE_CELL_VALUES,
+         "association " + std::to_string(association) +
+             " is not GAMUT_EXCHANGE_ROW_VALUES, _SITE_VALUES or _CELL_VALUES");
+    const ex::Association at = association == GAMUT_EXCHANGE_ROW_VALUES    ? ex::Association::Row
+                               : association == GAMUT_EXCHANGE_SITE_VALUES ? ex::Association::Node
+                                                                           : ex::Association::Cell;
+    ex::QuantitySupply supply = declare_quantity(
+        study, name, units, support, names_in(axes, n_axes, ex::kMaxQuantityAxes, "axes"), type,
+        at);
+    const std::size_t expected = supply.expected();
+    s->pending.emplace(std::move(supply));
+    put(n_values, count_of(expected));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_write_typed_values(gamut_exchange* s, int64_t first, int dtype,
+                                      const void* values, int64_t n_values,
+                                      const uint8_t* reasons, int64_t n_reasons,
+                                      gamut_error* err) {
+  try {
+    clear(err);
+    ex::QuantitySupply& p = pending_of(s);
+    const DType type = quantity_dtype_in(dtype);
+    const std::size_t n = count_in(n_values, kAnyCount, "values");
+    const std::size_t n_codes = count_in(n_reasons, kAnyCount, "reason codes");
+    p.check_block(first, n, n_codes);
+    check_pointers(values, n, reasons, n_codes);
+    const std::uint8_t* codes = n_codes == 0 ? nullptr : reasons;
+    switch (type) {
+      case DType::Float32: p.append(static_cast<const float*>(values), n, codes); break;
+      case DType::Int64: p.append(static_cast<const std::int64_t*>(values), n, codes); break;
+      default: p.append(static_cast<const double*>(values), n, codes); break;
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_begin_quantity(gamut_exchange* s, const char* name, const char* units,
                                   const char* support, const char* const* axes, int64_t n_axes,
                                   int64_t* n_values, gamut_error* err) {
@@ -1150,8 +1687,8 @@ int gamut_exchange_write_values(gamut_exchange* s, int64_t first, const double* 
   try {
     clear(err);
     ex::QuantitySupply& p = pending_of(s);
-    const std::size_t n = count_in(n_values, ex::kMaxValues, "values");
-    const std::size_t n_codes = count_in(n_reasons, ex::kMaxValues, "reason codes");
+    const std::size_t n = count_in(n_values, kAnyCount, "values");
+    const std::size_t n_codes = count_in(n_reasons, kAnyCount, "reason codes");
     p.check_block(first, n, n_codes);
     check_pointers(values, n, reasons, n_codes);
     p.append(values, n, n_codes == 0 ? nullptr : reasons);
@@ -1192,8 +1729,8 @@ int gamut_exchange_add_coordinate_axis(gamut_exchange* s, const char* name, cons
     ex::Axis a;
     a.name = text_in(name, kMaxInputBytes, "the name");
     a.units = text_in(units, kMaxInputBytes, "the units");
-    axis_room(study, n, ex::kMaxAxisLength, "coordinates");
-    a.coordinates = array_in(coordinates, n, ex::kMaxAxisLength, "coordinates");
+    axis_room(study, n, limit(study, ex::kMaxAxisLength), "coordinates");
+    a.coordinates = array_in(coordinates, n, limit(study, ex::kMaxAxisLength), "coordinates");
     add_axis_to(study, std::move(a));
     return 0;
   } catch (...) {
@@ -1209,7 +1746,7 @@ int gamut_exchange_add_index_axis(gamut_exchange* s, const char* name, int64_t n
     ex::Axis a;
     a.name = text_in(name, kMaxInputBytes, "the name");
     a.kind = ex::AxisKind::Index;
-    axis_room(study, n, ex::kMaxAxisLength, "positions");
+    axis_room(study, n, limit(study, ex::kMaxAxisLength), "positions");
     a.length = static_cast<std::size_t>(n);
     add_axis_to(study, std::move(a));
     return 0;
@@ -1226,8 +1763,8 @@ int gamut_exchange_add_label_axis(gamut_exchange* s, const char* name, const cha
     ex::Axis a;
     a.name = text_in(name, kMaxInputBytes, "the name");
     a.kind = ex::AxisKind::Labels;
-    axis_room(study, n, ex::kMaxLabels, "labels");
-    a.labels = names_in(labels, n, ex::kMaxLabels, "labels");
+    axis_room(study, n, limit(study, ex::kMaxLabels), "labels");
+    a.labels = names_in(labels, n, limit(study, ex::kMaxLabels), "labels");
     add_axis_to(study, std::move(a));
     return 0;
   } catch (...) {
@@ -1242,14 +1779,14 @@ int gamut_exchange_add_correspondence(gamut_exchange* s, const char* name,
   try {
     clear(err);
     ex::Study& study = buildable(s);
-    room(study.correspondences.size(), ex::kMaxCorrespondences, "correspondences");
+    room(study, study.correspondences.size(), ex::kMaxCorrespondences, "correspondences");
     ex::Correspondence c;
     c.name = text_in(name, kMaxInputBytes, "the name");
     c.from = text_in(from_support, kMaxInputBytes, "the from support");
     c.to = text_in(to_support, kMaxInputBytes, "the to support");
-    piece_room(study, ex::Piece::Correspondence, n_pairs, ex::kMaxSites, "from site IDs");
-    c.from_sites = array_in(from_sites, n_pairs, ex::kMaxSites, "from site IDs");
-    c.to_sites = array_in(to_sites, n_pairs, ex::kMaxSites, "to site IDs");
+    piece_room(study, ex::Piece::Correspondence, n_pairs, limit(study, ex::kMaxSites), "from site IDs");
+    c.from_sites = array_in(from_sites, n_pairs, limit(study, ex::kMaxSites), "from site IDs");
+    c.to_sites = array_in(to_sites, n_pairs, limit(study, ex::kMaxSites), "to site IDs");
     ex::check_unused(study, c.name, ex::correspondence_path(c.name));
     ex::check_correspondence(study, c);
     study.correspondences.push_back(std::move(c));
@@ -1270,10 +1807,10 @@ int gamut_exchange_add_row_label(gamut_exchange* s, const char* name, const char
     l.dtype = label_dtype_in(dtype);
     l.name = text_in(name, kMaxInputBytes, "the name");
     l.role = text_in(role, kMaxInputBytes, "the role");
-    room(study.labels.size(), ex::kMaxRowLabels, "row labels");
-    l.categories = names_in(categories, n_categories, ex::kMaxLabels, "categories");
+    room(study, study.labels.size(), ex::kMaxRowLabels, "row labels");
+    l.categories = names_in(categories, n_categories, limit(study, ex::kMaxLabels), "categories");
     // One code per row and their bytes, before any code is read.
-    const std::size_t n = count_in(n_codes, ex::kMaxRows, "codes");
+    const std::size_t n = count_in(n_codes, limit(study, ex::kMaxRows), "codes");
     const std::string path = ex::label_path(l.name);
     if (n != study.rows.size()) {
       throw Error("X5",
@@ -1317,6 +1854,7 @@ int gamut_exchange_row_label_category(const gamut_exchange* s, int64_t index, in
   try {
     clear(err);
     const ex::RowLabel& l = at_index(study_of(s).labels, index, "row label");
+    if (study_of(s).stored) study_of(s).stored->decide_row_label(l.name);
     label_category_out(l, position, category, category_size, length);
     return 0;
   } catch (...) {
@@ -1344,14 +1882,14 @@ int gamut_exchange_add_mesh_label(
   try {
     clear(err);
     ex::Study& study = buildable(s);
-    room(study.mesh_labels.size(), ex::kMaxMeshLabels, "mesh labels");
+    room(study, study.mesh_labels.size(), ex::kMaxMeshLabels, "mesh labels");
     ex::MeshLabel l;
     l.dtype = label_dtype_in(dtype);
     l.name = text_in(name, kMaxInputBytes, "the name");
     l.support = text_in(support, kMaxInputBytes, "the support");
     l.association = mesh_association(dimension);
-    l.categories = names_in(categories, n_categories, ex::kMaxLabels, "categories");
-    const std::size_t n = count_in(n_codes, ex::kMaxSites, "codes");
+    l.categories = names_in(categories, n_categories, limit(study, ex::kMaxLabels), "categories");
+    const std::size_t n = count_in(n_codes, limit(study, ex::kMaxSites), "codes");
     const std::size_t expected = ex::check_mesh_label_shape(study, l);
     if (n != expected) {
       const std::string path = ex::mesh_label_path(l.name);
@@ -1396,6 +1934,9 @@ int gamut_exchange_mesh_label_category(
   try {
     clear(err);
     const auto& l = at_index(study_of(s).mesh_labels, index, "mesh label");
+    if (study_of(s).stored) {
+      study_of(s).stored->decide_mesh_label(static_cast<std::size_t>(index));
+    }
     label_category_out(l, position, category, category_size, length);
     return 0;
   } catch (...) {
@@ -1465,14 +2006,38 @@ int gamut_exchange_quantity_run_group(const gamut_exchange* s, int64_t index, in
 }
 
 int gamut_exchange_create(const gamut_exchange* s, const char* path, gamut_error* err) {
+  return gamut_exchange_create_with(s, path, nullptr, err);
+}
+
+int gamut_exchange_create_with(const gamut_exchange* s, const char* path,
+                               const gamut_exchange_options* options, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
     const ex::Study& study = study_of(s);
     // Once published, nothing here throws: what was left untidied goes
     // straight into the cleared message.
-    ex::publish_study(study, text_in(path, kMaxPathBytes, "the path"), message_of(err),
-                      message_size(err));
+    const std::string target = text_in(path, kMaxPathBytes, "the path");
+    if (study.spool && !study.spool->finished() && ex::same_path(study.spool->path(), target)) {
+      need(options == nullptr,
+           "the options of this file were given when it was begun with gamut_exchange_new_at");
+      Saving saving(s, ex::kLatest);
+      const ex::Version version = study.spool->options().version;
+      ex::publish_spooled(saving.study(), *study.spool, message_of(err), message_size(err));
+      tell_left_out(target, saving.study(), version);
+      saving.done();
+      return 0;
+    }
+    // The file a study was begun with keeps its options, also when a failure
+    // has sent the study elsewhere meanwhile.
+    const bool begun = study.spool && options == nullptr && ex::same_path(study.spool->path(), target);
+    const ex::WriteOptions how = begun ? study.spool->options() : write_options(options);
+    Saving saving(s, how.version);
+    ex::publish_study(saving.study(), target, message_of(err), message_size(err), how);
+    // A study being built has its version ids beside it.
+    tell_left_out(target, how.version == ex::Version::V3_0 ? saved_study(s) : saving.study(), how.version);
+    saving.done();
     return 0;
   } catch (...) {
     return fail(err);
@@ -1480,14 +2045,29 @@ int gamut_exchange_create(const gamut_exchange* s, const char* path, gamut_error
 }
 
 int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_error* err) {
+  return gamut_exchange_open_with(path, nullptr, out, err);
+}
+
+int gamut_exchange_open_with(const char* path, const gamut_exchange_options* options,
+                             gamut_exchange** out, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
     need(out != nullptr, "out is NULL");
     *out = nullptr;
     auto handle = std::make_unique<gamut_exchange>();
-    handle->study = ex::read_study(text_in(path, kMaxPathBytes, "the path"));
+    const std::string from = text_in(path, kMaxPathBytes, "the path");
+    handle->study = ex::read_study(from, read_options(options));
     handle->opened = true;
+    const ex::Metadata& m = handle->study.metadata;
+    gamut_core::internal::marking_opened(m.marking.value_or(""), m.file_id.value_or(""), from);
+    if (auto issue = ex::repeated_statistic(handle->study)) gamut_core::internal::tell(from, issue->what());
+    const std::string runs = gamut_core::internal::RunLog::beside(from);
+    if (gamut_core::internal::RunLog::left_at(runs)) {
+      gamut_core::internal::tell(from, "\"" + runs + "\" remains beside \"" + from +
+                                      "\". Open the study to add runs to check whether it already contains them and resume if needed");
+    }
     *out = handle.release();
     return 0;
   } catch (...) {
@@ -1498,17 +2078,100 @@ int gamut_exchange_open(const char* path, gamut_exchange** out, gamut_error* err
 int gamut_exchange_create_revision(const gamut_exchange* base, const gamut_exchange* batch,
                                    int64_t revision, const char* path, int64_t* appended,
                                    gamut_error* err) {
+  return gamut_exchange_create_revision_with(base, batch, revision, path, nullptr, appended, nullptr, err);
+}
+
+int gamut_exchange_create_revision_with(const gamut_exchange* base, const gamut_exchange* batch,
+                                        int64_t revision, const char* path,
+                                        const gamut_exchange_options* options, int64_t* appended,
+                                        gamut_strings** remarks, gamut_error* err) {
+  JoinReport report(remarks);
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
     const std::string target = text_in(path, kMaxPathBytes, "the path");
     need(!target.empty(), "the path is empty");
-    const ex::Study& rows = study_of(batch);
-    const ex::Study next = ex::compose_revision(study_of(base), rows, revision);
-    // Once published, nothing here throws: what was left untidied goes
-    // straight into the cleared message, and the count is set last.
-    ex::publish_study(next, target, message_of(err), message_size(err));
-    put(appended, count_of(rows.rows.size()));
+    const ex::Study& rows = own_study(batch);
+    const ex::WriteOptions how = write_options(options, true);
+    ex::JoinRemarks findings;
+    const ex::Study next = ex::compose_revision(own_study(base), rows, revision, how.version, &findings,
+                                                options != nullptr ? options->stated : ex::Stated());
+    std::string gone = ex::left_out(next, how.version);
+    if (!gone.empty()) findings.compare(std::move(gone));
+    auto told = std::move(findings).finish(options && options->strict);
+    const auto n = count_of(rows.rows.size());
+    auto* list = report.prepare();
+    ex::publish_study(next, target, message_of(err), message_size(err), how);
+    tell_of(target, told);
+    if (list) list->swap(told);
+    report.deliver();
+    put(appended, n);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_add_results(const gamut_exchange* base, const gamut_exchange* results,
+                               int64_t revision, const char* path, int assume_same_study,
+                               int missing_reason, const int64_t* status_rows,
+                               const char* const* status_categories, int64_t n_status,
+                               const gamut_exchange_options* options, int64_t* added,
+                               int64_t* repeated, int64_t* compared, gamut_strings** remarks, gamut_error* err) {
+  JoinReport report(remarks);
+  const gamut_core::internal::DeliverNotices notices;
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    const std::string target = text_in(path, kMaxPathBytes, "the path");
+    need(!target.empty(), "the path is empty");
+    ex::ResultsOptions how;
+    how.belong = assume_same_study != 0;
+    need(missing_reason >= 0 && missing_reason <= GAMUT_EXCHANGE_NOT_APPLICABLE,
+         "missing_reason " + std::to_string(missing_reason) +
+             " is not 0 or a reason code GAMUT_EXCHANGE_NOT_OBSERVED to _NOT_APPLICABLE");
+    if (missing_reason != 0) how.missing = static_cast<std::uint8_t>(missing_reason);
+    const std::vector<std::int64_t> rows = rows_in(study_of(results), status_rows, n_status, "R5");
+    const std::vector<std::string> categories =
+        names_in(status_categories, n_status, kAnyCount, "status categories");
+    for (std::size_t k = 0; k < rows.size(); ++k) how.status.emplace_back(rows[k], categories[k]);
+    if (options != nullptr) how.stated = options->stated;
+    need(!how.stated.fill_missing_results, "fill_missing_results is for append and create_revision");
+    const ex::WriteOptions how_written = write_options(options, true);
+    ex::AddedResults out =
+        ex::add_results(own_study(base), own_study(results), revision, how);
+    auto told = std::move(out.told).finish(options && options->strict);
+    auto* list = report.prepare();
+    ex::publish_study(out.next, target, message_of(err), message_size(err), how_written);
+    tell_of(target, told);
+    if (list) list->swap(told);
+    report.deliver();
+    put(added, static_cast<int64_t>(out.added));
+    put(repeated, static_cast<int64_t>(out.repeated));
+    put(compared, static_cast<int64_t>(out.compared));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_repack(const char* from, const char* to, const char* const* complete,
+                          int64_t n_complete, const gamut_exchange_options* options,
+                          gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
+  try {
+    const Lock lock(hdf5_mutex());
+    clear(err);
+    const std::string source = text_in(from, kMaxPathBytes, "the path");
+    const std::string target = text_in(to, kMaxPathBytes, "the path of the new file");
+    need(!source.empty() && !target.empty(), "the path is empty");
+    const std::vector<std::string> names =
+        names_in(complete, n_complete, kAnyCount, "complete arrays");
+    std::vector<std::string> told;
+    ex::repack(source, target, {names.begin(), names.end()}, read_options(options),
+               write_options(options, false, true), message_of(err), message_size(err), told);
+    tell_of(target, told);
     return 0;
   } catch (...) {
     return fail(err);
@@ -1526,6 +2189,7 @@ int gamut_exchange_count(const gamut_exchange* s, int what, int64_t* n, gamut_er
       case GAMUT_EXCHANGE_AXES: put(n, count_of(study.axes.size())); break;
       case GAMUT_EXCHANGE_ROW_LABELS: put(n, count_of(study.labels.size())); break;
       case GAMUT_EXCHANGE_MESH_LABELS: put(n, count_of(study.mesh_labels.size())); break;
+      case GAMUT_EXCHANGE_FRAMES: put(n, count_of(study.frames.size())); break;
       default: throw Error("", "collection " + std::to_string(what) + " is unknown");
     }
     return 0;
@@ -1558,6 +2222,7 @@ int gamut_exchange_find(const gamut_exchange* s, int what, const char* name, int
       case GAMUT_EXCHANGE_AXES: search(study.axes, "axis"); break;
       case GAMUT_EXCHANGE_ROW_LABELS: search(study.labels, "row label"); break;
       case GAMUT_EXCHANGE_MESH_LABELS: search(study.mesh_labels, "mesh label"); break;
+      case GAMUT_EXCHANGE_FRAMES: search(study.frames, "frame"); break;
       default: throw Error("", "collection " + std::to_string(what) + " is unknown");
     }
     return 0;
@@ -1570,7 +2235,7 @@ int gamut_exchange_get_text(const gamut_exchange* s, const char* key, char* valu
                             size_t* length, int* present, gamut_error* err) {
   try {
     clear(err);
-    metadata_out(study_of(s).metadata, key, value, size, length, present);
+    metadata_out(saved_study(s), key, value, size, length, present);
     return 0;
   } catch (...) {
     return fail(err);
@@ -1581,7 +2246,7 @@ int gamut_exchange_get_revision(const gamut_exchange* s, int* has_revision, int6
                                 int* has_parent, int64_t* parent_revision, gamut_error* err) {
   try {
     clear(err);
-    const ex::Metadata& m = study_of(s).metadata;
+    const ex::Metadata m = saved_study(s).metadata;
     put(has_revision, m.revision ? 1 : 0);
     put(revision, m.revision.value_or(0));
     put(has_parent, m.parent_revision ? 1 : 0);
@@ -1748,11 +2413,70 @@ int gamut_exchange_support_info(const gamut_exchange* s, int64_t index, char* na
     text_out(sup.units, units, units_size, "the units");
     const int code = sup.changing() ? GAMUT_EXCHANGE_CHANGING_SUPPORT
                      : sup.moving() ? GAMUT_EXCHANGE_MOVING_SUPPORT
-                                    : GAMUT_EXCHANGE_FIXED_SUPPORT;
+                     : sup.position_fields() ? GAMUT_EXCHANGE_POSITION_FIELD_SUPPORT
+                                             : GAMUT_EXCHANGE_FIXED_SUPPORT;
     put(kind, code);
     put(n_instances, count_of(sup.instance_ids.size()));
     put(n_sites, count_of(sup.site_ids.size()));
     put(n_samples, static_cast<int64_t>(c.samples));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_row_positions(const gamut_exchange* s, int64_t index, int64_t row_id,
+                                 int64_t dimensions, double* points, int64_t points_capacity,
+                                 gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Study& study = study_of(s);
+    const ex::Support& sup = position_support_at(s, index, "gamut_exchange_row_positions");
+    expect_dimensions(sup, dimensions);
+    const std::size_t d = sup.dimensions, sites = sup.site_ids.size();
+    need(points != nullptr, "the points are NULL");
+    fits(points, points_capacity, d * sites, "the coordinates");
+    // Decided before any value is read: a study being built may not have
+    // all of its position fields yet.
+    const auto fields = ex::position_components(study, sup);
+    // The row too: an unknown one leaves the buffer as it is.
+    ex::row_positions(study, {row_id}, "", "the study");
+    // A part of the sites at a time, so that the caller's buffer is all that
+    // grows with the mesh.
+    const std::size_t part = std::min(sites, std::size_t(1) << 16);
+    std::vector<double> given(part);
+    std::vector<float> narrow(part);
+    std::vector<uint8_t> reasons(part);
+    try {
+      for (std::size_t c = 0; c < d; ++c) {
+        const ex::Quantity& q = *fields[c];
+        const DType type = q.values.dtype();
+        for (std::size_t at = 0; at < sites; at += part) {
+          const std::size_t n = std::min(part, sites - at);
+          const ex::Block here =
+              ex::select_block(study, q, {row_id}, {{sup.name, count_of(at), count_of(n)}});
+          void* into = type == DType::Float32 ? static_cast<void*>(narrow.data()) : given.data();
+          const BlockOut o{nullptr, 0, into, count_of(n), reasons.data(), count_of(n),
+                           nullptr, nullptr};
+          block_out(study, q, here, o, type);
+          for (std::size_t i = 0; i < n; ++i) {
+            if (reasons[i] != ex::kPresent) {
+              throw Error("", ex::support_path(sup.name) + " has no shape in row ID " +
+                                  std::to_string(row_id) + ": " + ex::quantity_path(q.name) +
+                                  " has no value for site ID " +
+                                  std::to_string(sup.site_ids[at + i]) +
+                                  ". The fields on it can still be read",
+                          ex::support_path(sup.name));
+            }
+            points[(at + i) * d + c] = type == DType::Float32 ? double(narrow[i]) : given[i];
+          }
+        }
+      }
+    } catch (...) {
+      // Never part of a shape.
+      std::fill(points, points + d * sites, ex::no_value<double>());
+      throw;
+    }
     return 0;
   } catch (...) {
     return fail(err);
@@ -1816,6 +2540,79 @@ int gamut_exchange_support_catalog_nd(
   }
 }
 
+int gamut_exchange_instance_info(const gamut_exchange* s, int64_t index, int64_t instance_id,
+                                 int64_t* n_sites, int64_t* n_cells, int64_t* n_node_ids,
+                                 gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+    const Instance k = instance_of(study_of(s), sup, instance_id);
+    put(n_sites, count_of(k.sites.count));
+    put(n_cells, count_of(k.cells.count));
+    put(n_node_ids, count_of(k.refs.count));
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_instance(const gamut_exchange* s, int64_t index, int64_t instance_id,
+                            int64_t dimensions, int64_t* site_ids, int64_t sites_capacity,
+                            double* points, int64_t points_capacity, int64_t* cell_ids,
+                            uint8_t* types, int64_t cells_capacity, int64_t* offsets,
+                            int64_t offsets_capacity, int64_t* node_ids,
+                            int64_t node_ids_capacity, gamut_error* err) {
+  try {
+    clear(err);
+    const ex::Support& sup = at_index(study_of(s).supports, index, "support");
+    expect_dimensions(sup, dimensions);
+    const Instance k = instance_of(study_of(s), sup, instance_id);
+    const std::size_t d = sup.dimensions;
+    const std::size_t n_offsets = sup.cells ? k.cells.count + 1 : 0;
+    fits(site_ids, sites_capacity, k.sites.count, "the site IDs");
+    fits(points, points_capacity, d * k.sites.count, "the coordinates");
+    fits(cell_ids, cells_capacity, k.cells.count, "the cell IDs");
+    fits(types, cells_capacity, k.cells.count, "the cell types");
+    fits(offsets, offsets_capacity, n_offsets, "the cell offsets");
+    fits(node_ids, node_ids_capacity, k.refs.count, "the cell node IDs");
+    const ex::Support& from = *k.from;
+    const auto none = [](auto* out, std::size_t n) {
+      using T = std::remove_pointer_t<decltype(out)>;
+      if (out != nullptr) std::fill(out, out + n, ex::no_value<T>());
+    };
+    try {
+    if (site_ids != nullptr) from.site_ids.read(k.sites.first, k.sites.count, site_ids);
+    if (points != nullptr) {
+      const std::size_t n = d * k.sites.count;
+      from.points.read(d * k.points, n, points);
+      ex::check_numbers(points, d * k.points, n, "coordinate", ex::support_path(sup.name));
+    }
+    if (!sup.cells) return 0;
+    const ex::Cells& c = *from.cells;
+    if (cell_ids != nullptr) c.ids.read(k.cells.first, k.cells.count, cell_ids);
+    if (types != nullptr) c.types.read(k.cells.first, k.cells.count, types);
+    if (offsets != nullptr) {
+      c.offsets.read(k.cells.first, n_offsets, offsets);
+      for (std::size_t j = 0; j < n_offsets; ++j) offsets[j] -= static_cast<int64_t>(k.refs.first);
+    }
+    if (node_ids != nullptr) c.node_ids.read(k.refs.first, k.refs.count, node_ids);
+    } catch (...) {
+      none(site_ids, k.sites.count);
+      none(points, d * k.sites.count);
+      none(cell_ids, k.cells.count);
+      none(types, k.cells.count);
+      none(offsets, n_offsets);
+      none(node_ids, k.refs.count);
+      const ex::Study& study = study_of(s);
+      if (study.stored) study.stored->instance_failed(sup.name, std::current_exception());
+      throw;
+    }
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_support_selection(const gamut_exchange* s, int64_t index,
                                      const int64_t* row_ids, int64_t n_rows,
                                      int64_t* instance_ids, int64_t ids_capacity,
@@ -1825,12 +2622,12 @@ int gamut_exchange_support_selection(const gamut_exchange* s, int64_t index,
     clear(err);
     const ex::Study& study = study_of(s);
     const ex::Support& sup = changing_support_at(s, index, "gamut_exchange_support_selection");
-    const std::size_t n = count_in(n_rows, ex::kMaxRows, "row IDs");
+    const std::size_t n = count_in(n_rows, limit(study, ex::kMaxRows), "row IDs");
     // The caller's capacities, for n rows, before their IDs are read.
     fits(instance_ids, ids_capacity, n, "the instance IDs");
     fits(row_offsets, offsets_capacity, n + 1, "the row offsets");
     const ex::SupportSelection sel =
-        ex::select_support(study, sup.name, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"));
+        ex::select_support(study, sup.name, rows_in(study, row_ids, n_rows));
     array_out(sel.instance_ids, instance_ids, ids_capacity, "the instance IDs");
     array_out(sel.row_offsets, row_offsets, offsets_capacity, "the row offsets");
     put(n_samples, sel.row_offsets.back());
@@ -1977,11 +2774,11 @@ int gamut_exchange_cell_block(
     ex::check_fixed(study, q, "gamut_exchange_cell_block");
     const DType type = quantity_dtype_in(dtype);
     const ex::Block selected =
-        ex::select_block(study, q, array_in(row_ids, n_rows, ex::kMaxRows, "row IDs"),
+        ex::select_block(study, q, rows_in(study, row_ids, n_rows),
                          spans_in(spans, n_spans));
     const BlockOut o{extents, extents_capacity, values,   values_capacity,
                      reasons, reasons_capacity, n_values, n_missing};
-    write_block(q, selected, check_block_out(q, selected, o, type), o);
+    block_out(study, q, selected, o, type);
     return 0;
   } catch (...) {
     return fail(err);
@@ -1997,6 +2794,10 @@ int gamut_exchange_axis(const gamut_exchange* s, int64_t index, char* name, size
     text_fits(a.name, name, name_size, "the name");
     text_fits(a.units, units, units_size, "the units");
     text_out(a.name, name, name_size, "the name");
+    // An index axis has no call for its positions: its length stands for them.
+    if (length != nullptr && a.kind == ex::AxisKind::Index && study_of(s).stored) {
+      study_of(s).stored->decide_axis(static_cast<std::size_t>(index));
+    }
     text_out(a.units, units, units_size, "the units");
     put(kind, a.kind == ex::AxisKind::Coordinates ? int(GAMUT_EXCHANGE_COORDINATES)
               : a.kind == ex::AxisKind::Index ? int(GAMUT_EXCHANGE_INDEX)
@@ -2025,6 +2826,7 @@ int gamut_exchange_axis_label(const gamut_exchange* s, int64_t index, int64_t po
   try {
     clear(err);
     const ex::Axis& a = axis_of(s, index, ex::AxisKind::Labels);
+    if (study_of(s).stored) study_of(s).stored->decide_axis(static_cast<std::size_t>(index));
     need(position >= 0 && static_cast<std::uint64_t>(position) < a.labels.size(),
          "there is no label " + std::to_string(position) + "; \"" + a.name + "\" has " +
              std::to_string(a.labels.size()));
@@ -2043,7 +2845,7 @@ int gamut_exchange_quantity_values(const gamut_exchange* s, int64_t index, doubl
     clear(err);
     const ex::Quantity& q = row_quantity_at(s, index, "gamut_exchange_quantity_values");
     // Float64 only: another type is refused, never converted to double.
-    const std::vector<double>& f64 = ex::float64_values(q, "gamut_exchange_quantity_values");
+    const ex::Array<double>& f64 = ex::float64_values(q, "gamut_exchange_quantity_values");
     // A caller unaware of missing values would take their NaNs for numbers.
     need(q.reasons.empty(), "\"" + q.name + "\" is missing " + std::to_string(missing_in(q)) +
                                 " values; gamut_exchange_quantity_values_with_reasons reads "
@@ -2119,7 +2921,8 @@ int gamut_exchange_quantity_typed_values(const gamut_exchange* s, int64_t index,
     put(n_missing, count_of(missing));
     if (values != nullptr) {
       q.values.visit([&](const auto& v) {
-        if (!v.empty()) std::memcpy(values, v.data(), v.size() * sizeof v[0]);
+        using T = typename std::decay_t<decltype(v)>::value_type;
+        read_or_none(v, static_cast<T*>(values));
       });
     }
     if (reasons != nullptr && q.reasons.empty()) {

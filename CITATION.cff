@@ -2,11 +2,11 @@ cff-version: 1.2.0
 message: >-
   If you use Gamut in published work, please cite it as below, and
   name the format version your files declare (the root attribute
-  `format`, for example "gamut/1").
+  `format`, for example "gamut/2").
 title: "Gamut: an open file format for simulation studies"
 type: software
-version: 3.0.2
-date-released: 2026-12-26
+version: 3.1.0
+date-released: 2026-12-30
 doi: 10.5281/zenodo.24541481
 authors:
   - name: "Bijective Systems"
@@ -14,18 +14,15 @@ repository-code: "https://github.com/bijective-systems-org/gamut"
 url: "https://github.com/bijective-systems-org/gamut"
 license: Apache-2.0
 abstract: >-
-  Gamut is an open file format for the results of a parametric
-  simulation study and the models fitted to it. One HDF5 file, laid
-  out as a valid netCDF-4 file, holds the run table (parameters with
-  roles, labels, statuses, splits and scalar results, every number with
-  its units), the mesh the fields live on, the fields themselves as one
-  block of runs by nodes when the runs share a mesh, uncertainty and
-  gradients beside the values they describe, and fitted models in the
-  same terms as the data. One C++ core, with Python, MATLAB, Julia, C++, C
-  and Rust interfaces, implements the specification, and a shared corpus of
-  valid, broken and hostile files holds every language to it. Version
-  3.0 adds a second format, gamut/2, for exchanging studies, model
-  contracts and predictions.
+  Gamut is an open file format for simulation and experimental data,
+  model contracts and predictions. A study keeps runs, inputs and
+  results in one file with their units, coordinate frames and labels.
+  A single run can have fields on different meshes, readings at probes
+  and arrays indexed by quantities such as frequency. A prediction
+  names the model and the study that supplied its inputs. The
+  application evaluates the model. Gamut uses the netCDF-4 layout
+  in HDF5. A shared C++ core serves C, C++, Julia, MATLAB, Python
+  and Rust.
 keywords:
   - simulation data
   - parametric study

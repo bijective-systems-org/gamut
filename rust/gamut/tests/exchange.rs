@@ -11,11 +11,38 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use gamut::exchange::{
-    self, Answer, Axis, Catalog, Cells, ChangingCells, Code, Codes, Collection, Component,
-    Correspondence, Dimension, Dtype, Identity, MeshLabel, MovingSupport, Note, Numbers,
-    NumbersView, Operation, Reader, Reason, Relation, Role, RowLabel, Selection, Span, Study,
-    StudyView, SupportInfo, SupportKind,
+    self, Added, Adding, Answer, Axis, Catalog, Cells, ChangingCells, Code, Codes, Collection,
+    Component, Correspondence, Dimension, Dtype, Identity, MeshLabel, MovingSupport,
+    Note, Numbers, NumbersView, Operation, Options, Reader, Reason, Relation, Role, RowLabel,
+    Selection, Span, Study, StudyView, SupportInfo, SupportKind,
 };
+use gamut::study::{self, NewStudy, OpenStudy};
+
+// This integration test is a separate crate. If an enum is closed again,
+// the compiler will reject its fallback as unreachable.
+#[test]
+#[deny(unreachable_patterns)]
+fn a_client_can_decline_unfamiliar_cases() {
+    use Collection::*;
+    use Reason::*;
+    use SupportKind::*;
+
+    let supported = |reason, collection, kind| {
+        match reason {
+            Present | NotObserved | Failed | Withheld | Unspecified | NotApplicable => (),
+            _ => return Err("unsupported reason"),
+        }
+        match collection {
+            Supports | Quantities | Correspondences | Axes | RowLabels | MeshLabels | Frames => (),
+            _ => return Err("unsupported collection"),
+        }
+        match kind {
+            Fixed | Moving | Changing | PositionFields => Ok(()),
+            _ => Err("unsupported support kind"),
+        }
+    };
+    assert_eq!(supported(NotApplicable, Frames, PositionFields), Ok(()));
+}
 
 // A folder of its own per test, removed at the end.
 struct Folder(std::path::PathBuf);
@@ -49,6 +76,10 @@ fn refused<T>(result: gamut::Result<T>) -> String {
         Err(e) if e.rule().is_empty() => "error".into(),
         Err(e) => e.rule().into(),
     }
+}
+
+fn is_result(s: &StudyView, name: &str) -> bool {
+    OpenStudy::of(s).unwrap().describe(name).unwrap().role.as_deref() == Some("result")
 }
 
 fn published_notice(notice: &str) -> bool {
@@ -94,6 +125,30 @@ fn one_core_reads_and_writes_both_formats() {
     assert_eq!(exchange::open(&study).unwrap().rows().unwrap(), [1]);
 }
 
+#[test]
+fn one_marking_for_the_joined_study() -> Result<(), gamut::Error> {
+    let dir = Folder::new("marking");
+    let (dst, src) = (dir.path("dst.nc"), dir.path("src.nc"));
+    for (id, path, marking) in [(1, &dst, "Original"), (2, &src, "Later")] {
+        let mut s = Study::new()?;
+        s.set_text("marking", Some(marking))?;
+        s.set_rows(&[id])?;
+        s.quantity("x", "1").add(&[1], &[1.0])?;
+        s.create(path)?;
+    }
+    assert!(exchange::append_files_with(&dst, &[&src], &Options::new().marking("")).is_err());
+    let take = Options::new().marking_from("source");
+    let strict = Options::new().marking_from("source").strict();
+    let err = exchange::append_files_with(&dst, &[&src], &strict).unwrap_err();
+    assert_eq!(err.rule(), "R7");
+    assert_eq!(exchange::open(&dst)?.rows()?, vec![1]);
+    let (count, lines) = exchange::append_files_with_remarks(&dst, &[&src], &take)?;
+    assert_eq!(count, 1);
+    assert!(lines.iter().any(|s| s.contains("neither file describes")));
+    assert_eq!(exchange::open(&dst)?.text("marking")?.as_deref(), Some("Later"));
+    Ok(())
+}
+
 // --- a first study ----------------------------------------------------------------
 
 #[test]
@@ -119,10 +174,12 @@ fn a_study_reads_back_exactly() {
         s.quantity("speed", "m/s").add(&[3], &speed).unwrap();
         s.declare_input("speed", Some("condition"), Some((0.0, 10.0)))
             .unwrap();
-        s.quantity("drag", "N")
-            .add_with_reasons(
-                &[3],
-                &[1.25, f64::NAN, 1.5],
+        NewStudy::of(&mut s)
+            .unwrap()
+            .add_quantity(
+                "drag",
+                &[("units", "N".into()), ("role", "result".into())],
+                &vec![1.25, f64::NAN, 1.5].into(),
                 &[Reason::Present, Reason::Withheld, Reason::Present],
             )
             .unwrap();
@@ -158,10 +215,10 @@ fn a_study_reads_back_exactly() {
     assert!(s.attribution().unwrap().is_none());
     assert_eq!(
         s.names(Collection::Quantities).unwrap(),
-        ["area", "count", "drag", "seed", "spectrum", "speed", "wall"]
+        ["speed", "drag", "count", "wall", "spectrum", "area", "seed"]
     );
     assert_eq!(s.names(Collection::Supports).unwrap(), ["face"]);
-    assert_eq!(s.names(Collection::Axes).unwrap(), ["band", "station"]);
+    assert_eq!(s.names(Collection::Axes).unwrap(), ["station", "band"]);
 
     // Exact: the sign of a zero, an int64 above 2^53, a float32.
     let v = s.typed_values::<f64>("speed").unwrap();
@@ -187,6 +244,7 @@ fn a_study_reads_back_exactly() {
         ("condition", Some((0.0, 10.0)))
     );
     assert_eq!(s.input("drag").unwrap(), None);
+    assert!(is_result(s, "drag") && !is_result(s, "speed"));
 
     let d = s.describe("wall").unwrap();
     assert_eq!(
@@ -464,6 +522,9 @@ fn write_contract(path: &str) {
     numbers.set_float("scale", 0.5).unwrap();
     numbers.set_bool("damped", false).unwrap();
     numbers.set_string("method", "table").unwrap();
+    numbers.set_strings("names", &["mean", "std"]).unwrap();
+    numbers.set_strings("no_names", &[]).unwrap();
+    numbers.set_null("nothing").unwrap();
     numbers.set_dict("solver").unwrap();
     numbers.set_float("solver/tolerance", 1e-9).unwrap();
     numbers
@@ -571,11 +632,14 @@ fn a_contract_is_inspected_without_running_anything() {
 
     // Typed numbers, each read as what it is.
     let numbers = op.numbers.unwrap();
-    assert_eq!(numbers.keys("").unwrap().len(), 7);
+    assert_eq!(numbers.keys("").unwrap().len(), 10);
     assert_eq!(numbers.get_int("order").unwrap(), 2);
     assert_eq!(numbers.get_float("scale").unwrap(), 0.5);
     assert!(!numbers.get_bool("damped").unwrap());
     assert_eq!(numbers.get_string("method").unwrap(), "table");
+    assert_eq!(numbers.get_strings("names").unwrap(), ["mean", "std"]);
+    assert!(numbers.get_strings("no_names").unwrap().is_empty());
+    assert!(numbers.is_null("nothing") && !numbers.is_null("names"));
     assert_eq!(numbers.get_float("solver/tolerance").unwrap(), 1e-9);
     let bytes = numbers.get_array::<u8>("calibration").unwrap();
     assert_eq!(bytes.shape, [4]);
@@ -626,7 +690,7 @@ fn a_request_outlives_its_sources_and_answers_are_checked() {
     query("m/s").create(&query_path).unwrap();
 
     // Both sources are closed before the request is answered.
-    let (request, outlet) = {
+    let (mut request, outlet) = {
         let model = exchange::open_contract(&model_path).unwrap();
         let query_file = exchange::open(&query_path).unwrap();
         assert_eq!(
@@ -658,6 +722,10 @@ fn a_request_outlives_its_sources_and_answers_are_checked() {
             outlet,
         )
     };
+    request.set_text("source", Some("Duct solver 3")).unwrap();
+    request
+        .set_notes(&BTreeMap::from([("iterations".into(), Note::Int64(12))]))
+        .unwrap();
     assert_eq!(request.rows(), [42, 40]);
     assert_eq!(
         request.model(),
@@ -888,6 +956,9 @@ fn a_request_outlives_its_sources_and_answers_are_checked() {
     // The prediction reads back as answered.
     let mut prediction = exchange::open(&path).unwrap();
     assert_eq!(prediction.rows().unwrap(), [42, 40]);
+    assert_eq!(prediction.text("source").unwrap().unwrap(), "Duct solver 3");
+    assert_eq!(prediction.notes().unwrap()["iterations"], Note::Int64(12));
+    assert!(is_result(&prediction, "heat_flux"));
     assert_eq!(
         prediction.text("file_id").unwrap().as_deref(),
         Some("duct-flux")
@@ -1085,7 +1156,7 @@ fn cells_and_row_labels_read_back_exactly() {
 
     // Codes keep their width and the rows' order; the dictionary keeps its
     // unused entry.
-    assert_eq!(s.names(Collection::RowLabels).unwrap(), ["fold", "solver"]);
+    assert_eq!(s.names(Collection::RowLabels).unwrap(), ["solver", "fold"]);
     assert_eq!(
         s.row_label("solver").unwrap(),
         RowLabel {
@@ -1179,17 +1250,11 @@ fn a_request_carries_cells_and_categories() {
     );
     assert_eq!(model.operations()[0].inputs, ["solver", "load"]);
 
-    // Matched exactly, never by counts: the same codes in another width, or
-    // as many cells with other IDs.
-    assert_eq!(
-        refused(model.prepare_request(
-            &plate_query(&plate_cells(), &[1i32, 0, 0]),
-            &[7],
-            "plate-stress",
-            1
-        )),
-        "P2"
-    );
+    // Categories are matched by name, whatever the width of their codes; cells
+    // exactly, never by their count.
+    model
+        .prepare_request(&plate_query(&plate_cells(), &[1i32, 0, 0]), &[7], "plate-stress", 1)
+        .unwrap();
     let renumbered = Cells {
         ids: vec![7, 4],
         ..plate_cells()
@@ -1922,7 +1987,7 @@ fn mesh_labels_read_back_exactly() {
     let s = exchange::open(&path).unwrap();
     assert_eq!(
         s.names(Collection::MeshLabels).unwrap(),
-        ["part", "probe", "region", "station", "tag", "zone"]
+        ["zone", "region", "tag", "probe", "station", "part"]
     );
     assert_eq!(
         s.mesh_label("zone").unwrap(),
@@ -2237,13 +2302,15 @@ fn a_revision_appends_rows_with_the_same_declarations() {
     let base = exchange::open(&base_path).unwrap();
     let batch = declared(&[LARGE_ROW + 4]);
 
-    // A declaration of one input but not the other, or notes the revision
+    // A declaration of one input but not the other, or a note the revision
     // would drop: nothing is published.
     let mut finer = declared(&[LARGE_ROW + 4]);
     finer.set_round_bits("u", Some(31)).unwrap();
     assert_eq!(refused(base.create_revision(&finer, 2, &path)), "R3");
     let mut noted = declared(&[LARGE_ROW + 4]);
-    noted.set_notes(&notes()).unwrap();
+    let mut other = notes();
+    other.insert("seed".into(), Note::Int64(0));
+    noted.set_notes(&other).unwrap();
     assert_eq!(refused(base.create_revision(&noted, 2, &path)), "R2");
     assert_eq!(refused(base.create_revision(&batch, 1, &path)), "R1");
     assert_eq!(
@@ -2270,4 +2337,288 @@ fn a_revision_appends_rows_with_the_same_declarations() {
         s.row_label("run").unwrap().codes,
         Codes::Int32(vec![0, 1, 0])
     );
+}
+
+// What version 3.1 added: options, names for people, values and geometry
+// supplied in parts, reading without loading, results added later, remarks on
+// a request, and a file written again.
+#[test]
+fn version_3_1() {
+    let folder = Folder::new("version-3-1");
+    let path = folder.path("parts.gamut");
+    let triangle = study::Mesh {
+        shape_id: Some(20),
+        point_ids: vec![7, 8, 9],
+        points: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        dimensions: 2,
+        celltypes: vec![5],
+        cell_offsets: vec![0, 3],
+        cell_connectivity: vec![0, 1, 2],
+        cell_ids: vec![4],
+        name: "mesh".into(),
+        units: "m".into(),
+        ..Default::default()
+    };
+    // The mesh has cells, this shape none.
+    let pair = study::Mesh {
+        shape_id: Some(30),
+        point_ids: vec![7, 1],
+        points: vec![5.0, 5.0, 6.0, 6.0],
+        dimensions: 2,
+        cell_offsets: vec![0],
+        name: "mesh".into(),
+        units: "m".into(),
+        ..Default::default()
+    };
+    let status = ["converged", "stopped, limit (k-\u{3c9} SST)"];
+    {
+        let mut s = Study::new().unwrap();
+        s.set_text("file_id", Some("parts")).unwrap();
+        s.set_revision(1, None).unwrap();
+        s.set_rows(&[5, 9]).unwrap();
+        s.add_row_label("status", "status", &status, &[0i32, 1])
+            .unwrap();
+        s.quantity("lift_to_drag", "1")
+            .add(&[2], &[10.0, 12.0])
+            .unwrap();
+        s.set_long_name("lift_to_drag", Some("L/D")).unwrap();
+        s.set_description("lift_to_drag", Some("trimmed, \u{3b1} positive nose up\n"))
+            .unwrap();
+        let part = |k: usize| [&triangle, &pair][k].clone();
+        let shapes = study::Shapes { shape_ids: vec![20, 30], shape_of_row: vec![1, 0] };
+        let counted = |points: [i64; 2]| study::Counts { n_points: points.into(), n_cells: vec![1, 0], n_corners: 3 };
+        let varies = |what: &str| [("units", "m".into()), ("varies", what.into())];
+        let mut add = NewStudy::of(&mut s).unwrap();
+        let wrong = add.add_meshes_from("mesh", 2, part, &varies("mesh"), &shapes, &counted([3, 3]));
+        assert_eq!(refused(wrong), "error");
+        drop(add);
+        assert!(s.names(Collection::Supports).unwrap().is_empty());
+        let mut add = NewStudy::of(&mut s).unwrap();
+        add.add_meshes_from("mesh", 2, part, &varies("mesh"), &shapes, &counted([3, 2])).unwrap();
+        let wing = |last: f64| study::Mesh {
+            points: vec![0.5, last],
+            dimensions: 1,
+            point_ids: vec![3, 4],
+            ..Default::default()
+        };
+        add.add_meshes("wing", &[wing(1.5), wing(2.5)], &varies("points"), &Default::default()).unwrap();
+        add.add_quantity_from(
+            "p",
+            &[("units", "Pa".into()), ("mesh", "mesh".into())],
+            [(vec![0.0f32, 1.0].into(), vec![]), (vec![2.0, f32::NAN, 4.0].into(), vec![Reason::Present, Reason::Failed, Reason::Present])],
+            None,
+        )
+        .unwrap();
+        drop(add);
+        s.create_with(&path, &Options::new().compression(1)).unwrap();
+    }
+    let whole = exchange::open_with(&path, &Options::new().check_all()).unwrap();
+    assert!(whole.checked().unwrap());
+    let mut s = exchange::open(&path).unwrap();
+    assert!(!s.checked().unwrap());
+    assert_eq!(s.text("format_version").unwrap().as_deref(), Some("3.1"));
+    {
+        let view = OpenStudy::of(&s).unwrap();
+        assert_eq!(view.mesh("mesh", study::shape_id(20)).unwrap(), triangle);
+        assert_eq!(view.mesh("mesh", study::shape_id(30)).unwrap(), pair);
+        assert_eq!(view.mesh("mesh", study::row_id(9).without_data()).unwrap(), triangle);
+        assert_eq!(view.mesh("wing", study::row(1)).unwrap().points, [0.5, 2.5]);
+        assert_ne!(refused(view.mesh("mesh", study::shape_id(21))), "");
+        assert_eq!(refused(view.mesh("wing", study::reference())), "error");
+    }
+    assert_eq!(s.row_label("status").unwrap().categories, status);
+    s.validate().unwrap();
+    assert!(s.checked().unwrap());
+
+    // The value that failed arrives later, with a new quantity.
+    let mut late = Study::new().unwrap();
+    let version = s.text("version_id").unwrap();
+    late.set_text("computed_from_version_id", version.as_deref())
+        .unwrap();
+    late.set_rows(&[9]).unwrap();
+    let catalog = Catalog {
+        units: "m".into(),
+        dimensions: 2,
+        instance_ids: vec![20],
+        geometry: vec![0, 3],
+        site_ids: triangle.point_ids.clone(),
+        points: triangle.points.clone(),
+        group: None,
+    };
+    late.add_changing_support("mesh", &catalog, &[0]).unwrap();
+    late.set_changing_cells("mesh", &[0, 1], &[4], &[5], &[0, 3], &[7, 8, 9])
+        .unwrap();
+    late.quantity("p", "Pa")
+        .on("mesh")
+        .add(&[3], &[2.0f32, 33.0, 4.0])
+        .unwrap();
+    late.quantity("drag", "N").add(&[1], &[0.5]).unwrap();
+    let second = folder.path("second.gamut");
+    let plain = Options::new();
+    assert_eq!(
+        refused(s.add_results(&late, 2, &second, &Adding::default(), &plain)),
+        "R5"
+    );
+    let how = Adding {
+        missing: Some(Reason::NotObserved),
+        status: &[(9, "converged")],
+        ..Adding::default()
+    };
+    let Added {
+        values,
+        repeated,
+        compared,
+        ..
+    } = s.add_results(&late, 2, &second, &how, &plain).unwrap();
+    assert_eq!((values, repeated, compared), (2, 2, 0));
+    {
+        let view = OpenStudy::of(&s).unwrap();
+        let ratio = view.describe("lift_to_drag").unwrap();
+        assert_eq!(ratio.long_name.as_deref(), Some("L/D"));
+        assert_eq!(ratio.description.as_deref(), Some("trimmed, \u{3b1} positive nose up\n"));
+        let status = view.describe("status").unwrap();
+        assert_eq!((status.long_name, status.description), (None, None));
+    }
+    let two = exchange::open(&second).unwrap();
+    let p = two.changing_block::<f32>("p", "mesh", &[9], &[]).unwrap();
+    assert_eq!(p.block.values, [2.0, 33.0, 4.0]);
+    assert_eq!(
+        two.row_label("status").unwrap().codes,
+        Codes::Int32(vec![0, 0])
+    );
+    assert_eq!(two.text("ancestor_version_ids").unwrap(), version);
+    let info = OpenStudy::of(&two).unwrap().describe("").unwrap();
+    assert_eq!(info.ancestor_row_counts, [2]);
+
+    // Written again for a reader of version 3.0, and back.
+    let (made, old, new) = (folder.path("made.gamut"), folder.path("old.gamut"), folder.path("new.gamut"));
+    let for_old = Options::new().for_reader("3.0");
+    let mut one = Study::new().unwrap();
+    one.set_rows(&[1]).unwrap();
+    one.quantity("p", "Pa").add(&[1], &[1.5]).unwrap();
+    assert_eq!(refused(one.create_with(&old, &for_old)), "error");
+    one.create(&made).unwrap();
+    exchange::repack(&made, &old, &[], &for_old).unwrap();
+    assert_eq!(
+        exchange::open(&old)
+            .unwrap()
+            .text("format_version")
+            .unwrap()
+            .as_deref(),
+        Some("3.0")
+    );
+    exchange::repack(&old, &new, &[], &plain).unwrap();
+    assert_eq!(
+        exchange::open(&new)
+            .unwrap()
+            .typed_values::<f64>("p")
+            .unwrap()
+            .values,
+        [1.5]
+    );
+    assert_eq!(
+        refused(exchange::repack(
+            &old,
+            &folder.path("x.gamut"),
+            &["none"],
+            &plain
+        )),
+        "error"
+    );
+    assert_eq!(
+        refused(one.create_with(&folder.path("y.gamut"), &Options::new().compression(10))),
+        "error"
+    );
+
+    // A model of another reference area than the query's.
+    let model = folder.path("model.gamut");
+    let mut layout = Study::new().unwrap();
+    layout.add_constant("area", "m2", 2.0).unwrap();
+    layout.quantity("mach", "1").add::<f64>(&[0], &[]).unwrap();
+    layout
+        .declare_input("mach", Some("condition"), Some((0.0, 1.0)))
+        .unwrap();
+    layout.quantity("cl", "1").add::<f64>(&[0], &[]).unwrap();
+    let operation = Operation::new("m", "example/1", &["mach"], &[("cl", "y")]);
+    layout
+        .create_contract("model", 1, None, &[operation], &model)
+        .unwrap();
+    let mut query = Study::new().unwrap();
+    query.set_text("file_id", Some("query")).unwrap();
+    query.set_revision(1, None).unwrap();
+    query.set_rows(&[1]).unwrap();
+    query.add_constant("area", "m2", 3.0).unwrap();
+    query.quantity("mach", "1").add(&[1], &[0.5]).unwrap();
+    let contract = exchange::open_contract(&model).unwrap();
+    assert_eq!(
+        refused(contract.prepare_request(&query, &[1], "answer", 1)),
+        "P2"
+    );
+    let own = Options::new().use_model_constants();
+    let request = contract
+        .prepare_request_with(&query, &[1], "answer", 1, &own)
+        .unwrap();
+    assert_eq!(request.remarks().len(), 1);
+}
+
+#[test]
+fn a_support_whose_positions_are_fields() {
+    let folder = Folder::new("position_fields");
+    let path = folder.path("shapes.gamut");
+    let wing = study::Mesh {
+        points: vec![0.0, 0.0, 1.0, 0.0, 0.0, 1.0],
+        dimensions: 2,
+        point_ids: vec![7, 8, 9],
+        celltypes: vec![5],
+        cell_offsets: vec![0, 3],
+        cell_connectivity: vec![0, 1, 2],
+        cell_ids: vec![4],
+        ..Default::default()
+    };
+    let mut s = Study::new().unwrap();
+    s.set_rows(&[5, 9]).unwrap();
+    let declared = [("units", "m".into()), ("positions", "position".into())];
+    NewStudy::of(&mut s).unwrap().add_mesh("wing", &wing, &declared).unwrap();
+    for (name, axis, values) in [
+        ("x_wing", "x", [0.0, 1.0, 0.0, 0.0, 2.0, 0.0]),
+        ("y_wing", "y", [0.0, 0.5, 1.0, 0.0, 0.25, 1.0]),
+    ] {
+        s.quantity(name, "m").on("wing").add(&[2, 3], &values).unwrap();
+        let component = exchange::Component { vector: "position".into(), axis: axis.into() };
+        s.set_component(name, Some(&component)).unwrap();
+    }
+    s.quantity("y_std", "m").on("wing").add(&[2, 3], &[0.0, 0.1, 0.0, 0.0, 0.2, 0.0]).unwrap();
+    let relation = exchange::Relation {
+        of: "y_wing".into(),
+        statistic: Some("std".into()),
+        ..Default::default()
+    };
+    s.set_relation("y_std", Some(&relation)).unwrap();
+    s.create(&path).unwrap();
+
+    let read = exchange::open(&path).unwrap();
+    assert_eq!(read.support_info("wing").unwrap().kind, exchange::SupportKind::PositionFields);
+    let view = OpenStudy::of(&read).unwrap();
+    assert_eq!(view.mesh("wing", study::reference()).unwrap().points, wing.points);
+    let g = view.mesh("wing", study::row_id(9)).unwrap();
+    assert_eq!((g.shape_id, g.point_ids.as_slice()), (None, &[7, 8, 9][..]));
+    assert_eq!(g.points, [0.0, 0.0, 2.0, 0.25, 0.0, 1.0]);
+    assert_eq!((g.cell_ids, g.cell_connectivity), (vec![4], vec![0, 1, 2]));
+    assert_eq!(view.describe("wing").unwrap().positions.as_deref(), Some("position"));
+    assert_eq!(refused(read.support("wing")), "error");
+    assert_eq!(refused(view.mesh("wing", study::shape_id(0))), "error");
+    assert_eq!(read.relation("y_std").unwrap(), Some(relation));
+
+    // Without a reference shape, and before its fields are there.
+    let mut s = Study::new().unwrap();
+    s.set_rows(&[1]).unwrap();
+    let [units, positions] = declared;
+    let plain = [units, positions, ("reference", false.into())];
+    NewStudy::of(&mut s).unwrap().add_mesh("wing", &wing, &plain).unwrap();
+    {
+        let view = OpenStudy::of(&s).unwrap();
+        assert!(!view.describe("wing").unwrap().has_reference);
+        assert_ne!(refused(view.mesh("wing", study::row(0))), "");
+    }
+    assert_eq!(refused(s.create(&folder.path("no.gamut"))), "X3");
 }

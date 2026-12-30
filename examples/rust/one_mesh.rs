@@ -7,6 +7,8 @@
 //   cargo run --example one_mesh      (in rust/, with GAMUT_LIB_DIR set)
 use std::f64::consts::PI;
 
+use gamut::study::{self, node, nodes, Mesh};
+
 const N_THETA: usize = 48;
 const N_R: usize = 12;
 const N_NODES: usize = N_THETA * N_R;
@@ -26,43 +28,46 @@ fn solve(t: &[f64], r: &[f64], gamma: f64) -> Vec<f64> {
 fn main() -> Result<(), gamut::Error> {
     let t: Vec<f64> = (0..N_NODES).map(|k| 2.0 * PI * (k % N_THETA) as f64 / N_THETA as f64).collect();
     let r: Vec<f64> = (0..N_NODES).map(|k| 6f64.powf((k / N_THETA) as f64 / (N_R - 1) as f64)).collect();
-    let points: Vec<f64> = (0..N_NODES).flat_map(|k| [r[k] * t[k].cos(), r[k] * t[k].sin()]).collect();
-    let mut cells = gamut::Cells { offsets: vec![0], ..Default::default() };   // VTK quadrilaterals
+    let mut ring = Mesh {
+        points: (0..N_NODES).flat_map(|k| [r[k] * t[k].cos(), r[k] * t[k].sin()]).collect(),
+        dimensions: 2,
+        cell_offsets: vec![0],
+        ..Default::default()
+    };
     for c in 0..N_CELLS as i64 {
         let (a, b) = (c, c - c % N_THETA as i64 + (c + 1) % N_THETA as i64);
-        cells.types.push(9);
-        cells.connectivity.extend([a, b, b + N_THETA as i64, a + N_THETA as i64]);
-        cells.offsets.push(4 * (c + 1));
+        ring.celltypes.push(9); // VTK type 9, a quadrilateral
+        ring.cell_connectivity.extend([a, b, b + N_THETA as i64, a + N_THETA as i64]);
+        ring.cell_offsets.push(4 * (c + 1));
     }
-    let surface: Vec<i64> = (0..N_NODES).map(|k| (k < N_THETA) as i64).collect();   // 1 ("wall") on the first ring
+    // The first ring is the wall.
+    let surface: Vec<&str> = (0..N_NODES).map(|k| if k < N_THETA { "wall" } else { "field" }).collect();
 
-    let mut study = gamut::create("cylinder.gamut", "example sweep", "shared", "fixed")?;
-    study.declare_coordinates("m", 2)?;
-    study.declare_parameter("gamma", "design", "m2 s-1")?;
-    study.declare_mesh_label("surface", "node", &["field", "wall"])?;
-    study.declare_field("cp", "node", "1")?;
-    study.set_mesh(&points, &cells, &[("surface", &surface)])?;
+    ring.point_data.insert("surface".into(), surface.into());
+    let mut sweep = study::create("cylinder.gamut")?;
+    sweep.set("source", "example sweep")?;
+    sweep.input("gamma", &[("units", "m2 s-1".into()), ("role", "condition".into())])?;
+    sweep.result("cp", &[("units", "1".into()), ("at", "node".into())])?;
+    sweep.mesh_label("surface", &[("at", "node".into()), ("categories", ["field", "wall"].into())])?;
+    sweep.mesh("mesh", "m")?;
     for gamma in (0..8).map(|i| 0.5 * i as f64) {
-        study.add_run(&[("gamma", gamma.into())], &[("cp", &solve(&t, &r, gamma))])?;
+        sweep.add_run(&[("gamma", gamma.into()), ("cp", solve(&t, &r, gamma).into())], &[("mesh", &ring)])?;
     }
-    study.close()?;
+    sweep.close()?;
 
-    let mut study = gamut::open_append("cylinder.gamut")?;
-    study.add_run(&[("gamma", 4.0.into())], &[("cp", &solve(&t, &r, 4.0))])?;
-    study.close()?;
+    let mut sweep = study::add_to("cylinder.gamut")?;
+    sweep.add_run(&[("gamma", 4.0.into()), ("cp", solve(&t, &r, 4.0).into())], &[])?;
+    sweep.close()?;
 
-    let study = gamut::open("cylinder.gamut")?;
-    println!("{} mesh, {} runs, {} nodes", study.type_()?, study.row_count()?, study.get_points(None)?.shape[0]);
-    let names = study.categories("surface")?;
-    // The code that means "wall" is its place in the table.
-    let wall = names.iter().position(|n| n == "wall").unwrap() as i64;
-    let label = study.get_mesh_label("surface", None)?;
-    let on_wall: Vec<usize> = (0..label.len()).filter(|&k| label[k] == wall).collect();
-    let block = study.get_field("cp", .., on_wall)?;   // runs x wall nodes
-    let lowest = (0..block.shape[0])
-        .map(|run| (0..block.shape[1]).map(|k| block[[run, k]]).fold(f64::INFINITY, f64::min));
+    let study = study::open("cylinder.gamut")?;
+    println!("{} runs, {} nodes", study.n_rows()?,
+             study.describe("mesh")?.n_points.unwrap_or(0));
+    let zone = study.values::<String>("surface", ..)?;
+    let on_wall: Vec<usize> = (0..zone.len()).filter(|&k| zone[k] == "wall").collect();
+    let block = study.values::<f64>("cp", nodes(&on_wall))?; // runs x wall nodes
+    let lowest = block.values.chunks(on_wall.len()).map(|run| run.iter().copied().fold(f64::INFINITY, f64::min));
     println!("lowest cp on the wall, by run:{}", lowest.map(|v| format!(" {v:.2}")).collect::<String>());
-    let top = study.get_field("cp", .., 12)?;   // node 12, the top, in every run
+    let top = study.values::<f64>("cp", node(12))?; // node 12, the top, in every run
     println!("cp at the top of the cylinder, run by run:{}",
              top.values.iter().map(|v| format!(" {v:.2}")).collect::<String>());
     Ok(())

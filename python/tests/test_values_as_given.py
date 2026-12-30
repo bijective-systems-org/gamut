@@ -643,7 +643,7 @@ signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
 resource.setrlimit(resource.RLIMIT_FSIZE, (200_000, 200_000))
 with gamut.exchange.new_study() as s:
     s.set_rows(np.arange(400_000))
-    s.add_quantity("p", "Pa", np.arange(400_000.0))
+    s.add_quantity("p", "Pa", np.random.default_rng(0).random(400_000))
     s.create({p!r})
 """
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, env=dict(os.environ))

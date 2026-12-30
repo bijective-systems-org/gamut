@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(gamut VERSION 3.0.2 LANGUAGES C CXX)
+project(gamut VERSION 3.1.0 LANGUAGES C CXX)
 
 # The shared core: one C++ library behind a plain C interface, gamut/1
 # files through include/gamut/gamut.h and gamut/2 files through
@@ -63,6 +63,7 @@ set(GAMUT_CORE_SOURCES
   src/units.cpp
   src/sha256.cpp
   src/h5.cpp
+  src/kept_state.cpp
   src/chunk.cpp
   src/chunks.cpp
   src/schema.cpp
@@ -75,10 +76,13 @@ set(GAMUT_CORE_SOURCES
   src/evaluate.cpp
   src/copy.cpp
   src/file_state.cpp
+  src/run_log.cpp
   src/session.cpp
   src/notice.cpp
   src/select.cpp
   src/capi.cpp
+  src/study_read.cpp
+  src/study_write.cpp
 )
 
 # The objects once, linked into the shared library the bindings load and
@@ -144,6 +148,11 @@ if(GAMUT_BUILD_TESTS)
                          ${GAMUT_FP_FLAGS} ${GAMUT_SANITIZER_FLAGS})
   target_link_libraries(core_writer_reader_tests PRIVATE ${HDF5_HL_LIBRARIES} ${HDF5_C_LIBRARIES}
                         ZLIB::ZLIB Threads::Threads)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # The append test replaces a file just after reading it. Keep the real
+    # read, including the sanitizer's checks, under either large-file ABI.
+    target_link_options(core_writer_reader_tests PRIVATE "LINKER:--wrap=pread,--wrap=pread64")
+  endif()
   add_test(NAME core_writer_reader_tests COMMAND core_writer_reader_tests
            WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
   # The C++ interface, linked to the shared library as a program using it is.
@@ -154,6 +163,11 @@ if(GAMUT_BUILD_TESTS)
   target_compile_definitions(header_tests PRIVATE GAMUT_TEST_MAJOR=${PROJECT_VERSION_MAJOR})
   target_link_libraries(header_tests PRIVATE gamut Threads::Threads)
   add_test(NAME header_tests COMMAND header_tests WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+  # The calls that both formats share, in C++ and C.
+  add_executable(study_tests tests/study_tests.cpp)
+  target_compile_options(study_tests PRIVATE ${GAMUT_WARNINGS} ${GAMUT_SANITIZER_FLAGS})
+  target_link_libraries(study_tests PRIVATE gamut Threads::Threads)
+  add_test(NAME study_tests COMMAND study_tests)
 endif()
 
 include(formats/gamut2/exchange.cmake)
@@ -177,7 +191,7 @@ else()
           LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
           ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-  install(FILES include/gamut/gamut.h include/gamut/gamut.hpp
+  install(FILES include/gamut/gamut.h include/gamut/gamut.hpp include/gamut/study.h include/gamut/study.hpp
                 formats/gamut2/include/gamut/exchange.h
                 formats/gamut2/include/gamut/exchange.hpp
           DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/gamut)

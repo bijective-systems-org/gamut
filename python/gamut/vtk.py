@@ -1,4 +1,4 @@
-"""VTK in and out of Gamut files, on PyVista and pandas (the `vtk` extra:
+"""VTK in and out of gamut/1 files, on PyVista and pandas (the `vtk` extra:
 `pip install "bijective-gamut[vtk]"`).
 
     gamut-vtk import RUNS_DIR [-o study.gamut] [--parameters CSV]
@@ -600,7 +600,10 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
 
     # First pass: the same arrays everywhere; one mesh or a mesh per run;
     # is the geometry fixed?
-    notes: list[str] = []
+    silent = [c for c in param_cols if not roles.get(c)]
+    notes: list[str] = [] if not silent else [
+        f"{', '.join(silent)}: {parameters} gives no role, so it is design, for what is built. A line that starts with role, under the "
+        "units, says condition for what is set for the run otherwise"]
     first = _read(folder, files[0], notes)
     types0, offsets0, conn0 = first["cells"]
     if (types0 == 42).any():
@@ -827,13 +830,22 @@ def import_folder(folder: str, out: str, parameters: str | None = None,
 
 
 def export_study(path: str, folder: str) -> dict[str, Any]:
-    """One .vtu per row, with parameters.csv and fields.csv, so `import`
+    """From gamut/1, one .vtu per row with parameters.csv and fields.csv, so `import`
     reads the folder back. The report's notes say what changed or was left out."""
     path, folder = _home(path), _home(folder)
-    os.makedirs(folder, exist_ok=True)
     with gamut.open(path) as study:
+        if not isinstance(study, gamut.Study):
+            if not study.names("meshes"):
+                raise Problems([f"{path} is a gamut/2 study with no mesh. Use gamut get to export values."])
+            if not study.n_rows:
+                raise Problems([f"{path} has no runs to export."])
+            raise Problems([f"{path} is gamut/2. gamut-vtk export takes a gamut/1 study. "
+                            "To save one mesh in Python, choose a row with geometry and use "
+                            "study.mesh(row=...).to_pyvista().save(...). "
+                            "If a run has several meshes, give the mesh name too."])
         if study.type == "table":
             raise Problems([f"{path} has no mesh; there is nothing to write as VTK"])
+        os.makedirs(folder, exist_ok=True)
         params = study.names("parameters")
         labels = [n for n in study.names("labels") if n != "file"]
         has_file = "file" in study.names("labels")
@@ -935,7 +947,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-marking-notice", action="store_true",
                     help="do not print a marked file's portion marking on stderr when it opens")
     sub = ap.add_subparsers(dest="command", required=True)
-    imp = sub.add_parser("import", help="a folder of VTK runs to one study file")
+    imp = sub.add_parser("import", help="a folder of VTK runs to one gamut/1 study")
     imp.add_argument("folder", help="the folder of runs, a .vtu, .vtp, .vtk or .pvtu file per run")
     imp.add_argument("-o", "--output", default=None,
                      help="the study file to write (default: the folder's name with .gamut)")
@@ -946,8 +958,10 @@ def main(argv: list[str] | None = None) -> int:
     imp.add_argument("--round-bits", type=int,
                      help="the mantissa bits each field keeps (default: every bit)")
     imp.add_argument("--json", action="store_true", help="print the report as one JSON document")
-    exp = sub.add_parser("export", help="a study file to one .vtu per run")
-    exp.add_argument("study", help="the study file to write out (.gamut)")
+    exp = sub.add_parser("export", help="a gamut/1 study to one .vtu per run",
+                         description="For gamut/2, save one mesh at a time in Python with "
+                                     "study.mesh(row=...).to_pyvista().save(...).")
+    exp.add_argument("study", help="the gamut/1 study to write out")
     exp.add_argument("folder", help="where the .vtu files, parameters.csv and fields.csv go")
     exp.add_argument("--json", action="store_true", help="print the report as one JSON document")
     a = ap.parse_args(argv)

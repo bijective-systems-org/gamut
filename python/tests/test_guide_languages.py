@@ -55,7 +55,7 @@ def test_examples_print_what_their_page_shows(tmp_path):
         compiler, flags = ("cc", ["-std=c99"]) if source.suffix == ".c" else ("c++", ["-std=c++17"])
         program = tmp_path / f"{source.stem}_{source.suffix[1:]}"
         subprocess.run([compiler, *flags, "-Wall", "-Wextra", "-Werror", "-pedantic",
-                        str(source), f"-I{ROOT / 'include'}",
+                        str(source), f"-I{ROOT / 'include'}", f"-I{ROOT / 'formats/gamut2/include'}",
                         f"-L{library.parent}", "-lgamut3", "-lm", f"-Wl,-rpath,{library.parent}",
                         "-o", str(program)], check=True, capture_output=True)
         directory = tmp_path / (program.name + "_files")

@@ -80,9 +80,10 @@ own run names go in a label (§3.4).
 A parameter is a per-row number that locates a run in the sampled space.
 It has:
 
-- `role`: `design` (the shape of the thing: a geometry or design
-  variable), `condition` (how it is operated: Mach, incidence,
-  altitude, load) or `time` (§3.3). Roles exist because each changes a
+- `role`: `design` (what is built: a geometry, a material or another design
+  variable), `time` (that within a run, §3.3) or `condition` (everything else that was set for the
+  run or that it was found under: how the thing was operated, as Mach, incidence, altitude or load, and how it was
+  computed or measured, as a mesh size, a tolerance or a seed). Roles exist because each changes a
   tool's default: a geometry model takes the design parameters; time
   animates and groups rows; a trainer holds out by group.
 - `units`, required (§3.7).
@@ -579,7 +580,8 @@ model data.
                                title?, license?, references?, source?,
                                portion_marking?,
                                generalisation_group? (data), trained_on? (model),
-                               evaluated_from? (data)
+                               evaluated_from? (data),
+                               unfinished? (while runs are added, §11.6)
     /row                       (row) int64, unlimited: the row ids
     /category_<t>              dimension scales, unlimited
     /<parameter>               (row) float64 | int64
@@ -841,6 +843,23 @@ the same rule. When a name needs a wider category table,
 the writer fills a replacement beside the old table and attaches the
 scale before removing the old table and renaming the replacement.
 
+### 11.6 A file that is being written
+
+A writer that adds runs to a new file can put them on the disk as they come,
+so that a program that is killed leaves the runs it had. While it does, the root has
+the text attribute `unfinished`, whatever its text, and closing the file removes it. A finished file never has
+it. A reader reads a file that has it as any other, says that its program did
+not finish it, and a validator reports W12. Opening such a file to add runs and closing it
+finishes it. A reader that does not know the attribute ignores it (§17).
+
+A run changes several datasets, and HDF5 changes a file in many places for it. So that the file
+on the disk stays whole, this library writes the new data behind its end and holds back what replaces older
+bytes until all of the run is there. It writes those bytes in one go. In that moment the root's
+`format` is `gamut/~`, which every reader refuses (E1), and it is `gamut/1` again with the last
+of them. A program that is killed in that moment, under a millisecond for most studies, leaves a file
+that cannot be opened. One that is killed at any other time leaves every run whose addition was complete. The
+library asks nothing of the drive, so a power failure can cost more.
+
 ## 12. Model data codec
 
 A model's numbers are a nested dictionary whose leaves are numbers,
@@ -1001,6 +1020,7 @@ Errors make a file invalid; warnings are reported and the file is accepted.
 | W9 | two rows of one run at the same time (decidable with `run_group`) |
 | W10 | a negative `std` |
 | W11 | an array whose values were not checked because it holds more than 2²⁶ (67108864) values, the reference validator's limit |
+| W12 | an `unfinished` file, whose writer stopped before it closed it (§11.6) |
 
 ## 17. Versions and additions
 

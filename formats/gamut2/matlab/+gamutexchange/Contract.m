@@ -61,20 +61,31 @@ classdef Contract < handle
             n = gamutexchange_mex('numbers', c.Handle, operation);
         end
 
-        function notice = copy(c, path)
+        function notice = copy(c, path, varargin)
             %COPY Publishes the whole contract unchanged at a new path and
-            %   returns the library's notice, as gamutexchange.Study/create.
-            notice = gamutexchange_mex('copy', c.Handle, path);
+            %   returns the library's notice, as gamutexchange.Study/create,
+            %   whose options it takes.
+            notice = gamutexchange.internal.publish('copy', c.Handle, path, struct(varargin{:}));
         end
 
-        function r = prepareRequest(c, query, rows, resultId, resultRevision)
+        function r = prepareRequest(c, query, rows, resultId, resultRevision, varargin)
             %PREPAREREQUEST Checks a request to apply every operation to the
-            %   rows of query (a gamutexchange.Study) whose int64 IDs rows
-            %   holds, in that order, for a result identified as resultId,
-            %   resultRevision. Nothing is computed. The request stays valid
-            %   after this contract and the query are released.
+            %   rows of query, a gamutexchange.Study or gamut.OpenStudy, whose
+            %   int64 IDs rows holds, in that order, for a result identified as
+            %   resultId, resultRevision. Nothing is computed. The request stays
+            %   valid after this contract and the query are released. A query
+            %   that states another value of a constant than the contract, or
+            %   another support or axis of a result, is refused, unless
+            %   'useModelConstants', true asks for the contract's. The remarks of
+            %   the request say what else to look at, such as inputs outside the
+            %   contract's bounds. They are also shown as a warning, and
+            %   'strict', true refuses them instead. If markings differ, give
+            %   'marking' or set 'markingFrom' to 'model' or 'query'.
+            query = gamutexchange.internal.coupled(query);
+            gamut_mex('notices');   % what the core tells is shown through this gateway
             r = gamutexchange.Request(gamutexchange_mex('prepare_request', c.Handle, ...
-                query.Handle, rows, resultId, resultRevision));
+                query.Handle, rows, resultId, resultRevision, struct(varargin{:})));
+            gamut_mex('notices');
         end
     end
 end

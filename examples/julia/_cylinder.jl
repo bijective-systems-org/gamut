@@ -1,19 +1,18 @@
 # The ring of quadrilaterals around a cylinder that several examples share,
 # as examples/_cylinder.py.
 
-"""Points (nodes × 2), cells (types, offsets, connectivity) and the polar
-coordinates of each node, for a ring of quads around a cylinder."""
+"""Points (nodes × 2), cells (types, offsets, connectivity, counted from 1) and
+the polar coordinates of each node, for a ring of quads around a cylinder."""
 function ring(; n_theta=48, n_r=12, radius=1.0, outer=6.0)
     theta = range(0, 2π; length=n_theta + 1)[1:end-1]
     rings = radius .* exp10.(range(0, log10(outer); length=n_r))
     t = vec([θ for θ in theta, ρ in rings])            # around each ring first
     r = vec([ρ for θ in theta, ρ in rings])
     points = hcat(r .* cos.(t), r .* sin.(t))
-    quads = [[j * n_theta + i, j * n_theta + (i + 1) % n_theta,
-              (j + 1) * n_theta + (i + 1) % n_theta, (j + 1) * n_theta + i]
-             for i in 0:n_theta-1, j in 0:n_r-2]
-    cells = (fill(UInt8(9), length(quads)),             # VTK quadrilateral
-             collect(0:4:4 * length(quads)),
+    node(i, j) = (j - 1) * n_theta + mod1(i, n_theta)
+    quads = [[node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1)] for i in 1:n_theta, j in 1:n_r-1]
+    cells = (fill(9, length(quads)),                    # VTK quadrilateral
+             1:4:4 * length(quads) + 1,
              reduce(vcat, vec(quads)))
     return points, cells, t, r
 end

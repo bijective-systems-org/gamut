@@ -11,8 +11,12 @@ namespace internal {
 
 struct FileState {
   bool exists = false;
+  bool named = true;       // whether the file still has a name anywhere; true where the system does not say
   std::uint64_t device = 0, id = 0, size = 0;
   std::pair<std::int64_t, std::int64_t> modified;
+  // When anything about it changed last, its names included; no program sets
+  // this. Nothing on Windows.
+  std::pair<std::int64_t, std::int64_t> touched;
 
   // The same file, whatever was written to it meanwhile.
   bool same_file(const FileState& o) const { return exists && o.exists && device == o.device && id == o.id; }

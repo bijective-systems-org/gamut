@@ -28,8 +28,8 @@ Open an issue first, with:
 
 The specification, the corpus and the core change together. A change to
 `gamut/2` names the section of its specification and the core's tests
-that pin it. For at least two years after the 3.0 release, its files must
-still open in the 3.0 reader.
+that pin it. Something that version 3.0 cannot say needs a newer version of the
+format, as section 1.2 of its specification describes.
 
 ## Building and running the checks
 
@@ -84,7 +84,7 @@ cd python && python -m pytest -q tests
 The tests include `gamut.exchange`. They also run every script in
 `examples/`, check that each page of
 `docs/guide/` quotes its example and shows what it prints, run the
-command-line page's sessions, and build the C example. Change an example
+command-line page's sessions, and build the C and C++ examples. Change an example
 and its page together.
 
 Julia's tests, which include `GamutFile.Exchange`, and the corpus from

@@ -5,41 +5,39 @@
 // C++ examples are the same program and print the same lines.
 //
 //   cargo run --example refinement      (in rust/, with GAMUT_LIB_DIR set)
+use gamut::study::{self, row};
+
 mod cylinder;
 use cylinder::{pressure, ring};
 
 fn main() -> Result<(), gamut::Error> {
-    let mut study = gamut::create("refinement.gamut", "example refinement", "changing", "run")?;
-    study.declare_coordinates("m", 2)?;
-    study.declare_parameter("cells_round", "design", "1")?;
-    study.declare_scalar("cp_min", "1")?;
-    study.declare_field("cp", "cell", "1")?;
+    let mut refinement = study::create("refinement.gamut")?;
+    refinement.set("source", "example refinement")?;
+    refinement.input("cells_round", &[("units", "1".into()), ("role", "condition".into())])?;
+    refinement.result("cp_min", "1")?;
+    refinement.result("cp", &[("units", "1".into()), ("at", "cell".into())])?;
+    refinement.mesh("mesh", &[("units", "m".into()), ("varies", "mesh".into())])?;
     for n in [24, 48, 96] {
-        let g = ring(n, n / 4, 1.0);
-        let (mut t, mut r) = (Vec::new(), Vec::new());   // each cell's centre, in polar coordinates
-        for c in g.cells.offsets.windows(2) {
-            let (mut x, mut y) = (0.0, 0.0);
-            for &k in &g.cells.connectivity[c[0] as usize..c[1] as usize] {
-                x += g.points[2 * k as usize];
-                y += g.points[2 * k as usize + 1];
-            }
-            t.push((y / 4.0).atan2(x / 4.0));
-            r.push((x / 4.0).hypot(y / 4.0));
+        let mesh = ring(n, n / 4, 1.0).mesh;
+        let (mut t, mut r) = (Vec::new(), Vec::new()); // each cell's center, in polar coordinates
+        for quad in mesh.cell_connectivity.chunks(4) {
+            let x = quad.iter().map(|&k| mesh.points[2 * k as usize]).sum::<f64>() / 4.0;
+            let y = quad.iter().map(|&k| mesh.points[2 * k as usize + 1]).sum::<f64>() / 4.0;
+            t.push(y.atan2(x));
+            r.push(x.hypot(y));
         }
         let cp = pressure(&t, &r, 1.0, 0.0);
         let cp_min = cp.iter().copied().fold(f64::INFINITY, f64::min);
-        study.add_run_with_geometry(&[("cells_round", (n as f64).into()), ("cp_min", cp_min.into())], &[("cp", &cp)],
-                                    &gamut::Geometry { points: &g.points, cells: Some(&g.cells), labels: &[] })?;
+        refinement.add_run(&[("cells_round", (n as f64).into()), ("cp_min", cp_min.into()), ("cp", cp.into())],
+                           &[("mesh", &mesh)])?;
     }
-    study.close()?;
+    refinement.close()?;
 
-    let study = gamut::open("refinement.gamut")?;
-    let rounds: Vec<f64> = study.get_parameter("cells_round", ..)?;
-    for (row, round) in rounds.iter().enumerate() {
-        let cells = study.get_cells(Some(row))?;
-        let cp = study.get_field("cp", row, ..)?.values;
-        println!("{round} cells round: {} nodes, {} cells, lowest cell cp {:.3}",
-                 study.get_points(Some(row))?.shape[0], cells.types.len(),
+    let study = study::open("refinement.gamut")?;
+    for (k, round) in study.values::<f64>("cells_round", ..)?.values.into_iter().enumerate() {
+        let mesh = study.mesh("", row(k))?;
+        let cp = mesh.cell_data["cp"].clone().read::<f64>()?.values;
+        println!("{round} cells round: {} nodes, {} cells, lowest cell cp {:.3}", mesh.n_points(), mesh.n_cells(),
                  cp.iter().copied().fold(f64::INFINITY, f64::min));
     }
     Ok(())

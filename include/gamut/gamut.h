@@ -79,7 +79,7 @@ typedef struct {
   int64_t count;
 } gamut_sel;
 
-/* The library's version ("3.0.2") and the format the calls of this
+/* The library's version ("3.1.0") and the format the calls of this
  * header write ("gamut/1"); gamut_exchange_format gives gamut/2's.  Static
  * strings; never freed.  The version's first number is the major version
  * the library file is named for (libgamut3, gamut3.dll); a caller that
@@ -189,7 +189,10 @@ GAMUT_API int gamut_batch_names(gamut_file* f, const char* label, const char* co
 GAMUT_API int gamut_batch_geometry_for_row(gamut_file* f, gamut_error* err);
 GAMUT_API int gamut_batch_geometry_for_member(gamut_file* f, const char* member, gamut_error* err);
 /* On success first_id, if non-NULL, receives the first assigned row id.
- * An empty batch assigns no ids. Ignore first_id in that case. */
+ * An empty batch assigns no ids. Ignore first_id in that case.
+ * A new file has the runs on the disk afterwards, so that a program that is
+ * killed leaves a file with those it had, but for one that is killed in the moment
+ * in which the last bytes of a batch are put in place (SPEC.md section 11.6). */
 GAMUT_API int gamut_batch_commit(gamut_file* f, int64_t* first_id, gamut_error* err);
 GAMUT_API int gamut_flush(gamut_file* f, gamut_error* err);
 
@@ -241,7 +244,10 @@ GAMUT_API int gamut_open(const char* path, gamut_file** out, gamut_error* err);
  * Gamut; it must not throw or unwind.  Setting a sink, NULL included,
  * forgets which files were shown.  NULL restores the default, text and a
  * line break on stderr; a sink that does nothing turns the notice off, and
- * the program then has any duty to show the marking itself.
+ * the program then has any duty to show the marking itself.  The sink also
+ * gets what a gamut/2 call has to say of its own work, such as an input
+ * outside a model's bounds.  Only a marking's text ends with the line
+ * "---- end of portion marking ----", so a program can drop that alone.
  *
  * The library keeps fn and context until another call replaces them, and
  * calls fn on the thread whose call opened the file.  A call underway on
@@ -262,7 +268,8 @@ GAMUT_API int gamut_set_threads(gamut_file* f, int threads, gamut_error* err);
 GAMUT_API int gamut_info(const gamut_file* f, const char* key, gamut_strings** out, gamut_error* err);
 /* group: "parameters", "arrays", "labels", "scalars", "constants",
  * "node_fields", "cell_fields", "node_labels", "cell_labels", "tables",
- * "models". */
+ * "models".  They come by alphabet, and not in the order in which a model reads its
+ * inputs: gamut_study_names has that one, for "inputs". */
 GAMUT_API int gamut_names(const gamut_file* f, const char* group, gamut_strings** out,
                       gamut_error* err);
 /* A concept's attributes as two parallel lists. */
@@ -452,7 +459,11 @@ GAMUT_API void gamut_evaluation_free(gamut_evaluation* ev);
 /* --- Checking ------------------------------------------------------------- */
 /* Copies between files.  Each validates its source
  * first and checks everything before the first row is written.
- * gamut_append adds src's rows to dst in place (new ids continuing dst's,
+ * gamut_append joins studies of the same format at dst. For gamut/2,
+ * it publishes one revision (section 6 of the gamut/2 specification)
+ * in place of dst. Row IDs are preserved and must be disjoint. Markings
+ * must agree. Each source must contain at least one row.
+ * For gamut/1, it adds src's rows to dst in place (new ids continuing dst's,
  * tables merged by name); both need the same declarations, mesh and
  * member geometry. Both must name the same model in evaluated_from, or
  * both have no reference (absent or empty). gamut_extract writes the
@@ -464,6 +475,9 @@ GAMUT_API void gamut_evaluation_free(gamut_evaluation* ev);
 GAMUT_API int gamut_append(const char* dst_path, const char* src_path, int64_t* rows_added,
                        gamut_error* err);
 /* gamut_append, and the result's portion marking (spec section 11.5).
+ * For gamut/2, a nonblank marking states the result's marking. NULL
+ * requires agreement. To select an input see gamut_append_files_with
+ * in gamut/exchange.h. For gamut/1:
  * With marking NULL, a source whose marking is not the destination's (an
  * empty marking is none) is refused (E27) and an unmarked source takes the
  * destination's.  With marking, the caller states the result's marking:
@@ -473,8 +487,8 @@ GAMUT_API int gamut_append(const char* dst_path, const char* src_path, int64_t* 
 GAMUT_API int gamut_append_marked(const char* dst_path, const char* src_path, const char* marking,
                               int64_t* rows_added, gamut_error* err);
 /* gamut_append_marked for `count` sources (one or more) at once, in order:
- * the result of appending them one by one, made in one append session, so
- * the destination is copied once and gets all of their rows or none.
+ * one append session, so the destination gets all of their rows or none.
+ * For gamut/2, all sources contribute to the same revision.
  * Every source is checked before the destination is opened to write; a
  * source given twice, or that is the destination, is refused, and an
  * error about one source names it.  rows_added is the total. */
@@ -494,9 +508,11 @@ GAMUT_API int gamut_extract(const char* src_path, const char* dst_path, const ga
 GAMUT_API int gamut_write_copy(const char* src_path, const char* dst_path, gamut_error* err);
 
 typedef struct gamut_report gamut_report;   /* the findings of a validation */
-/* Validates a file against spec section 16.  A file that breaks rules is
- * not a failure of this call: its findings are in the report.  The call
- * fails only for a bad argument. */
+/* Validates a file of either format, gamut/1 against its spec section 16.  A
+ * file that breaks rules is not a failure of this call: its findings are in the
+ * report.  The call fails only for a bad argument.  The check of a gamut/2 file
+ * reads every value and stops at the first error, so its report has at most one
+ * finding. */
 GAMUT_API int gamut_validate(const char* path, gamut_report** out, gamut_error* err);
 GAMUT_API int64_t gamut_report_count(const gamut_report* r);
 /* Pointers stay valid until gamut_report_free. */

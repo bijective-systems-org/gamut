@@ -43,6 +43,14 @@ classdef Request < handle
             ids = gamutexchange_mex('request_rows', r.Handle);
         end
 
+        function t = remarks(r)
+            %REMARKS What to look at, a cell column of sentences: what
+            %   'useModelConstants' accepted, then inputs outside the contract's
+            %   bounds and descriptions and reference shapes that differ. Last,
+            %   how many of the requested rows have each status.
+            t = gamutexchange_mex('remarks', r.Handle);
+        end
+
         function x = expected(r)
             %EXPECTED Each result in the contract layout's order, as an
             %   answer must declare it: a struct array of result, units,
@@ -65,7 +73,21 @@ classdef Request < handle
             id = gamutexchange_mex('request_identity', r.Handle, 'result');
         end
 
-        function notice = publish(r, rows, answers, path)
+        function setText(r, key, value)
+            %SETTEXT What you say of the prediction in words: 'source' for
+            %   the program that computed it, 'title', 'license',
+            %   'references' or 'note'; value [] removes it. The predictions
+            %   published from here on have it.
+            gamutexchange_mex('request_set_text', r.Handle, key, value);
+        end
+
+        function setNotes(r, notes)
+            %SETNOTES Replaces every keyed note of the prediction, as
+            %   gamutexchange.Study/setNotes does.
+            gamutexchange_mex('request_set_notes', r.Handle, notes);
+        end
+
+        function notice = publish(r, rows, answers, path, varargin)
             %PUBLISH Publishes one answer per result, in any order, for the
             %   request's int64 rows in its order, with an attribution naming
             %   both sources and every binding. answers is a struct array of
@@ -74,8 +96,9 @@ classdef Request < handle
             %   class. The core compares every part with the request before
             %   it reads a value. Returns the library's notice, as
             %   gamutexchange.Study/create. A refusal publishes nothing and
-            %   leaves the request as it was, to answer again.
-            notice = gamutexchange_mex('publish', r.Handle, rows, answers, path);
+            %   leaves the request as it was, to answer again. The options are
+            %   those of create.
+            notice = gamutexchange.internal.publish('publish', r.Handle, rows, answers, path, struct(varargin{:}));
         end
     end
 end

@@ -1,5 +1,308 @@
 # Changelog
 
+## 3.1.0 (2026-12-30)
+
+One set of calls now writes and reads studies of both formats. `gamut/2` files
+are compressed, carry checksums and can hold a study
+larger than the computer's memory. Results that arrive later can be added to a
+study. New study calls such as `gamut.create(path, inputs=..., results=...)`
+write `gamut/2` by default. Use `format="gamut/1"` for an older reader.
+The earlier calls still write their original format. Opening an existing
+file leaves its format unchanged.
+
+Calls released in 3.0 remain available through 3.x. Some programs need changes.
+For example, a batch that omits the study's source can now stop a revision.
+See [What changed for existing programs](#what-changed-for-existing-programs).
+
+### One set of calls for both formats
+
+- `gamut get` exports values from `gamut/2` studies and predictions to
+  CSV or NumPy. Select runs by their stored IDs with `--row-ids` or by
+  position with `--rows`. Use `--reasons` to see why values are missing.
+- `gamut append` joins `gamut/2` studies in one revision. Each job must
+  use distinct row IDs. A repeated ID stops the whole join. Use
+  `--fill-missing-results` to combine runs with different floating-point
+  result columns. Their missing entries have reason `unspecified`.
+  Without that choice all files must declare the same quantities.
+- Use `gamut append --strict` to stop a `gamut/2` join when a comparison
+  needs your judgment. The JSON report now lists the remarks. Programs
+  can collect the same remarks for append, revisions and late results.
+- When markings differ, give the output marking or select a marked
+  input. This applies to append, revisions, late results and prediction
+  requests in `gamut/2`. On the command line use `--marking` or
+  `--marking-from`.
+- `gamut.open(path, "a")` also adds runs to a `gamut/2` study. It picks up
+  completed runs after an interruption. Check `study.row_ids` before
+  continuing. Closing the study writes one revision for the new runs.
+- For late results, an entry in `added_version_ids` identifies a contributing
+  version. Verify its rows before confirming they belong to the study.
+  Gamut refuses rows outside an ancestor's recorded row count.
+- `gamut.open` opens a study of either format, and `print(study)` says what it
+  holds, with the labels of its axes, its source and its notes.
+- `study.values(name)` reads any quantity, label or axis, for all rows or some, and
+  all nodes or cells or some. `study.reasons(name)` says why values are missing.
+- `study.mesh(row=...)` gives the mesh of a run with the values on it, as a
+  `gamut.Mesh` with PyVista's names. `to_pyvista()` makes a PyVista mesh of it.
+- `study.describe(name)` gives entries that also read as fields, such as
+  `study.describe("cl").units`.
+- `gamut.create` takes `inputs`, `results` and `meshes` for both formats.
+  Each input says its role, `"design"`, `"condition"` or
+  `"time"`. `add_run` takes the values by name and
+  the mesh as a `gamut.Mesh` or a PyVista mesh.
+- A result that a run does not have is NaN in both formats. `gamut/2` keeps the
+  reason, given in place of the value, as `"failed"`, or beside an array that misses
+  some values, as `reasons={"cp": "failed"}`. A NaN without a reason is stored as
+  `"unspecified"`, and one line says how many there are and how to give the reason.
+- `gamut/2` has one more reason, `"not applicable"`: the run has nothing that
+  could have a value, such as the force in a bolt of a design without bolts.
+  [Missing values](https://bijective-systems-org.github.io/gamut/guide/12-missing-values.html)
+  explains the five reasons.
+- A `gamut/2` study keeps a run whose mesh failed: `add_run(..., mesh="failed")`,
+  where each run has a mesh of its own. `study.reasons("wing")` says why a run has none.
+  By column, a row that has nothing of a field gives the reason in place of its values.
+- `"group": "member"` in `meshes` stores one shape, or one mesh, for all runs of a member of
+  that label, in both formats. In 3.0 this took `per="group:member"` in `gamut/1`.
+- `study.create_revision` and `study.add_results` are there on a `gamut/2` study from
+  `gamut.open`, and take such studies. `gamut.create` takes the `file_id`, `revision`
+  and origin of a `gamut/2` study.
+- `source` names your program or where the numbers come from, in both formats.
+  `writer`, which the earlier form of `create` needs, is optional.
+- `gamut.open(path, "a")` adds runs to a `gamut/1` study with the same `add_run`, mesh and
+  fields included.
+- A `gamut/1` file has each run on the disk when `add_run` returns, so a program that is
+  killed, or a disk that is full, leaves the runs it had. [Two formats](https://bijective-systems-org.github.io/gamut/concepts/formats.html)
+  names the one short moment in which a kill still costs the file.
+- `create_revision` and `add_results` take `title`, `license`, `references` and `source`
+  for the new file. They are needed where the two files say different things, and `source` also where
+  the file that is added has none.
+- Both also take `notes`, which adds a note to those of the study or brings one up to date.
+  While runs are added to a `gamut/1` file, `study.notes["setup"] = "..."` does so.
+- Joining files says what nobody checked or wrote down: late results whose rows no input confirms,
+  results that neither file describes, runs that share a name, and notes that now cover both.
+- Where the study and late results both lack a value, `add_results` keeps the reason that says more,
+  whichever file has it, and names what it does not take. It refuses `"not applicable"` against a value, and a standard deviation that
+  comes without the value of the study that it describes.
+- `study.names("inputs")` has the labels that are inputs too, such as a turbulence model.
+- Runs that bring shapes of their own give them the row IDs as shape IDs, unless
+  `shape_id` says otherwise, so that two such files can be joined.
+- A call that is refused leaves the study as it was, and a run that `add_run` accepts can
+  be saved: what the file would refuse is refused with the run that brings it.
+- The units of a mesh that came from a study are compared with those declared.
+- `create(n_rows=...)` writes a `gamut/2` study a column at a time, with `add_mesh`,
+  `add_quantity` and `add_label`. Each takes one array or parts of it.
+- MATLAB, Julia, C++, C and Rust have the same calls, in `gamut/study.h`,
+  `gamut/study.hpp` and `gamut::study` for the last three.
+- [Two formats](https://bijective-systems-org.github.io/gamut/concepts/formats.html)
+  says when to choose which.
+
+**When you move code from `gamut.exchange` to these calls, check every use of
+`rows` first.** There, `rows` are the producer's row IDs. In `values`, `reasons` and
+`mesh`, `rows` and `row` are positions counted from 0, and the IDs go in `row_ids`
+and `row_id`. An ID given as a position can return another run without an error. On a study
+of `exchange.open_study` they take the IDs alone and refuse a position.
+[Earlier calls](https://bijective-systems-org.github.io/gamut/reference/earlier-calls.html)
+has a table of each call and what it is now. The calls of `gamut.exchange` that
+3.0 had still take IDs.
+
+### What changed for existing programs
+
+- `create_revision` refuses a batch without a `source` where the study has one, since its runs would stand
+  under a source that nobody stated for them. Give the source of the new file with the call, as
+  `create_revision(batch, 2, path, source="solver A")`, which can be the study's own. From C that is
+  `gamut_exchange_create_revision_with`. In 3.0 the study's source covered them without a word. A program for
+  both versions has to look at `gamut.__version__`, since 3.0 refuses a batch with a source and does not know `source=`.
+- `gamut append` says once the runs are in the file which `source`, title, license, references and notes of the
+  other file or document it does not take, and whose source the runs now stand under.
+- A label with listed `categories` says when a run brings another one, which is stored as before.
+- When joining runs on a fixed mesh, `create_revision` keeps all the category
+  names of a mesh label, even names that no node or cell uses.
+- A `gamut/1` file whose program was stopped opens with the runs it has and says so. 3.0 refused it.
+- Gamut 3.1.0 includes `bijective-gamut` 4.0.0 and `bijective-gamut-sys` 3.1.0.
+  The Rust API now has three new cases, `Reason::NotApplicable`,
+  `Collection::Frames` and `SupportKind::PositionFields`. A `match` on any
+  of these enums needs a fallback arm, even when it names every current case.
+  See [Upgrading from Gamut 3.0](https://bijective-systems-org.github.io/gamut/reference/rust.html#upgrading-from-gamut-30).
+- Adding runs to a `gamut/1` file with `gamut.open(path, "a")` says once when a result is left out, infinity or
+  a negative standard deviation is stored, or float64 values are rounded to the float32 of the file. A
+  whole number that float32 cannot hold is refused.
+- `compression` takes a gzip level from 0 to 9, where 3.0 took any true value as level 1. A
+  value that is neither a level nor true or false is taken as before, with a warning.
+- A run is refused when the disk has no room for it. The file keeps the runs before.
+- Each run of a new `gamut/1` file is written to the disk when it is added. A small run takes about three to
+  five times as long as in 3.0, some tenths of a millisecond for a few numbers. A run of large fields takes
+  as long as before.
+- `gamut.open` opens a `gamut/2` study, where 3.0 refused it. A program that relied
+  on the refusal should look at `study.format`.
+- `gamut.exchange.ExchangeError` is a kind of `GamutError`. An `except GamutError`
+  before `except ExchangeError` now takes both, so put `ExchangeError` first.
+- `gamut info` lists the inputs of a `gamut/1` model in the order in which the model reads them, where
+  3.0 listed them by name. A tool that takes them as one array needs that order.
+- `gamut info` prints the lines that `print(study)` does. A program that reads
+  its text should use `gamut info --json`, which for `gamut/2` now has the `notes`.
+- `gamut.create` refuses a word that a declaration does not know, such as `unit` for
+  `units`. In the earlier form, where it had no effect, it still has none, and a warning
+  says so.
+- `gamut.validate` takes files of both formats. For `gamut/2` it stops at the first
+  error.
+- Printing an open `gamut/1` study gives several lines. `repr(study)` stays one line.
+
+### Gamut 3.0 does not open the new files
+
+The specification in Gamut 3.0.0 to 3.0.2 promised that for two years
+the original 3.0.0 reader would open every new `gamut/2` file Gamut
+wrote with the same meaning. A change that a reader would refuse or
+interpret differently also required a new `format` value. **Gamut 3.1
+withdraws both commitments.** It keeps the name `gamut/2` while adding
+compression and lifting the 3.0 limit of 2 GiB of values.
+
+**Keep a copy before editing a 3.0 `gamut/2` study.** A successful
+`gamut append` replaces the destination with a 3.1 revision. In Python,
+adding runs or setting notes with `gamut.open(path, "a")` does the same
+on successful close. Neither saves a backup. Opening and closing a
+completed study without edits leaves it unchanged.
+
+- Gamut 3.0 refuses a file marked `NEEDS_GAMUT_3.1_OR_LATER`. It usually
+  names the marker. If an earlier check fails, it reports that problem
+  instead. For example, 3.0 accepts at most 1024 keyed notes.
+- To send a file to someone with Gamut 3.0, run
+  `gamut repack FILE -o NEW --for-reader 3.0`, or `exchange.repack` with
+  `for_reader="3.0"`. The new file has the limits of version 3.0.
+- Gamut 3.1 reads every `gamut/2` file that 3.0 wrote.
+
+Every Gamut 3.x release reads all versions of `gamut/2` published up to
+that release, from 3.0 on. Later major releases go on reading each version for at
+least two years after the last release that writes it. The format grows by
+numbered versions, and a file names the version it needs. The name `gamut/2`
+stays ([versions](https://github.com/bijective-systems-org/gamut/blob/main/formats/gamut2/SPEC.md#12-versions)).
+
+### Larger studies
+
+- Values are stored in chunks with gzip and a checksum for each. A chunk whose
+  bytes were damaged is refused (V3). `compression` sets the gzip level.
+- `gamut.open(path)` and `exchange.open_study(path)` leave the values in a file
+  of version 3.1. Each is checked before it is returned, `gamut.validate` checks
+  them all, and the file stays open until the study is closed. `check="all"` checks and loads the
+  whole file first and closes it, as is still done for every file of version
+  3.0. A program that changes the file while the study is open, or keeps
+  hundreds of studies open, needs it.
+- A study written by column goes straight into its file, with values and meshes
+  a part at a time.
+- Revisions and predictions do not load the whole study either.
+- A guide shows [studies larger than memory](https://bijective-systems-org.github.io/gamut/guide/large-studies.html) and
+  what they cost.
+
+### Studies that grow
+
+- `Study.add_results` writes a new revision with results that arrived later: a
+  new quantity, or values that were missing. It joins rows, sites and cells by
+  ID and never replaces a value. A row that the study has in part is completed
+  only by the whole row, so that two runs are never mixed in one field.
+- A revision can bring new categories, such as a new geometry. Categories are matched by
+  name, whatever their order in the file of new runs, and so are those of a question to a
+  model. New runs of which none has a value of a result join a study of either float type.
+- A question to a model says when it leaves out one of the model's constants, or gives an
+  input's standard deviation, which the model does not take. `strict=True` refuses it.
+- Every version of a study gets an id of its own, `version_id`, and a revision
+  names the ids it grew from. Two people who both extend revision 6 can be told
+  apart. A copy keeps the id. A program that changes a file in place, such as
+  h5py, must give it a new one.
+- A study saved without a `file_id` gets a random one and revision 1, so it can
+  be revised and used as a query. A study that 3.0 saved without one can be
+  revised too.
+- A file says when it was made (`created`) and by which Gamut (`written_with`). A model
+  can name the studies it was trained on (`trained_on_version_ids`).
+  A revision names the files whose runs or results went into it
+  (`added_version_ids`), and a study can name the files it was made from, such as
+  the family of shapes of a sweep (`derived_from_version_ids`).
+- A revision can widen the bounds of an input, which is reported on standard
+  error. Two ranges with a gap between them are refused.
+
+### What the numbers mean
+
+- A `gamut/2` study can have frames, named sets of right-handed axes. A force, a coefficient or a
+  mesh names the frame that it is given in: `create(frames={"body": "x aft, z up"}, ...)` and
+  `"vector": ["x", "y", "z"], "frame": "body"` on a result. A force per run and a constant can be a vector.
+- A frame can turn and move in another one from run to run, by the directions of its axes and its origin.
+  `add_run` refuses axes that are not of length 1, at right angles or right-handed.
+- A coefficient names what it was made with, such as its reference area, in `"reference_values"`.
+- A mesh with two coordinates can say that they are x and z, or r and x. `to_pyvista` puts them there.
+- Two files that are joined have the same frames with the same descriptions, and what one of them leaves out is a
+  difference. A late value comes with the axes and reference values of its run.
+- `print(study)`, `study.names("frames")`, `study.describe(name)` and `gamut info` show all of it. Gamut
+  returns numbers in the frame in which they were given. A new
+  [page](https://bijective-systems-org.github.io/gamut/guide/13-frames.html) shows them.
+- `study.describe` of a vector has `directions`, one for each column.
+- A quantity, mesh, axis or label can have a `description`, such as "positive
+  nose up".
+- Everything is listed in the order in which its producer added it.
+- A file says which quantities are results. Before, a quantity without an input
+  role could also be an input that nobody had declared.
+- A field can be declared as an input, such as a heat flux given to a solver, and
+  a category as one that was set or found, such as a turbulence model or a flow regime. An input can have a standard
+  deviation or quantiles.
+- `Study.set_relation` asks for a method where one quantity gets a second
+  standard deviation, so that a reader can tell the two apart.
+
+### Asking a model
+
+- A request is refused when the query states another value of a constant than
+  the model, such as another reference area. Gamut 3.0 used the model's without a
+  word. `use_model_constants=True` asks for the model's.
+- Inputs outside the model's bounds are reported on standard error when the
+  request is made, and by `Request.remarks`. `strict=True` refuses them. The same
+  holds for a long name or a description that differs or that only the query gives. What
+  only the model describes is told and never refused.
+- A prediction records the version ids of its model and query. It can say in
+  words what computed it (`Request.set_text`, `Request.set_notes`).
+
+### Predicted shapes
+
+- A model can compute a geometry, or take one as input. The points of such a
+  mesh are a vector, one field for each coordinate, so they can have a standard
+  deviation or quantiles as any other result (`add_mesh(..., positions=...)`).
+  `study.mesh(row=...)` returns the shape of a row. The
+  [guide](https://bijective-systems-org.github.io/gamut/guide/exchange.html#ask-a-model-for-a-prediction)
+  has an example.
+
+### Names
+
+- Categories can be any text, such as `k-omega SST`, and more than 256.
+- A quantity, mesh, axis or label can have a `long_name` such as `L/D`. xarray
+  labels a plot with it.
+- The method of an uncertainty can have 1024 bytes.
+
+### Models
+
+- In Python and Julia the numbers of an operation can also be texts, lists of
+  texts, booleans, single numbers, `None` or `nothing`, and dictionaries of
+  these. C++, Rust and MATLAB take lists of texts too.
+
+### Files from other programs
+
+- `gamut repack` and `exchange.repack` check a file that netCDF, xarray, h5py or
+  h5repack saved and write it again as Gamut stores it. They refuse a file in
+  which a value may never have been written. The new file has a version id of its
+  own and names the one that the other program changed.
+- `exchange_migrate` converts labels with any category names.
+
+### Changed behavior
+
+- Opening a `gamut/2` file that has a marking gives the same notice as a
+  `gamut/1` file, on standard error, as a warning in MATLAB and as a message in
+  Julia. `set_marking_notice` turns it off.
+- For a `gamut/2` study or prediction of version 3.1, `gamut info` checks
+  the declarations and reads the data needed for the summary.
+  `gamut validate` checks every value.
+- `gamut info` and the study summary list the categories of a `gamut/2` group
+  that have no rows. For the full list, use `without_rows` in the group's
+  description or in the JSON output of `gamut info`. Reading the group
+  description checks its codes and refuses an unknown code with X7.
+- h5py's `detach_scale` does not work on the new files, which leave out
+  `REFERENCE_LIST`.
+- Programs built against Gamut 3.0 run with the 3.1 library. A category and the
+  method of an uncertainty can now be longer than `GAMUT_EXCHANGE_NAME_SIZE`. A
+  call with a shorter buffer fails and writes nothing.
+
 ## 3.0.2 (2026-12-26)
 
 This release corrects errors in 3.0.1, most of them in uncommon use. Neither
@@ -88,7 +391,7 @@ if you did one of the following.
 - Permissions that you change during an append are kept, except on Windows.
 - A file that has label codes outside their table takes no runs with new names. A
   new name would have become the name of such a code.
-- A mesh of 2^30 nodes or more can be written.
+- A mesh of 2³⁰ nodes or more can be written.
 
 ### Error messages and checks
 

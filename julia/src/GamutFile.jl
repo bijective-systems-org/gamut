@@ -4,8 +4,8 @@
 Julia over the Gamut core library: the same calls as Python and MATLAB,
 in Julia's spelling. Positions (rows, nodes, cells)
 are 1-based; arrays come back with the logical axes in order, `p[run, node]`.
-Cell connectivity holds the stored 0-based node numbers, as in every
-language (VTK's convention).
+The cells of a `GamutFile.Mesh` name its points from 1 too. Those of the earlier
+calls, `get_cells` and `set_mesh!`, hold the stored 0-based node numbers.
 
 The core is found at `ENV["GAMUT_LIBRARY"]`, else beside this package in
 `build/` at the top of a checkout, and is used only when its version is
@@ -95,8 +95,10 @@ const NOTICE = Ref{Any}(true)
 function show_notice(path::Cstring, text::Cstring, ::Ptr{Cvoid})::Cvoid
     try
         show = NOTICE[]
-        if show === true
-            @info unsafe_string(text) _group=:marking
+        # Turned off is the marking alone, never what a call has to say of its own work.
+        marking = endswith(unsafe_string(text), "---- end of portion marking ----")
+        if show === true || (show === false && !marking)
+            @info unsafe_string(text) _group=(marking ? :marking : :remark)
         elseif show !== false
             show(unsafe_string(path), unsafe_string(text))
         end
@@ -220,8 +222,9 @@ end
 Where the notice on opening a marked file goes: `true` (the default) logs
 it with `@info` (group `:marking`), `false` turns it off, and a function of
 `(path, text)` receives it. It comes once per file per process; setting it
-again shows every file anew. A program that turns it off takes on any duty
-to show the marking: the file carries it whatever reads it.
+again shows every file anew. What a gamut/2 call says of its own work, such as
+an input outside a model's bounds, goes the same way (group `:remark`) and is
+not turned off. A program that turns the notice off takes on any duty to show the marking: the file carries it whatever reads it.
 """
 function set_marking_notice(show=true)
     show isa Bool || applicable(show, "", "") ||
@@ -316,18 +319,24 @@ mutable struct Study
     remove_on_close::Bool
     # Open to append, and no error of close has reached the caller.
     warns::Bool
+    # Of a file open to add runs: what each name was declared as, and what adds a
+    # run with its mesh (Shared.jl), which goes before the file does.
+    declared::Union{Nothing,Dict{String,String}}
+    more::Ptr{Cvoid}
     function Study(h, path, writing, mesh_kind="", per="")
         turn = ReentrantLock()
         s = new(h, path, writing, mesh_kind, per,
                 startswith(per, "group:") ? per[7:end] : "", 3,
-                Dict{String,Dict{String,String}}(), turn, 0, false, false, false)
-        close_ptr, abandon_ptr = sym(:gamut_close), sym(:gamut_abandon)
+                Dict{String,Dict{String,String}}(), turn, 0, false, false, false, nothing, C_NULL)
+        close_ptr, abandon_ptr, free_ptr = sym(:gamut_close), sym(:gamut_abandon), sym(:gamut_writer_free)
         finalizer(s) do x
             # A study left open is finished as close would, its temporary file
             # removed as close removes it. An error has no one to go to here:
             # that of an append is printed, as it can name the copy to look at.
             h = getfield(x, :handle)
             h == C_NULL && return
+            more = getfield(x, :more)
+            more == C_NULL || ccall(free_ptr, Cvoid, (Ptr{Cvoid},), more)
             err = Ref{CError}()
             if ccall(close_ptr, Cint, (Ptr{Cvoid}, Ref{CError}), h, err) != 0
                 getfield(x, :warns) && print_at_once("Warning: " * text(err[].message) * "\n")
@@ -399,12 +408,19 @@ function wait_for_reads(s::Study)
     end
 end
 
+function end_more(s::Study)
+    more, s.more = s.more, C_NULL
+    more == C_NULL || ccall(sym(:gamut_writer_free), Cvoid, (Ptr{Cvoid},), more)
+    return nothing
+end
+
 # A refused close (a shared mesh never set, a model file without a model)
 # keeps the study open to fix and close again.
 function Base.close(s::Study)
     @lock s.turn begin                  # after the runs another task is adding
         s.handle == C_NULL && return nothing
         wait_for_reads(s)
+        end_more(s)
         try
             disable_sigint() do         # an interrupt after the call would free the handle again
                 @mes gamut_close (Ptr{Cvoid},) s.handle
@@ -426,6 +442,7 @@ function abandon(s::Study, remove::Bool)
     @lock s.turn begin
         s.handle == C_NULL && return nothing
         wait_for_reads(s)
+        end_more(s)
         h, s.handle = s.handle, C_NULL
         ccall(sym(:gamut_abandon), Cvoid, (Ptr{Cvoid}, Cint), h, remove ? 1 : 0)
     end
@@ -441,8 +458,8 @@ function Base.deepcopy_internal(s::Study, seen::IdDict)
     return invoke(Base.deepcopy_internal, Tuple{Any,IdDict}, s, seen)
 end
 
-Base.show(io::IO, s::Study) =
-    print(io, "GamutFile.Study(", repr(s.path), s.writing ? ", writing" : "", isopen(s) ? "" : ", closed", ")")
+Base.show(io::IO, s::Study) = print(io, isopen(s) && !s.writing ? summary_text(s) :
+    "GamutFile.Study($(repr(s.path))$(s.writing ? ", writing" : "")$(isopen(s) ? "" : ", closed"))")
 
 function with_study(f, s::Study)
     r = try
@@ -488,6 +505,37 @@ pairs_of(d::NamedTuple) = [string(k) => v for (k, v) in pairs(d)]
 pairs_of(d) = throw(GamutError("", "names and what belongs to them are given as one Dict or NamedTuple, not " *
                                    "$(typeof(d)); many runs are one Dict of columns, never a Dict per run"))
 
+# The words of a declaration of the older form of create.
+const WORDS = Dict("parameter" => ("units", "role", "lower", "upper", "dtype", "run_group"),
+                   "array" => ("units", "role", "length", "lower", "upper", "dtype"),
+                   "label" => ("role", "categories"), "mesh label" => ("at", "categories"),
+                   "scalar" => ("units", "of", "statistic", "q", "method", "with_respect_to", "axis", "precision", "round_bits",
+                                "model", "output"),
+                   "field" => ("units", "of", "statistic", "q", "method", "with_respect_to", "axis", "precision", "round_bits",
+                               "model", "output", "at", "vector"),
+                   "coordinates" => ("units", "axes", "precision", "model", "output"))
+
+# Says which words of a declaration have no effect. Gamut 3.0 left them out without a word,
+# so a program that has one goes on.
+function known(d, name, kind)
+    for word in sort!(collect(keys(d)))
+        word in WORDS[kind] && continue
+        other = Dict("dtype" => "precision", "precision" => "dtype")
+        meant = get(other, word, "") in WORDS[kind] ? "; its type is its $(repr(other[word]))" : "; it has $(join(WORDS[kind], ", "))"
+        @warn "$name: a $kind has no $(repr(word)), so it has no effect$meant"
+    end
+    return d
+end
+
+# A type or a rounding given beside the declarations is of a name among them.
+function known_names(kw, what, groups...)
+    all = [k for g in groups for (k, _) in pairs_of(get(kw, g, nothing))]
+    for (name, _) in pairs_of(get(kw, what, nothing))
+        name in all || name == "coordinates" && what === :precision && get(kw, :coordinates, nothing) !== nothing ||
+            @warn "$what names $(repr(name)), which is not declared, so it has no effect"
+    end
+end
+
 function getstr(d, k, default="")
     v = get(d, k, default)
     v === missing && throw(GamutError("", "$k is text, not missing; leave it out when there is none"))
@@ -497,8 +545,13 @@ end
 function declare(h, kw)
     precision = Dict(pairs_of(get(kw, :precision, nothing)))
     round_bits = Dict(pairs_of(get(kw, :round_bits, nothing)))
-    if !get(kw, :compression, true)
-        @mes gamut_set_compression (Ptr{Cvoid}, Cint, Cint) h 0 0
+    known_names(kw, :precision, :parameters, :arrays, :scalars, :fields)
+    known_names(kw, :round_bits, :scalars, :fields)
+    level = get(kw, :compression, true)
+    if level !== true
+        level = level === false ? 0 : level
+        level isa Integer && 0 <= level <= 9 || throw(GamutError("", "compression is true, false or a level from 0 to 9, not $(repr(level))"))
+        @mes gamut_set_compression (Ptr{Cvoid}, Cint, Cint) h level (level > 0 ? 1 : 0)
     end
     for key in (:title, :license, :references, :source, :portion_marking, :trained_on)
         v = get(kw, key, nothing)
@@ -508,19 +561,19 @@ function declare(h, kw)
     end
     for (name, v) in pairs_of(get(kw, :labels, nothing))
         d = v === Bool ? Dict{String,Any}("role" => "categorical", "categories" => ["false", "true"]) :
-            v isa AbstractString ? Dict{String,Any}("role" => v) : spec(v, "role")
+            v isa AbstractString ? Dict{String,Any}("role" => v) : known(spec(v, "role"), name, "label")
         strs, ptrs = cstrings(get(d, "categories", String[]))
         GC.@preserve strs begin
             @mes gamut_declare_label (Ptr{Cvoid}, Cstring, Cstring, Ptr{Ptr{UInt8}}, Int64) h cs(name) cs(getstr(d, "role", "categorical")) ptrs length(ptrs)
         end
     end
     for (name, v) in pairs_of(get(kw, :parameters, nothing))
-        d = spec(v, "units")
+        d = known(spec(v, "units"), name, "parameter")
         has = haskey(d, "lower") || haskey(d, "upper")
         @mes gamut_declare_parameter (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cint, Cint, Cdouble, Cdouble, Cstring) h cs(name) cs(getstr(d, "role", "design")) cs(getstr(d, "units")) precision_code(get(precision, name, get(d, "dtype", nothing))) (has ? 1 : 0) Float64(get(d, "lower", NaN)) Float64(get(d, "upper", NaN)) cs(getstr(d, "run_group"))
     end
     for (name, v) in pairs_of(get(kw, :arrays, nothing))
-        d = spec(v, "units")
+        d = known(spec(v, "units"), name, "array")
         has = haskey(d, "lower") || haskey(d, "upper")
         len = get(d, "length", 0)
         (len isa Integer && !(len isa Bool)) || throw(GamutError("", "$name: length is a whole number, not $(repr(len))"))
@@ -528,11 +581,11 @@ function declare(h, kw)
     end
     c = get(kw, :coordinates, nothing)
     if c !== nothing
-        d = spec(c, "units")
-        @mes gamut_declare_coordinates (Ptr{Cvoid}, Cstring, Cint, Cint, Cstring, Cstring) h cs(getstr(d, "units")) precision_code(get(d, "precision", nothing)) Int(get(d, "axes", 3)) cs(getstr(d, "model")) cs(getstr(d, "output"))
+        d = known(spec(c, "units"), "coordinates", "coordinates")
+        @mes gamut_declare_coordinates (Ptr{Cvoid}, Cstring, Cint, Cint, Cstring, Cstring) h cs(getstr(d, "units")) precision_code(get(precision, "coordinates", get(d, "precision", nothing))) Int(get(d, "axes", 3)) cs(getstr(d, "model")) cs(getstr(d, "output"))
     end
     for (name, v) in pairs_of(get(kw, :mesh_labels, nothing))
-        d = spec(v, "at")
+        d = known(spec(v, "at"), name, "mesh label")
         strs, ptrs = cstrings(get(d, "categories", String[]))
         GC.@preserve strs begin
             @mes gamut_declare_mesh_label (Ptr{Cvoid}, Cstring, Cstring, Ptr{Ptr{UInt8}}, Int64) h cs(name) cs(getstr(d, "at", "cell")) ptrs length(ptrs)
@@ -546,10 +599,10 @@ function declare(h, kw)
         @mes gamut_declare_result (Ptr{Cvoid}, Cstring, Cstring, Cstring, Cint, Cstring, Cstring, Cint, Cdouble, Cstring, Cstring, Cstring, Cstring, Cint, Cstring, Cstring) h cs(name) cs(where) cs(getstr(d, "units")) precision_code(get(precision, name, get(d, "precision", nothing))) cs(getstr(d, "of")) cs(getstr(d, "statistic")) (q === nothing ? 0 : 1) Float64(something(q, 0.0)) cs(getstr(d, "method")) cs(getstr(d, "with_respect_to")) cs(getstr(d, "axis")) cs(getstr(d, "vector")) Cint(bits) cs(getstr(d, "model")) cs(getstr(d, "output"))
     end
     for (name, v) in pairs_of(get(kw, :scalars, nothing))
-        result(name, spec(v, "units"), "scalar")
+        result(name, known(spec(v, "units"), name, "scalar"), "scalar")
     end
     for (name, v) in pairs_of(get(kw, :fields, nothing))
-        d = spec(v, "units")
+        d = known(spec(v, "units"), name, "field")
         result(name, d, getstr(d, "at", "node"))
     end
     g = get(kw, :generalisation_group, nothing)
@@ -584,18 +637,84 @@ function axes_of(kw)
 end
 
 """
-    GamutFile.create(path; writer, parameters, arrays, labels, scalars, fields,
-                  mesh_labels, constants, mesh, per, coordinates, precision, round_bits,
-                  title, license, references, source, portion_marking,
-                  generalisation_group, compression)
+    GamutFile.create(path; inputs, results, labels, meshes, mesh_labels, constants, axes, frames, notes,
+                     format="gamut/2", n_rows, row_ids, source, writer, title, license, references,
+                     portion_marking, generalisation_group, compression, ...)
 
-Creates a data file and returns it open to add runs.
-Declarations are Dicts (or NamedTuples) from a name to its units text or
-to its specification, as in Python: `parameters = Dict("mach" => "1")`,
-`arrays = Dict("wall" => (units = "K", length = 200))`,
+Creates a study to write, a `GamutFile.NewStudy`. Give its runs one at a time with
+`add_run!`, and close it, or use the do-block form:
+
+    GamutFile.create("polar.gamut"; source="my solver", inputs=(alpha=(units="degree", role="condition"),),
+                     results=(cl="1", cd="1")) do study
+        GamutFile.add_run!(study, (alpha=2.0, cl=0.22, cd=0.01))
+    end
+
+`format` is "gamut/1" or "gamut/2". If an error ends the block, Gamut tries to save the
+runs already accepted. For a study written by column, only a successful `close` saves the columns.
+
+Declarations are named tuples or Dicts from a name to its words, as `(units="Pa", at="node")`,
+or for a result, a mesh or a label to its units or role alone. A named tuple keeps the order of its names; those of a Dict are
+stored by the alphabet. A word that a declaration does not know is refused.
+
+- `inputs`: `units`; `role`, "design" for what is built, "time", or "condition" for everything
+  else that is set for the run, such as a speed, a mesh size or a seed; `lower` and `upper`. A time can name in `run_group` the label that says which run each row belongs to.
+- `results`: `units`; `at`, "node" or "cell", for values on a mesh, and `mesh` where there are
+  several. One that describes another names it in `of`, with `statistic`, "std" or
+  "quantile" with `q`, and a `method`; or `with_respect_to` an input.
+- Of both: `dtype`, "float32", "float64" or "int64". Without it numbers are stored as Float64,
+  whole ones too, or as Float32 where all are given so; one that would be rounded is
+  refused. `vector`, as `("x", "y", "z")`, for one column per direction; `frame`, whose
+  directions these are, which a vector that is not on a mesh needs; or with a frame
+  `component`, the one direction that a single value is along, "-z" for the opposite of z;
+  `reference_values`, as `(area="sref",)`, the names of what the numbers were made with, by
+  words of yours; `axes`, the names of others in `axes`; `long_name` and `description`. `gamut/1` has no axes, long names or
+  descriptions, has whole numbers in inputs alone, and gives an input with several values
+  a `length`.
+- `meshes`: `units` of the points; `varies`, "points" where only they move from run to run,
+  "mesh" where each run has a mesh of its own, left out where every run has the same; `frame`,
+  that the points are in, and `coordinates`, which of its coordinates they have, as `("x", "z")`. Where
+  runs share shapes, `group` names the label, of the role "group", that says which shape
+  each has: every run brings its mesh, and each shape is stored once.
+  `gamut/1` has one, called "mesh", which takes a `dtype` of its points.
+- `labels`: names rather than numbers, by their role or as `(role="status",
+  categories=["converged", "failed"])`; `Bool` declares a false/true label.
+- `mesh_labels`: zones or patches, by `mesh` and `at`, with `categories` as text or without
+  for whole numbers. They come with the arrays on the mesh.
+- `constants`: one number for the whole study and its units, as `(area=(12.5, "m2"),)`, or in
+  `gamut/2` a vector, as `(hinge=(value=[6.0, 0.0, 0.5], units="m", vector=("x", "y", "z"), frame="body"),)`.
+- `axes` (`gamut/2`): `(frequency=(values, "Hz"), part=["real", "imaginary"], mode=3)`.
+- `frames` (`gamut/2`): right-handed coordinate frames, each by a description alone, as
+  `(body="x aft, y to starboard, z up",)`, or by its words. `parent` is the frame that `origin` and
+  `axes` are given in, as `(parent="body", origin="same", axes=(x="drag_direction", z="lift_direction"))`.
+  Each of these is the name of a vector, "same" for that of the parent, or numbers:
+  `[1.0, 0.0, 0.0]` for an axis and `([6.0, 0.0, 0.5], "m")` for an origin. An axis is a direction of
+  length 1. A vector that an axis names and nothing declares has one value per run, which
+  `add_run!` takes. `cylindrical_axis`, "x", "y" or "z", is the one that the directions "r" and
+  "theta" are about. `long_name` and `description`.
+- `n_rows` or `row_ids` (`gamut/2`): the rows, to write the study a column at a time with
+  `add_mesh!`, `add_quantity!`, `add_label!` and `add_frame!` in place of `add_run!`. Inputs, results and
+  meshes are then not declared here.
+- `source` is where the numbers come from, such as your program. `notes`, `title`, `license`,
+  `references` and `portion_marking` are about the file. `file_id`, `revision`,
+  `parent_revision`, `computed_from_version_id` and `derived_from_version_ids` (`gamut/2`) say
+  where the study comes from. `compression` is true, false or a level from 0 to 9.
+
+**The earlier form.** A `gamut/1` file can also be declared by its parts, with `writer`,
+`parameters`, `arrays`, `labels`, `scalars`, `fields`, `mesh_labels`, `constants`, `mesh`, `per`,
+`coordinates`, `precision` and `round_bits`, and `create` then returns a `GamutFile.Study`,
+whose `add_run!` and `add_runs!` take `fields`, `points` and `cells`:
+`parameters = Dict("mach" => "1")`, `arrays = Dict("wall" => (units = "K", length = 200))`,
 `fields = Dict("p" => (units = "Pa", at = "node"))`.
 """
-function create(path::AbstractString; writer::AbstractString, mesh=nothing, per=nothing, kw...)
+function create(path::AbstractString; writer=nothing, mesh=nothing, per=nothing, kw...)
+    if !isempty(intersect(keys(kw), NEWER_WORDS))
+        old = (k => v for (k, v) in (:mesh => mesh, :per => per) if v !== nothing)
+        format = get(kw, :format) do
+            unsafe_string(ccall(sym(:gamut_writer_default_format), Cstring, ()))
+        end
+        return new_study(path, format, Dict{Symbol,Any}(:writer => writer, old..., (k => v for (k, v) in kw if k !== :format)...))
+    end
+    writer === nothing && throw(GamutError("", "gamut/1 needs writer, the name of your program"))
     axes_of(kw)                      # before the file exists: a refusal leaves none
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @mes gamut_create (Cstring, Cstring, Cstring, Cstring, Ref{Ptr{Cvoid}}) cs(path) cs(writer) cs(something(mesh, "")) cs(something(per, "")) out
@@ -641,18 +760,63 @@ function started(s::Study, kw)
     return s
 end
 
-"""
-    GamutFile.open(path; mode="r", threads=1)
+# Whether the file is of gamut/2. What cannot be told is left to gamut_open,
+# which says what is wrong.
+function is_exchange(path)
+    try
+        return Exchange.identify(path) in (Exchange.STUDY, Exchange.CONTRACT)
+    catch e
+        # What cannot be opened at all is told by the reader of gamut/1, and what the file is by
+        # this one.
+        e isa GamutError || rethrow()
+        startswith(e.rule, "E") || e.rule == "X1" && !startswith(e.message, "the file ") ||
+            throw(GamutError("E1", "$path is no file that Gamut reads: $(e.message)"))
+        return false
+    end
+end
 
-Opens a file to read, or with `mode="a"` to add runs in place. `threads`
-decompresses field reads in that many threads.
 """
-function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1)
+    GamutFile.open(path; mode="r", threads=1, check=nothing, memory=nothing)
+
+Opens a study of either format to read. A `gamut/1` file gives a `GamutFile.Study`, and a
+`gamut/2` file a `GamutFile.OpenStudy`; both have `names`, `describe`, `values`, `reasons`,
+`mesh`, `study.n_rows` and `study.row_ids`, and `println(study)` says what it holds. Models
+of `gamut/2`, predictions, revisions and links between meshes are read with
+`GamutFile.Exchange`.
+
+For `gamut/1`, `threads` decompresses field reads in that many threads. For `gamut/2`,
+`check="all"` checks every value of the file first, where otherwise each is checked before
+it is returned, and `memory` bounds the bytes that values may take together, half of the
+computer's memory unless given. An option that the file's format does not have is refused.
+
+`mode="a"` adds runs to either format with `add_run!`. For `gamut/2` it also
+resumes an interrupted writer. Check `study.row_ids` before continuing.
+"""
+function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1, check=nothing, memory=nothing)
+    mode in ("r", "a") || throw(GamutError("", "mode is \"r\" or \"a\", not $(repr(mode))"))
     out = Ref{Ptr{Cvoid}}(C_NULL)
+    if (mode == "a" && !isfile(path)) || is_exchange(path)
+        if mode == "a"
+            threads == 1 && check === nothing && memory === nothing ||
+                throw(GamutError("", "threads, check and memory are for reading; leave them out with mode \"a\""))
+            return add_to_two(path)
+        end
+        Exchange.identify(path) == Exchange.CONTRACT &&
+            throw(GamutError("E1", "$path is a model of gamut/2, not a study; open it with GamutFile.Exchange.open_contract"))
+        threads == 1 || throw(GamutError("", "$path is a gamut/2 file, which is read in one thread; leave threads out"))
+        Exchange.with_options(; check, memory) do o
+            @mes gamut_study_open (Cstring, Ptr{Cvoid}, Ref{Ptr{Cvoid}}) cs(path) o out
+        end
+        s = OpenStudy(out[], String(path), nothing)
+        counted(out[])
+        return s
+    end
     if mode == "r"
         @mes gamut_open (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
         s = Study(out[], String(path), false)   # owns the handle, so a refusal closes it
         try
+            check === nothing && memory === nothing ||
+                throw(GamutError("", "$path is a gamut/1 file; check and memory are for gamut/2 files"))
             s.mesh_kind = info(s, "mesh_kind")
             s.per = info(s, "per")
             s.group = startswith(s.per, "group:") ? s.per[7:end] : ""
@@ -662,17 +826,17 @@ function open(path::AbstractString; mode::AbstractString="r", threads::Integer=1
             rethrow()
         end
         return s
-    elseif mode == "a"
-        kind, per, axes = open(path) do r
-            r.mesh_kind, r.per, isempty(r.mesh_kind) ? 3 : parse(Int, get(describe(r, "coordinates"), "axes", "3"))
-        end
-        @mes gamut_open_append (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
-        s = Study(out[], String(path), true, kind, per)
-        s.axes = axes
-        s.warns = true
-        return s
     end
-    throw(GamutError("", "mode is \"r\" or \"a\""))
+    threads == 1 || throw(GamutError("", "threads is for reading; leave it out with mode \"a\""))
+    kind, per, axes, declared = open(path; check, memory) do r
+        r.mesh_kind, r.per, isempty(r.mesh_kind) ? 3 : parse(Int, get(attributes(r, "coordinates"), "axes", "3")), declared_in(r)
+    end
+    @mes gamut_open_append (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
+    s = Study(out[], String(path), true, kind, per)
+    s.axes = axes
+    s.declared = declared
+    s.warns = true
+    return s
 end
 open(f::Function, path::AbstractString; kw...) = with_study(f, open(path; kw...))
 
@@ -711,7 +875,7 @@ function stage_geometry(s::Study, points, cells, labels)
     if cells !== nothing
         (cells isa AbstractArray{<:Number} || length(cells) != 3) &&
             throw(GamutError("", "cells are (types, offsets, connectivity) as VTK gives them: a type per " *
-                                 "cell, where each cell starts, and node numbers from 0"))
+                                 "cell, where each cell starts with the total last, and node numbers from 0"))
         types = Vector{UInt8}(cells[1])
         offsets = Vector{Int64}(cells[2])
         conn = Vector{Int64}(cells[3])
@@ -752,8 +916,18 @@ end
 Adds one run and returns its id. `values` maps each parameter, label (by
 name, or a Bool for a yes/no label) and scalar to this run's value, and
 each array to its values; `fields` each field to one value per node or cell.
+
+    add_run!(study, values=nothing; mesh)
+
+In a study that `GamutFile.open(path; mode="a")` opened, a run can be given as to a new
+study: its fields among the values or as arrays on `mesh`, a `GamutFile.Mesh`.
 """
-function add_run!(s::Study, values; fields=nothing, points=nothing, cells=nothing, mesh_labels=nothing)
+function add_run!(s::Study, values=nothing; fields=nothing, points=nothing, cells=nothing, mesh_labels=nothing, mesh=nothing)
+    earlier = any(!isnothing, (fields, points, cells, mesh_labels))
+    if mesh !== nothing || !earlier && as_new(s, values)
+        earlier && throw(GamutError("", "give the mesh of the run as mesh, or its fields, points and cells, not both"))
+        return add_more!(s, values, mesh)
+    end
     # An array's values are one run of them: a 1 × length row.
     one_run(v) = v isa AbstractVector ? reshape(collect(v), 1, :) : [v]
     cols = Dict{String,Any}(k => one_run(v) for (k, v) in pairs_of(values))
@@ -929,6 +1103,10 @@ function Base.getproperty(s::Study, name::Symbol)
     name === :kind && return (need_reader(s); info(s, "kind"))
     name === :type && return (need_reader(s); info(s, "type"))
     name === :row_count && return (need_reader(s); parse(Int, info(s, "row_count")))
+    name === :n_rows && return Int(core(row_total, s))
+    name === :row_ids && return core(row_numbers, s)
+    name === :format && return "gamut/1"
+    name === :notes && return core(h -> core_tree(out -> @mes gamut_study_notes (Ptr{Cvoid}, Ref{Ptr{Cvoid}}) h out), s)
     name === :addons && return begin
         need_reader(s)
         out = Ref{Ptr{Cvoid}}(C_NULL)
@@ -937,18 +1115,33 @@ function Base.getproperty(s::Study, name::Symbol)
     end
     return getfield(s, name)
 end
-Base.propertynames(::Study) = (:path, :kind, :type, :row_count, :addons)
+Base.propertynames(::Study) = (:path, :kind, :type, :row_count, :addons, :format, :n_rows, :row_ids, :notes)
 
-"""    names(study, group)    "parameters", "arrays", "labels", "scalars", "constants", "node_fields", ..."""
+# The groups of a gamut/1 file; its other kinds are those of a study of either format.
+const GROUPS = ("parameters", "arrays", "labels", "scalars", "constants", "node_fields", "cell_fields", "node_labels",
+                "cell_labels", "tables", "models")
+
 function names(s::Study, group)
     need_reader(s)
+    string(group) in GROUPS || return core(h -> core_names(h, group), s)
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @reading s @mes gamut_names (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) cs(group) out
     return take_strings(out[])
 end
 
-"""    describe(study, name=nothing)    A concept's attributes as text; with no name the file's own."""
 function describe(s::Study, name=nothing)
+    key = name === nothing ? "" : string(name)
+    all, shared = try
+        core(h -> (facts(h, key), key in core_names(h, "meshes") || key in core_names(h, "vectors")), s)
+    catch e
+        e isa GamutError || rethrow()
+        Dict{String,Any}(), false                 # coordinates or models/<id>, or nothing
+    end
+    return Info(all, shared ? Dict{String,String}() : attributes(s, name))
+end
+
+# A concept's attributes as the file has them, text; with no name the file's own.
+function attributes(s::Study, name=nothing)
     need_reader(s)
     key = name === nothing ? "" : string(name)
     @alone s get!(s.described, key) do
@@ -964,7 +1157,7 @@ struct Declaration
     name::String
     entries::Dict{String,String}
 end
-declared(s::Study, name) = Declaration(string(name), describe(s, name))
+declared(s::Study, name) = Declaration(string(name), attributes(s, name))
 Base.get(d::Declaration, key, default) = get(d.entries, key, default)
 Base.haskey(d::Declaration, key) = haskey(d.entries, key)
 Base.getindex(d::Declaration, key) = haskey(d.entries, key) ? d.entries[key] :
@@ -1009,14 +1202,14 @@ function read(s::Study, name, rows, sites, ::Type{T}; squeeze=true) where {T}
     return out
 end
 
-result_type(s, name) = get(describe(s, name), "dtype", "") == "float32" ? Float32 : Float64
+result_type(s, name) = get(attributes(s, name), "dtype", "") == "float32" ? Float32 : Float64
 
 get_row_ids(s::Study; rows=nothing) = read(s, "row", rows, nothing, Int64)
 get_parameter(s::Study, name; rows=nothing) =
-    read(s, name, rows, nothing, get(describe(s, name), "dtype", "") == "int64" ? Int64 : Float64)
+    read(s, name, rows, nothing, get(attributes(s, name), "dtype", "") == "int64" ? Int64 : Float64)
 # Read as integers, the values of any other name would be cut to them.
 function get_label_codes(s::Study, name; rows=nothing)
-    get(describe(s, name), "kind", "") in ("label", "mesh_label") || throw(GamutError("", "no label $(repr(string(name)))"))
+    get(attributes(s, name), "kind", "") in ("label", "mesh_label") || throw(GamutError("", "no label $(repr(string(name)))"))
     return read(s, name, rows, nothing, Int64)
 end
 """
@@ -1026,9 +1219,9 @@ An array's values, runs × length (one row given as an integer: its values
 alone); `values` selects among them.
 """
 get_array(s::Study, name; rows=nothing, values=nothing) =
-    read(s, name, rows, values, get(describe(s, name), "dtype", "") == "int64" ? Int64 : Float64)
+    read(s, name, rows, values, get(attributes(s, name), "dtype", "") == "int64" ? Int64 : Float64)
 get_scalar(s::Study, name; rows=nothing) =
-    get(describe(s, name), "dtype", "") == "int64" ? float64_exactly(read(s, name, rows, nothing, Int64), name) :
+    get(attributes(s, name), "dtype", "") == "int64" ? float64_exactly(read(s, name, rows, nothing, Int64), name) :
         read(s, name, rows, nothing, result_type(s, name))
 
 """
@@ -1078,10 +1271,10 @@ end
 
 """    get_constant(study, name)    A constant's value. Any other name is refused."""
 function get_constant(s::Study, name)
-    kind = get(describe(s, name), "kind", "")
+    kind = get(attributes(s, name), "kind", "")
     kind == "constant" || throw(GamutError("", "$name is not a constant" *
         (kind in ("parameter", "array", "label", "scalar", "field", "mesh_label") ? "; read it with get_$kind" : "")))
-    get(describe(s, name), "dtype", "") == "int64" ? read(s, name, nothing, nothing, Int64) :
+    get(attributes(s, name), "dtype", "") == "int64" ? read(s, name, nothing, nothing, Int64) :
         read(s, name, nothing, nothing, Float64)
 end
 
@@ -1101,7 +1294,7 @@ end
 """    get_points(study; row=nothing)    nodes × axes; a row is needed unless per = fixed."""
 function get_points(s::Study; row=nothing)
     row === nothing && s.per ∉ ("fixed", "") && throw(GamutError("", "this mesh's geometry changes; give the row"))
-    T = get(describe(s, "coordinates"), "dtype", "") == "float32" ? Float32 : Float64
+    T = get(attributes(s, "coordinates"), "dtype", "") == "float32" ? Float32 : Float64
     out = read(s, "coordinates", one_row(row), nothing, T; squeeze=false)
     return row !== nothing && s.mesh_kind == "shared" ? out[1, :, :] : out
 end
@@ -1113,7 +1306,7 @@ function get_field(s::Study, name; rows=nothing, nodes=nothing, cells=nothing)
     sites = nodes !== nothing ? nodes : cells
     if sites !== nothing
         given = nodes !== nothing ? "nodes" : "cells"
-        at = get(describe(s, name), "location", "")
+        at = get(attributes(s, name), "location", "")
         at in ("node", "cell") && given != at * "s" &&
             throw(GamutError("", "$name is a $at field: choose its sites with $(at)s, not $given"))
     end
@@ -1128,14 +1321,14 @@ function get_field(s::Study, name; rows=nothing, nodes=nothing, cells=nothing)
 end
 
 function get_mesh_label(s::Study, name; row=nothing)
-    get(describe(s, name), "kind", "") == "mesh_label" || throw(GamutError("", "no mesh label $(repr(string(name)))"))
+    get(attributes(s, name), "kind", "") == "mesh_label" || throw(GamutError("", "no mesh label $(repr(string(name)))"))
     out = read(s, name, one_row(row), nothing, Int64; squeeze=false)
     return row !== nothing && s.mesh_kind == "shared" ? out[1, :] : out
 end
 
 """    categories(study, name)    The category table of a label or mesh label: code c names entry c + 1."""
 function categories(s::Study, name)
-    t = get(describe(s, name), "category", "")
+    t = get(attributes(s, name), "category", "")
     isempty(t) && throw(GamutError("", "$name has no category table; its codes are its values"))
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @reading s @mes gamut_table (Ptr{Cvoid}, Cstring, Ref{Ptr{Cvoid}}) handle(s) cs(t) out
@@ -1202,39 +1395,41 @@ end
 # --- copies between files --------------------------------------------------------------
 
 """
-    GamutFile.append!(dst, src; marking=nothing)
+    GamutFile.append!(dst, src; marking=nothing, marking_from=nothing, fill_missing_results=false)
 
-Adds the rows of `src` to `dst` and returns how many: new ids
-continuing dst's, tables merged by name. Both need the same declarations
+Adds the rows of `src` to `dst` and returns how many. Use one format
+throughout. In `gamut/2`, one revision keeps every row ID. Give each job
+distinct IDs. If markings differ, give `marking` or set `marking_from` to
+`"destination"` or `"source"`. To fill absent floating-point result columns
+with NaN (unspecified), give `fill_missing_results=true`. In `gamut/1`, rows get
+new IDs continuing dst's and tables merge by name. Both need the same declarations
 (bounds may differ), the same mesh, and one geometry for a group member
 found in both; everything is checked before the first row is written. A
 marked `src` whose portion marking is not dst's is refused (E27);
 `marking` states the marking the result carries, which dst then carries,
 whatever the two files did.
 """
-function append!(dst::AbstractString, src::AbstractString; marking=nothing)
-    n = Ref{Int64}(0)
-    if marking === nothing
-        @mes gamut_append (Cstring, Cstring, Ref{Int64}) cs(dst) cs(src) n
-    else
-        @mes gamut_append_marked (Cstring, Cstring, Cstring, Ref{Int64}) cs(dst) cs(src) cs(marking) n
-    end
-    return Int(n[])
-end
+append!(dst::AbstractString, src::AbstractString; options...) = append!(dst, [src]; options...)
 
 """
-    GamutFile.append!(dst, srcs::AbstractVector; marking=nothing)
+    GamutFile.append!(dst, srcs::AbstractVector; marking=nothing, marking_from=nothing, fill_missing_results=false,
+                      strict=false, remarks=nothing)
 
 `append!` for several files at once, in order: `dst` is copied once and
-gets every file's rows or none. An error names the file it is about.
+gets every file's rows or none. For the second source's marking use
+`marking_from="source:2"`. An error names the file it is about.
+For `gamut/2`, pass a `Vector{String}` as `remarks` to keep the comparisons.
+Use `strict=true` to refuse unresolved comparisons before replacement.
 """
-function append!(dst::AbstractString, srcs::AbstractVector{<:AbstractString}; marking=nothing)
+function append!(dst::AbstractString, srcs::AbstractVector{<:AbstractString}; marking=nothing, marking_from=nothing,
+                 fill_missing_results::Bool=false, strict::Bool=false, remarks=nothing)
+    remarks === srcs && throw(GamutError("", "use separate lists for source paths and remarks"))
     n = Ref{Int64}(0)
-    strs, ptrs = cstrings(srcs)
-    m = marking === nothing ? "" : cs(marking)
-    GC.@preserve strs m begin
-        mp = marking === nothing ? Ptr{UInt8}(C_NULL) : pointer(m)
-        @mes gamut_append_files (Cstring, Ptr{Ptr{UInt8}}, Int64, Ptr{UInt8}, Ref{Int64}) cs(dst) ptrs length(ptrs) mp n
+    Exchange.with_remarks(remarks) do r
+        strs, ptrs = cstrings(srcs)
+        Exchange.with_options(; marking, marking_from, fill_missing_results, strict) do o
+            GC.@preserve strs @mes gamut_append_files_with (Cstring, Ptr{Ptr{UInt8}}, Int64, Ptr{Cvoid}, Ref{Int64}, Ptr{Ptr{Cvoid}}) cs(dst) ptrs length(ptrs) o n r
+        end
     end
     return Int(n[])
 end
@@ -1276,7 +1471,12 @@ struct Finding
     message::String
 end
 
-"""    GamutFile.validate(path)    the findings of spec section 16 (empty when the file is valid)."""
+"""
+    GamutFile.validate(path)
+
+Return findings for either format. A valid file can have warnings.
+Use `any(f -> f.severity == "error", findings)` to check for errors.
+"""
 function validate(path::AbstractString)
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @mes gamut_validate (Cstring, Ref{Ptr{Cvoid}}) cs(path) out
@@ -1297,12 +1497,13 @@ end
 
 # --- model data and models ---------------------------------------------------------------
 
-function to_tree(numbers::AbstractDict)
+# `bytes`: whether UInt8 arrays are raw bytes, which only a gamut/2 contract holds.
+function to_tree(numbers::AbstractDict; bytes=false)
     out = Ref{Ptr{Cvoid}}(C_NULL)
     @mes gamut_tree_new (Ref{Ptr{Cvoid}},) out
     t = out[]
     try
-        fill_tree(t, "", numbers)
+        fill_tree(t, "", numbers, bytes)
     catch
         ccall(sym(:gamut_tree_free), Cvoid, (Ptr{Cvoid},), t)
         rethrow()
@@ -1318,10 +1519,15 @@ function one_key(k)
     return k
 end
 
-function fill_tree(t, prefix, d)
-    for (k, v) in d
-        one_key(k)
-        key = isempty(prefix) ? string(k) : "$prefix/$k"
+function fill_tree(t, prefix, d, bytes)
+    # :scale and "scale" are two keys of a Dict and one of a file.
+    seen = Set{String}()
+    for (given, v) in d
+        one_key(given)
+        k = string(given)
+        k in seen && throw(GamutError("E8", "$(isempty(prefix) ? "the model data" : prefix) has the key $(repr(k)) twice"))
+        push!(seen, k)
+        key = isempty(prefix) ? k : string(prefix, "/", k)
         if v === nothing
             @mes gamut_tree_set_null (Ptr{Cvoid}, Cstring) t cs(key)
         elseif v isa Bool
@@ -1334,7 +1540,7 @@ function fill_tree(t, prefix, d)
             @mes gamut_tree_set_string (Ptr{Cvoid}, Cstring, Cstring) t cs(key) cs(v)
         elseif v isa AbstractDict
             @mes gamut_tree_set_dict (Ptr{Cvoid}, Cstring) t cs(key)
-            fill_tree(t, key, v)
+            fill_tree(t, key, v, bytes)
         elseif v isa AbstractArray && eltype(v) <: AbstractString
             ndims(v) == 1 || throw(GamutError("E18", "$key: text is stored as one list of strings, " *
                                                      "not an array of $(ndims(v)) axes"))
@@ -1343,7 +1549,11 @@ function fill_tree(t, prefix, d)
                 @mes gamut_tree_set_strings (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) t cs(key) ptrs length(ptrs)
             end
         elseif v isa AbstractArray
+            bytes && !(eltype(v) <: Union{Bool,UInt8,Int32,Int64,Float64}) &&
+                throw(GamutError("", "$key: an array of Bool, UInt8, Int32, Int64 or Float64 is required, not " *
+                                     "$(typeof(v)); nothing is converted"))
             a = eltype(v) <: Bool ? Int8.(v) : eltype(v) <: Union{Int32,Int64,Float64} ? v :
+                bytes && eltype(v) <: UInt8 ? v :
                 eltype(v) <: Integer ? Int64.(v) :
                 throw(GamutError("E18", "$key: model data holds Bool, Int32, Int64 and Float64 arrays"))
             buf = c_order(a)
@@ -1380,7 +1590,7 @@ function from_tree(t, prefix="")
             out[k] = from_tree(t, key)
         else
             dtype, rank = Ref{Cint}(0), Ref{Cint}(0)
-            shape = zeros(Int64, 8)
+            shape = zeros(Int64, 32)
             @mes gamut_tree_array_info (Ptr{Cvoid}, Cstring, Ref{Cint}, Ref{Cint}, Ptr{Int64}, Cint) t cs(key) dtype rank shape length(shape)
             # uint8 is raw bytes, which only a gamut/2 contract's numbers hold.
             T = Dict(1 => UInt8, 2 => Int8, 3 => Int32, 4 => Int64, 6 => Float64)[dtype[]]
@@ -1491,7 +1701,7 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
                     strs, ptrs = cstrings(label_names(v, name))
                     GC.@preserve strs @mes gamut_evaluation_names (Ptr{Cvoid}, Cstring, Ptr{Ptr{UInt8}}, Int64) ev[] cs(name) ptrs length(ptrs)
                 elseif name in arrays
-                    int64 = get(describe(m, name), "dtype", "") == "int64"
+                    int64 = get(attributes(m, name), "dtype", "") == "int64"
                     flat = c_order(one_row_each(v, name))
                     col = int64 ? int64_exactly(flat, name) : Vector{Float64}(float64_exactly(flat, name))
                     rows = ndims(v) > 1 ? size(v, 1) : 0
@@ -1499,7 +1709,7 @@ function evaluate(model_path::AbstractString, inputs; path=nothing, coordinates=
                 elseif !(name in params)    # the core refuses the name (E2) before its values
                     @mes gamut_evaluation_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64) ev[] cs(name) 6 C_NULL 0
                 else
-                    int64 = get(describe(m, name), "dtype", "") == "int64"
+                    int64 = get(attributes(m, name), "dtype", "") == "int64"
                     col = int64 ? int64_exactly(vec(v), name) : Vector{Float64}(float64_exactly(vec(v), name))
                     @mes gamut_evaluation_values (Ptr{Cvoid}, Cstring, Cint, Ptr{Cvoid}, Int64) ev[] cs(name) (int64 ? 4 : 6) col length(col)
                 end
@@ -1574,5 +1784,6 @@ end
 
 # The gamut/2 exchange; loading it calls nothing in the core.
 include("Exchange.jl")
+include("Shared.jl")
 
 end # module

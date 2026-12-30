@@ -3,7 +3,8 @@
 // and the core's C order, numbers the files it opens and never uses a number
 // twice, so a handle left from a closed file is refused and never means
 // another, and turns every core error into a MATLAB error with identifier
-// gamut:<rule>.
+// gamut:<rule>.  The calls for a study of either format are those of
+// study_calls.hpp.
 #include <climits>
 #include <cmath>
 #include <cstdint>
@@ -11,6 +12,7 @@
 #include <cstring>
 #include <exception>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <utility>
@@ -18,6 +20,7 @@
 
 #include "mex.h"
 #include "gamut/gamut.h"
+#include "study_calls.hpp"
 
 namespace {
 
@@ -41,13 +44,12 @@ void free_evaluations_of(gamut_file* model) {
 // An error for MATLAB, thrown so the stack unwinds and every guard below
 // frees what it holds; mexFunction reports it once nothing is left to free
 // (mexErrMsgIdAndTxt itself leaves without running destructors).
-struct Refusal {
-  std::string id, message;
-};
+using study_calls::Refusal;
 
 [[noreturn]] void raise(const gamut_error& e) {
   std::string msg = e.message;
   if (e.path[0]) msg = std::string(e.path) + ": " + msg;
+  if (std::strcmp(e.rule, "E1") == 0) msg = study_calls::message_out(msg, e.path);   // the calls that gamut/2 has instead
   throw Refusal{std::string("gamut:") + (e.rule[0] ? e.rule : "error"), msg};
 }
 
@@ -78,7 +80,12 @@ mxArray* issue_notices(bool raise) {
   std::vector<std::string> notices;
   notices.swap(g_notices);
   for (const std::string& text : notices) {
-    mxArray* args[3] = {mxCreateString("gamut:marking"), mxCreateString("%s"),
+    // A marking can be turned off by its identifier; what a call has to say of
+    // its own work has another.
+    const std::string end = "---- end of portion marking ----";
+    const bool marking = text.size() >= end.size() &&
+                         text.compare(text.size() - end.size(), end.size(), end) == 0;
+    mxArray* args[3] = {mxCreateString(marking ? "gamut:marking" : "gamut:remark"), mxCreateString("%s"),
                         mxCreateString(text.c_str())};
     mxArray* e = mexCallMATLABWithTrap(0, nullptr, 3, args, "warning");
     for (mxArray* a : args) mxDestroyArray(a);
@@ -93,9 +100,12 @@ mxArray* issue_notices(bool raise) {
   return raised;
 }
 
+study_calls::Calls& study_commands();
+
 void finish_open_files() {
   // The core outlives this gateway when another user loaded it.
   gamut_set_marking_notice(nullptr, nullptr);
+  study_commands().close_all();
   for (const auto& kv : g_evaluations) gamut_evaluation_free(kv.second.first);
   g_evaluations.clear();
   for (const auto& kv : g_files) {
@@ -278,6 +288,20 @@ std::uint64_t file_id(const mxArray* a) {
 }
 
 gamut_file* file(const mxArray* a) { return g_files.at(file_id(a)); }
+
+// A file of gamut/1 that is open here, for the calls that read a study of either
+// format, which read it for as long as one call lasts.
+gamut::OpenStudy study_of(const mxArray* a, const std::string& path) {
+  gamut_study* s = nullptr;
+  gamut_error e{};
+  check(gamut_study_of(file(a), nullptr, path.c_str(), &s, &e), e);
+  return gamut::OpenStudy(s);
+}
+
+study_calls::Calls& study_commands() {
+  static study_calls::Calls calls(g_last, study_of, file);
+  return calls;
+}
 
 std::uint64_t evaluation_id(const mxArray* a) {
   if (a == nullptr || !mxIsUint64(a) || mxGetNumberOfElements(a) != 1) usage("not a Gamut evaluation");
@@ -720,7 +744,6 @@ mxArray* struct_from(const gamut_tree* t, const std::string& prefix) {
 }  // namespace
 
 static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
-  (void)nlhs;
   if (nrhs < 1) usage("gamut_mex(command, ...)");
   const std::string cmd = text(prhs[0], "command");
   auto arg = [&](int i) -> const mxArray* { return i < nrhs ? prhs[i] : nullptr; };
@@ -729,6 +752,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     if (mxIsSparse(prhs[i])) usage("a sparse array is not taken; give full(...)");
   }
 
+  if (study_commands().run(cmd, nlhs, plhs, nrhs, prhs)) return;
   if (cmd == "version") {
     plhs[0] = mxCreateString(gamut_version());
   } else if (cmd == "open" || cmd == "open_append") {
@@ -750,6 +774,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     const std::uint64_t id = file_id(arg(1));
     gamut_file* f = g_files.at(id);
     free_evaluations_of(f);
+    study_commands().release_writers_of(id);   // the runs they added are the file's
     const int status = gamut_close(f, &e);
     // A refused close keeps the handle open (fix and close again, or abandon).
     if (status == 0) forget(id);
@@ -758,6 +783,7 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
     const std::uint64_t id = file_id(arg(1));
     gamut_file* f = g_files.at(id);
     free_evaluations_of(f);
+    study_commands().release_writers_of(id);
     forget(id);
     gamut_abandon(f, nrhs > 2 && mxIsLogicalScalarTrue(prhs[2]) ? 1 : 0);
   } else if (cmd == "info" || cmd == "names" || cmd == "table") {
@@ -1020,25 +1046,37 @@ static void dispatch(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[])
   } else if (cmd == "marking_notice") {
     // The warning again, and every file shown anew (what a checker needs).
     gamut_set_marking_notice(warn_marking, nullptr);
-  } else if (cmd == "append") {
-    int64_t n = 0;
-    const std::string dst = text(arg(1), "dst"), src = text(arg(2), "src");
-    if (arg(3) == nullptr) {
-      check(gamut_append(dst.c_str(), src.c_str(), &n, &e), e);
-    } else {
-      check(gamut_append_marked(dst.c_str(), src.c_str(), text(arg(3), "marking").c_str(), &n, &e), e);
-    }
-    plhs[0] = mxCreateDoubleScalar(static_cast<double>(n));
-  } else if (cmd == "append_files") {
+  } else if (cmd == "notices") {
+    // Loads this gateway, whose sink the core's notices go to whichever
+    // gateway opens the file, and issues those that wait, below. With a
+    // second argument a file was written, and none is raised as an error.
+  } else if (cmd == "append" || cmd == "append_files") {
     int64_t n = 0;
     const std::string dst = text(arg(1), "dst");
-    const auto srcs = cellstr(arg(2), "src");
+    const auto srcs = cmd == "append" ? std::vector<std::string>{text(arg(2), "src")} : cellstr(arg(2), "src");
     std::vector<const char*> paths;
     for (const std::string& s : srcs) paths.push_back(s.c_str());
-    const std::string marking = arg(3) == nullptr ? std::string() : text(arg(3), "marking");
-    check(gamut_append_files(dst.c_str(), paths.data(), static_cast<int64_t>(paths.size()),
-                             arg(3) == nullptr ? nullptr : marking.c_str(), &n, &e),
-          e);
+    gamut_exchange_options* o = nullptr;
+    check(gamut_exchange_options_new(&o, &e), e);
+    std::unique_ptr<gamut_exchange_options, decltype(&gamut_exchange_options_release)> guard(o, gamut_exchange_options_release);
+    const auto set = [&](const char* key, const mxArray* value) {
+      if (!value || (mxIsDouble(value) && mxIsEmpty(value))) return;
+      check(gamut_exchange_options_set(o, key, text(value, key).c_str(), &e), e);
+    };
+    set("marking", arg(3));
+    set("marking_from", arg(4));
+    if (arg(5)) {
+      if (!mxIsLogicalScalar(arg(5))) usage("FillMissingResults is true or false");
+      if (mxIsLogicalScalarTrue(arg(5))) check(gamut_exchange_options_set(o, "fill_missing_results", "1", &e), e);
+    }
+    if (arg(6)) {
+      if (!mxIsLogicalScalar(arg(6))) usage("Strict is true or false");
+      if (mxIsLogicalScalarTrue(arg(6))) check(gamut_exchange_options_set(o, "strict", "1", &e), e);
+    }
+    gamut_strings* remarks = nullptr;
+    check(gamut_append_files_with(dst.c_str(), paths.data(), static_cast<int64_t>(paths.size()), o, &n,
+                                  nlhs > 1 ? &remarks : nullptr, &e), e);
+    if (nlhs > 1) plhs[1] = cell_out(remarks);
     plhs[0] = mxCreateDoubleScalar(static_cast<double>(n));
   } else if (cmd == "extract") {
     const Sel rows = selection(arg(3));   // ':' every row, [] none
@@ -1158,7 +1196,8 @@ void mexFunction(int nlhs, mxArray* plhs[], int nrhs, const mxArray* prhs[]) {
     before = g_last;
     if (nrhs > 0 && mxIsChar(prhs[0])) {
       char* c = mxArrayToString(prhs[0]);
-      opens = c != nullptr && (std::strcmp(c, "open") == 0 || std::strcmp(c, "open_append") == 0);
+      opens = c != nullptr && (std::strcmp(c, "open") == 0 || std::strcmp(c, "open_append") == 0 ||
+                             (std::strcmp(c, "notices") == 0 && nrhs == 1));
       mxFree(c);
     }
     std::string i, m;

@@ -2,11 +2,13 @@
 and files whose form an append meets for the first time."""
 
 import os
+import random
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -521,11 +523,32 @@ def stopped(path, kind="table", runs=1):
 
 
 @pytest.mark.parametrize("kind", ["table", "mesh"])
-@pytest.mark.parametrize("runs", [0, 1, 300, 5000])
-def test_a_file_whose_program_was_stopped_says_so(tmp_path, kind, runs):
-    """It was "not an HDF5 file" or named a rule of the other format; a job that ran out of time
-    leaves one, and whoever finds it needs to know that it can go."""
-    p, q = stopped(str(tmp_path / "s.gamut"), kind, runs), table(tmp_path / "q.gamut")
+@pytest.mark.parametrize("runs", [1, 300, 5000])
+def test_a_file_whose_program_was_stopped_has_its_runs(tmp_path, capfd, kind, runs):
+    """A job that ran out of time leaves the runs it had. Whoever opens the file is told, until it is finished by adding more."""
+    p = stopped(str(tmp_path / "s.gamut"), kind, runs)
+    with gamut.open(p) as s:
+        assert s.n_rows == runs and s.values("a").tolist() == list(range(s.n_rows))
+        assert "unfinished" in str(s) and "is not finished: the program" in capfd.readouterr().err
+        n = s.n_rows
+        more = {"p": np.ones(500)} if kind == "mesh" else {}
+        if more:
+            assert s.values("p").shape == (n, 500)
+    report = gamut.validate(p)
+    assert report.ok and [x.rule for x in report.findings] == ["W12"]
+    with gamut.open(p, "a") as s:
+        s.add_run({"a": -1.0, **more})
+    capfd.readouterr()
+    with gamut.open(p) as s:
+        assert s.n_rows == n + 1 and "unfinished" not in str(s) and capfd.readouterr().err == ""
+    assert gamut.validate(p).findings == ()
+
+
+@pytest.mark.parametrize("kind", ["table", "mesh"])
+def test_a_file_whose_program_was_stopped_before_its_first_run_says_so(tmp_path, kind):
+    """It was "not an HDF5 file" or named a rule of the other format; whoever finds it needs to
+    know that it can go."""
+    p, q = stopped(str(tmp_path / "s.gamut"), kind, 0), table(tmp_path / "q.gamut")
     says = "is not finished: .*delete the file and run the job again"
     for use in (gamut.open, lambda path: gamut.open(path, "a"), lambda path: gamut.append(q, path),
                 lambda path: gamut.append(path, q)):
@@ -540,7 +563,7 @@ def test_a_file_whose_program_was_stopped_says_so(tmp_path, kind, runs):
 
 
 def test_a_reader_of_an_unfinished_file_is_not_taken_for_its_writer(tmp_path):
-    p = stopped(str(tmp_path / "s.gamut"))
+    p = stopped(str(tmp_path / "s.gamut"), runs=0)
     with open(p, "rb") as f:             # the lock that a program reading the file takes
         if os.name == "nt":
             import ctypes
@@ -576,14 +599,15 @@ def test_a_file_still_being_written_without_file_locks_is_not_called_damaged(tmp
 import gamut, subprocess, sys
 s = gamut.create(sys.argv[1], writer="t", parameters={"a": "1"})
 s.add_run({"a": 1.0})
-read = "import gamut, sys\\ntry: gamut.open(sys.argv[1])\\nexcept gamut.GamutError as e: print(e)"
-print(subprocess.run([sys.executable, "-c", read, sys.argv[1]], capture_output=True, text=True).stdout)
+read = "import gamut, sys; print(gamut.open(sys.argv[1]).row_count, 'run')"
+done = subprocess.run([sys.executable, "-c", read, sys.argv[1]], capture_output=True, text=True)
+print(done.stdout, done.stderr)
 s.close()
 print(gamut.open(sys.argv[1]).row_count)
 """
     says = subprocess.run([sys.executable, "-c", script, p], capture_output=True, text=True,
                           env={**os.environ, "HDF5_USE_FILE_LOCKING": "FALSE"}).stdout
-    assert "is still writing it" in says and says.strip().endswith("1"), says
+    assert "1 run" in says and "still running" in says and says.strip().endswith("1"), says
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() != 0, reason="needs to become another user")
@@ -632,3 +656,91 @@ def test_a_note_of_a_form_gamut_does_not_replace_says_what_to_do(tmp_path):
         s.notes["mesh"] = "new"
     with gamut.open(p) as s:
         assert s.notes == {"solver": "v1", "mesh": "new"}
+
+
+def check_interrupted_run(path):
+    with pytest.raises(gamut.GamutError, match="in the instant in which it stored a run") as error:
+        gamut.open(path)
+    assert error.value.rule == "E1"
+
+
+def test_the_mark_of_an_interrupted_run_prevents_reading_even_a_whole_file(tmp_path):
+    import h5py
+
+    p = table(tmp_path / "marked.gamut")
+    with h5py.File(p, "r+") as f:
+        f.attrs.modify("format", b"gamut/~")
+    check_interrupted_run(p)
+
+
+SWEEP = """
+import sys, time, gamut, numpy as np
+path, mode, n, stop, compression = sys.argv[1:]
+varies, _, group = mode.partition(" ")
+n, stop, compression = int(n), int(stop), compression == "True"
+s = gamut.create(path, format="gamut/1", inputs={"a": {"units": "1", "role": "design"}}, results={"q": {"units": "1", "at": "node"}},
+                 labels={"case": "group"}, meshes={"mesh": {"units": "m", "varies": varies or None, "group": group or None}}, compression=compression)
+points = np.arange(3.0 * n).reshape(-1, 3)
+for k in range(stop or 100000):
+    s.add_run({"a": float(k), "case": f"c{k // 3}", "q": points[:, 0] + k}, mesh=gamut.Mesh(points + (k // 3 if group else k if varies else 0)))
+    print(k, flush=True)
+    if not stop:
+        time.sleep(0.005)
+sys.stdin.read()
+"""
+
+
+@pytest.mark.parametrize("varies", ["", "points", "mesh", "points case", "mesh case"])
+@pytest.mark.parametrize("compression", [True, False])
+@pytest.mark.parametrize("between", [True, False], ids=["between_runs", "at_any_time"])
+def test_a_sweep_stopped_before_close(tmp_path, varies, compression, between, capfd):
+    """Between runs every acknowledged row must be readable. At an arbitrary
+    instant only the on-disk mark in section 11.6 permits a refusal."""
+    import h5py
+
+    chance = random.Random(varies + str(compression))
+    for i, count in enumerate((1, 2, 3, 4, 7)):
+        p = str(tmp_path / f"{i}.gamut")
+        n = chance.choice([4, 300, 20000])
+        delay = chance.random() * 0.5
+        stop = count if between else 0
+        # The pipe stays open until the writer is killed, so it cannot close the study normally.
+        with subprocess.Popen([sys.executable, "-c", SWEEP, p, varies, str(n), str(stop), str(compression)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as child:
+            try:
+                for k in range(stop or 1):
+                    assert child.stdout.readline().strip() == str(k)
+                if not between:
+                    time.sleep(delay)
+                assert child.poll() is None
+            finally:
+                child.kill()
+            rest = child.stdout.read().split()
+        if between:
+            assert not rest
+        else:
+            assert rest == [str(k) for k in range(1, len(rest) + 1)]
+        with h5py.File(p) as f:
+            marker = f.attrs["format"]
+        if not between and marker == b"gamut/~":
+            check_interrupted_run(p)
+            continue
+        assert marker == b"gamut/1"
+        with gamut.open(p) as r:
+            if between:
+                assert r.n_rows == count
+            else:
+                added = 1 + len(rest)
+                assert added <= r.n_rows <= added + 1
+            assert r.values("a").tolist() == list(range(r.n_rows))
+            assert r.values("case").tolist() == [f"c{k // 3}" for k in range(r.n_rows)]
+            points = np.arange(3.0 * n).reshape(-1, 3)
+            for k in range(r.n_rows):
+                m = r.mesh(row=k)
+                offset = k // 3 if " " in varies else k if varies else 0
+                np.testing.assert_array_equal(m.points, points + offset)
+                np.testing.assert_array_equal(m.point_data["q"], points[:, 0] + k)
+        assert {f.rule for f in gamut.validate(p).findings} == {"W12"}
+        with gamut.open(p, "a") as s:
+            s.add_run({"a": -1.0, "case": "last", "q": np.ones(n)}, mesh=gamut.Mesh(np.arange(3.0 * n).reshape(-1, 3)))
+        assert not gamut.validate(p).findings

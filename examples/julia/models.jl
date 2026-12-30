@@ -20,7 +20,7 @@ end
 GamutFile.register_model_type("example.polynomial", numbers -> Polynomial(numbers["coefficients"]))
 
 answer = GamutFile.evaluate("lift_model.gamut", Dict("alpha" => [2.2, 7.9]))
-lift = GamutFile.get_scalar(answer, "cl")
+lift = GamutFile.values(answer, "cl")
 close(answer)
 println("the model's lift at 2.2 and 7.9 degrees: ", join([@sprintf("%.2f", v) for v in lift], " "))
 
@@ -40,11 +40,11 @@ drag = 0.01 .+ 0.0005 .* alpha .^ 2
 fitted = Polynomial([alpha .^ 2 alpha ones(6)] \ drag)     # least squares
 
 GamutFile.create_model("julia_model.gamut"; writer="example fit",
-                       parameters=Dict("alpha" => (units="degree", lower=0.0, upper=10.0)),
+                       parameters=Dict("alpha" => (units="degree", role="condition", lower=0.0, upper=10.0)),
                        scalars=Dict("cd" => (units="1", model="fit", output="cd"))) do model
     GamutFile.add_model!(model, "fit", fitted, ["alpha"])
 end
 
 answer = GamutFile.evaluate("julia_model.gamut", Dict("alpha" => [5.0]))
-println("the Julia model's drag at 5 degrees: ", @sprintf("%.4f", GamutFile.get_scalar(answer, "cd")[1]))
+println("the Julia model's drag at 5 degrees: ", @sprintf("%.4f", GamutFile.values(answer, "cd")[1]))
 close(answer)

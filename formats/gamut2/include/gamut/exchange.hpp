@@ -124,6 +124,142 @@ inline const char* role_name(int role) {
 
 }  // namespace detail
 
+// The value of a keyed note: text, possibly empty, an int64 or a float64,
+// each kept exactly.
+using Note = std::variant<std::string, int64_t, double>;
+
+namespace detail {
+
+// `notes` as C takes them, valid while it lives.
+inline std::vector<gamut_exchange_note> notes_given(const std::map<std::string, Note>& notes) {
+  std::vector<gamut_exchange_note> given;
+  given.reserve(notes.size());
+  for (const auto& [key, value] : notes) {
+    gamut_exchange_note n{text(key, "a note's key"), GAMUT_EXCHANGE_NOTE_TEXT, nullptr, 0, 0.0};
+    if (const auto* s = std::get_if<std::string>(&value)) {
+      n.text = text(*s, "a note's text");
+    } else if (const auto* i = std::get_if<int64_t>(&value)) {
+      n.kind = GAMUT_EXCHANGE_NOTE_INT64;
+      n.integer = *i;
+    } else {
+      n.kind = GAMUT_EXCHANGE_NOTE_FLOAT64;
+      n.real = std::get<double>(value);
+    }
+    given.push_back(n);
+  }
+  return given;
+}
+
+}  // namespace detail
+
+// How one call writes or reads a file; what is not set stays at its default.
+// for_reader "3.1" or "3.0" is the version that repack writes; compression 0 to 9
+// is the gzip level; check "as_read", the default, checks each value before it is
+// returned, and "all" reads and checks a whole file as it opens; memory bounds the bytes
+// that values read may take together; use_model_constants takes the contract's
+// constants, and the supports and axes of results, where a query states
+// others, which is refused without it. Strict rejects a join with unresolved
+// comparisons or a request with concerns such as an input outside its bounds.
+struct Options {
+  std::optional<std::string> for_reader{};
+  std::optional<int> compression{};
+  std::optional<std::string> check{};
+  std::optional<int64_t> memory{};
+  bool strict = false;
+  bool use_model_constants = false;
+  // Of the file that create_revision or add_results writes, needed where the added
+  // study has another than the study it is added to.
+  std::optional<std::string> title{}, license{}, references{}, source{};
+  // Notes for that file: each is added to those of the study, or takes the place of the
+  // one with its key.  Needed where the added study has a note that the study lacks, or
+  // has with another value.
+  std::map<std::string, Note> notes{};
+  // The output marking or the input to take it from (exchange.h).
+  std::optional<std::string> marking{}, marking_from{};
+  // For append_files_with and create_revision only.
+  bool fill_missing_results = false;
+};
+
+// Optional output of one join. The call takes ownership of no caller
+// storage. Reading the strings can wait until after checking its result.
+class Remarks {
+ public:
+  std::vector<std::string> lines() const { return list_.take(); }
+
+  gamut_strings** reset() noexcept {
+    gamut_strings_free(list_.s);
+    list_.s = nullptr;
+    return &list_.s;
+  }
+
+ private:
+  gamut::detail::Strings list_;
+};
+
+namespace detail {
+
+// The options as C takes them, for the length of a call: NULL when none is
+// set.
+class Given {
+ public:
+  explicit Given(const Options& o) {
+    try {
+      if (o.for_reader) set("for_reader", *o.for_reader);
+      if (o.compression) set("compression", std::to_string(*o.compression));
+      if (o.check) set("check", *o.check);
+      if (o.memory) set("memory", std::to_string(*o.memory));
+      if (o.title) set("title", *o.title);
+      if (o.license) set("license", *o.license);
+      if (o.references) set("references", *o.references);
+      if (o.source) set("source", *o.source);
+      if (o.marking) set("marking", *o.marking);
+      if (o.marking_from) set("marking_from", *o.marking_from);
+      if (o.fill_missing_results) set("fill_missing_results", "1");
+      if (!o.notes.empty()) {
+        const auto notes = notes_given(o.notes);
+        gamut_error e{};
+        detail::check(gamut_exchange_options_set_notes(made(), notes.data(), detail::count(notes.size()), &e), e);
+      }
+      if (o.strict) set("strict", "1");
+      if (o.use_model_constants) set("use_model_constants", "1");
+    } catch (...) {
+      gamut_exchange_options_release(o_);
+      throw;
+    }
+  }
+  Given(const Given&) = delete;
+  Given& operator=(const Given&) = delete;
+  ~Given() { gamut_exchange_options_release(o_); }
+  const gamut_exchange_options* get() const { return o_; }
+
+ private:
+  gamut_exchange_options* made() {
+    gamut_error e{};
+    if (!o_) detail::check(gamut_exchange_options_new(&o_, &e), e);
+    return o_;
+  }
+  void set(const char* key, const std::string& value) {
+    gamut_error e{};
+    detail::check(gamut_exchange_options_set(made(), key, text(value, key), &e), e);
+  }
+  gamut_exchange_options* o_ = nullptr;
+};
+
+}  // namespace detail
+
+// As gamut::append_files, with options for the marking and absent result columns.
+inline int64_t append_files_with(const std::string& dst, const std::vector<std::string>& srcs,
+                                 const Options& options, Remarks* remarks = nullptr) {
+  auto** out = remarks ? remarks->reset() : nullptr;
+  const detail::Given given(options);
+  const auto paths = detail::texts(srcs, "a source path");
+  gamut_error e{};
+  int64_t n = 0;
+  detail::check(gamut_append_files_with(detail::text(dst, "the destination path"), paths.data(),
+                                        detail::count(paths.size()), given.get(), &n, out, &e), e);
+  return n;
+}
+
 // --- values ------------------------------------------------------------------
 
 // One dimension of a quantity: a GAMUT_EXCHANGE_*_DIMENSION, its name
@@ -190,9 +326,9 @@ struct Support {
   std::vector<double> points;
 };
 
-// What any support is: GAMUT_EXCHANGE_FIXED_SUPPORT, _MOVING_SUPPORT or
-// _CHANGING_SUPPORT, with its units and coordinates per site.  A moving or
-// changing support has n_instances instances, a fixed one none; n_sites
+// What any support is: GAMUT_EXCHANGE_FIXED_SUPPORT, _MOVING_SUPPORT,
+// _CHANGING_SUPPORT or _POSITION_FIELD_SUPPORT, with its units and coordinates
+// per site.  Only a moving or changing support has n_instances instances; n_sites
 // counts the site IDs stored; n_samples, on a changing support alone, the
 // sites its rows select in all.
 struct SupportInfo {
@@ -246,6 +382,16 @@ struct ChangingCells : Cells {
   std::vector<int64_t> instance_offsets;
 };
 
+// What adding results wrote: the values the study did not have, those it had
+// and was given again, and the notice after publication.
+struct Added {
+  int64_t values = 0, repeated = 0;
+  // Inputs and row labels that both hold and that agree.  With none, only the
+  // row IDs say that a result is in its row.
+  int64_t compared = 0;
+  std::string notice;
+};
+
 // A fixed axis: GAMUT_EXCHANGE_COORDINATES with coordinates and units,
 // GAMUT_EXCHANGE_LABELS with labels, or GAMUT_EXCHANGE_INDEX with a length
 // alone.
@@ -289,10 +435,6 @@ struct Identity {
   int64_t revision = 0;
 };
 
-// The value of a keyed note: text, possibly empty, an int64 or a float64,
-// each kept exactly.
-using Note = std::variant<std::string, int64_t, double>;
-
 // The result a quantity describes, `of`, and how: a statistic, "std" or
 // "quantile" with q, its probability, and optionally the method that
 // obtained it; or with_respect_to, the scalar input of a derivative.  A
@@ -306,9 +448,34 @@ struct Relation {
 };
 
 // A field's place in a vector: the vector's name and the coordinate axis,
-// "x", "y" or "z", of its component.
+// "x", "y" or "z", of its component.  FrameComponent has those of a frame.
 struct Component {
   std::string vector, axis;
+};
+
+// A coordinate frame: right-handed, its origin and axes given in its parent.
+// A part that is not stated is nullopt.  The origin and the axes are names of
+// vectors, or kSame where they are the parent's.  cylindrical_axis, "x", "y" or
+// "z", is the axis that r and theta are about.
+inline constexpr char kSame[] = "gamut_same";
+struct Frame {
+  std::string name;
+  std::optional<std::string> parent{}, origin{}, x_axis{}, y_axis{}, z_axis{}, cylindrical_axis{};
+};
+
+// The frame that the points of a support are in, and what each of their
+// coordinates is there, in stored order: {"x", "z"} or {"r", "x"}.
+struct SupportFrame {
+  std::string frame;
+  std::vector<std::string> coordinates;
+};
+
+// A direction of a frame, "x", "y", "z", "r" or "theta", or one of them after a
+// minus sign, and the vector that the quantity is a component of.  Without a
+// frame the direction is a coordinate of the quantity's support.
+struct FrameComponent {
+  std::string direction;
+  std::optional<std::string> frame{}, vector{};
 };
 
 // The claim that site from_sites[k] of from_support is site to_sites[k] of
@@ -355,15 +522,22 @@ class NumbersView {
     detail::check(gamut_tree_strings(t_, key.c_str(), &s.s, &e), e);
     return s.take().at(0);
   }
+  std::vector<std::string> get_strings(const std::string& key) const {
+    need(key, GAMUT_TREE_STRINGS);
+    gamut_error e{};
+    gamut::detail::Strings s;
+    detail::check(gamut_tree_strings(t_, key.c_str(), &s.s, &e), e);
+    return s.take();
+  }
   // An array as stored: T is its element type exactly (double, int64_t,
   // int32_t, int8_t for booleans, uint8_t for raw bytes).
   template <class T>
   Array<T> get_array(const std::string& key) const {
     need(key, GAMUT_TREE_NUMBERS);
     int dtype = 0, rank = 0;
-    int64_t shape[8] = {};
+    int64_t shape[32] = {};
     gamut_error e{};
-    detail::check(gamut_tree_array_info(t_, key.c_str(), &dtype, &rank, shape, 8, &e), e);
+    detail::check(gamut_tree_array_info(t_, key.c_str(), &dtype, &rank, shape, 32, &e), e);
     if (dtype != detail::dtype<T>()) throw Error("", key + " is stored as another element type");
     Array<T> a;
     a.shape.assign(shape, shape + rank);
@@ -434,6 +608,16 @@ class Numbers : public NumbersView {
     detail::check(gamut_tree_set_string(handle(), detail::text(key, "the key"),
                                         detail::text(value, key.c_str()), &e), e);
   }
+  void set_strings(const std::string& key, const std::vector<std::string>& values) {
+    gamut_error e{};
+    const std::vector<const char*> items = detail::texts(values, key.c_str());
+    detail::check(gamut_tree_set_strings(handle(), detail::text(key, "the key"), items.data(),
+                                         detail::count(items.size()), &e), e);
+  }
+  void set_null(const std::string& key) {
+    gamut_error e{};
+    detail::check(gamut_tree_set_null(handle(), detail::text(key, "the key"), &e), e);
+  }
   void set_dict(const std::string& key) {
     gamut_error e{};
     detail::check(gamut_tree_set_dict(handle(), detail::text(key, "the key"), &e), e);
@@ -501,7 +685,11 @@ class StudyView {
 
   // --- reading ---------------------------------------------------------------
 
-  // file_id, title, license, source, references, note or marking.
+  // file_id, title, license, source, references, note, marking,
+  // computed_from_version_id, derived_from_version_ids or
+  // trained_on_version_ids; format_version,
+  // version_id, ancestor_version_ids, created and writer; in a prediction
+  // model_version_id and query_version_id.
   std::optional<std::string> text(const std::string& key) const {
     std::vector<char> buffer(GAMUT_EXCHANGE_TEXT_SIZE);
     size_t length = 0;
@@ -511,6 +699,13 @@ class StudyView {
                                           &length, &present, &e), e);
     if (!present) return std::nullopt;
     return std::string(buffer.data(), length);
+  }
+  // Whether every value has been checked.
+  bool checked() const {
+    int out = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_checked(s_, &out, &e), e);
+    return out != 0;
   }
   // The revision and the parent revision, each when declared.
   std::pair<std::optional<int64_t>, std::optional<int64_t>> revision() const {
@@ -594,6 +789,10 @@ class StudyView {
           break;
         case GAMUT_EXCHANGE_ROW_LABELS:
           status = gamut_exchange_row_label(s_, i, name, size, nullptr, 0, nullptr, nullptr, nullptr, &e);
+          break;
+        case GAMUT_EXCHANGE_FRAMES:
+          status = gamut_exchange_frame(s_, i, name, size, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0,
+                                        nullptr, 0, nullptr, 0, &e);
           break;
         default:
           status = gamut_exchange_mesh_label(s_, i, name, size, nullptr, 0, nullptr, nullptr, nullptr,
@@ -679,7 +878,8 @@ class StudyView {
     return read_block<T>(Reader::changing_cells, name, &support, rows, spans);
   }
 
-  // A fixed support.
+  // A fixed support without the cells of a mesh.  geometry gives sites, points
+  // and cells together.
   Support support(const std::string& name) const {
     const int64_t index = find(GAMUT_EXCHANGE_SUPPORTS, name);
     char units[GAMUT_EXCHANGE_NAME_SIZE] = "";
@@ -695,7 +895,8 @@ class StudyView {
                                                   out.points.data(), detail::count(out.points.size()), &e), e);
     return out;
   }
-  // Any support, to choose its reader: support, moving_support or catalog.
+  // Any support, to choose its reader: support, moving_support, catalog or, of one
+  // whose positions are fields, OpenStudy::mesh of gamut/study.hpp.
   SupportInfo support_info(const std::string& name) const {
     return support_at(find(GAMUT_EXCHANGE_SUPPORTS, name));
   }
@@ -809,7 +1010,7 @@ class StudyView {
       detail::check(gamut_exchange_axis_coordinates(s_, index, out.coordinates.data(), out.length, &e), e);
     } else if (out.kind == GAMUT_EXCHANGE_LABELS) {
       for (int64_t k = 0; k < out.length; ++k) {
-        char label[GAMUT_EXCHANGE_NAME_SIZE] = "";
+        char label[GAMUT_EXCHANGE_CATEGORY_SIZE] = "";
         size_t length = 0;
         detail::check(gamut_exchange_axis_label(s_, index, k, label, sizeof label, &length, &e), e);
         out.labels.emplace_back(label, length);
@@ -843,7 +1044,7 @@ class StudyView {
   // The result a quantity describes, when it declares one.
   std::optional<Relation> relation(const std::string& name) const {
     char of[GAMUT_EXCHANGE_NAME_SIZE] = "", statistic[GAMUT_EXCHANGE_NAME_SIZE] = "";
-    char method[GAMUT_EXCHANGE_NAME_SIZE] = "", with_respect_to[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    char method[GAMUT_EXCHANGE_LONG_NAME_SIZE] = "", with_respect_to[GAMUT_EXCHANGE_NAME_SIZE] = "";
     int present = 0, has_q = 0;
     double q = 0;
     gamut_error e{};
@@ -865,6 +1066,62 @@ class StudyView {
                                                     sizeof vector, axis, sizeof axis, &e), e);
     if (!present) return std::nullopt;
     return Component{vector, axis};
+  }
+  // The component of any quantity, along a direction of a frame or a coordinate
+  // of its support; nullopt without one.
+  std::optional<FrameComponent> frame_component(const std::string& name) const {
+    char vector[GAMUT_EXCHANGE_NAME_SIZE] = "", frame[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    char direction[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int present = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_quantity_frame_component(s_, find(GAMUT_EXCHANGE_QUANTITIES, name), &present,
+                                                          vector, sizeof vector, frame, sizeof frame, direction,
+                                                          sizeof direction, &e), e);
+    if (!present) return std::nullopt;
+    const auto part = [](const char* s) { return *s ? std::optional<std::string>(s) : std::nullopt; };
+    return FrameComponent{direction, part(frame), part(vector)};
+  }
+  // What a quantity was made with: the producer's word, such as "area", and the
+  // name of the constant, quantity or vector.
+  std::map<std::string, std::string> reference_values(const std::string& name) const {
+    const int64_t index = find(GAMUT_EXCHANGE_QUANTITIES, name);
+    int64_t n = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_reference_value_count(s_, index, &n, &e), e);
+    std::map<std::string, std::string> out;
+    for (int64_t k = 0; k < n; ++k) {
+      char word[GAMUT_EXCHANGE_NAME_SIZE] = "", value[GAMUT_EXCHANGE_NAME_SIZE] = "";
+      detail::check(gamut_exchange_reference_value(s_, index, k, word, sizeof word, value, sizeof value, &e), e);
+      out.emplace(word, value);
+    }
+    return out;
+  }
+  // A frame, by its name; names(GAMUT_EXCHANGE_FRAMES) lists them.
+  Frame frame(const std::string& name) const {
+    char text[7][GAMUT_EXCHANGE_NAME_SIZE] = {};
+    const std::size_t size = GAMUT_EXCHANGE_NAME_SIZE;
+    gamut_error e{};
+    detail::check(gamut_exchange_frame(s_, find(GAMUT_EXCHANGE_FRAMES, name), text[0], size, text[1], size,
+                                       text[2], size, text[3], size, text[4], size, text[5], size, text[6], size,
+                                       &e), e);
+    const auto part = [&](int k) { return *text[k] ? std::optional<std::string>(text[k]) : std::nullopt; };
+    return Frame{text[0], part(1), part(2), part(3), part(4), part(5), part(6)};
+  }
+  // The frame of a support and its coordinates, where it states them.
+  std::optional<SupportFrame> support_frame(const std::string& name) const {
+    char frame[GAMUT_EXCHANGE_NAME_SIZE] = "", coordinates[GAMUT_EXCHANGE_NAME_SIZE] = "";
+    int present = 0;
+    gamut_error e{};
+    detail::check(gamut_exchange_support_frame(s_, find(GAMUT_EXCHANGE_SUPPORTS, name), &present, frame,
+                                               sizeof frame, coordinates, sizeof coordinates, &e), e);
+    if (!present) return std::nullopt;
+    SupportFrame out{frame, {}};
+    std::string all = coordinates;
+    for (std::size_t from = 0, to = 0; to != std::string::npos; from = to + 1) {
+      to = all.find('/', from);
+      out.coordinates.push_back(all.substr(from, to == std::string::npos ? to : to - from));
+    }
+    return out;
   }
   // The group label a time input names as its run group, when it names one.
   std::optional<std::string> run_group(const std::string& name) const {
@@ -949,28 +1206,62 @@ class StudyView {
   // library's notice after publication: "" or a cleanup notice beginning
   // "published; ".  A failure throws and publishes nothing.
 
-  std::string create(const std::string& path) const {
+  std::string create(const std::string& path, const Options& options = {}) const {
+    const detail::Given given(options);
     detail::Notice notice;
     gamut_error e{};
-    detail::check(gamut_exchange_create(s_, detail::text(path, "the path"), &e), e);
+    detail::check(gamut_exchange_create_with(s_, detail::text(path, "the path"), given.get(), &e), e);
     return notice.take(e);
   }
   // Revision `revision` of this study with batch's rows: the rows added
   // and the notice.
   std::pair<int64_t, std::string> create_revision(const StudyView& batch, int64_t revision,
-                                                  const std::string& path) const {
+                                                  const std::string& path, const Options& options = {},
+                                                  Remarks* remarks = nullptr) const {
+    auto** report = remarks ? remarks->reset() : nullptr;
+    const detail::Given given(options);
     int64_t appended = 0;
     detail::Notice notice;
     gamut_error e{};
-    detail::check(gamut_exchange_create_revision(s_, batch.s_, revision, detail::text(path, "the path"),
-                                                 &appended, &e), e);
+    detail::check(gamut_exchange_create_revision_with(s_, batch.s_, revision, detail::text(path, "the path"),
+                                                      given.get(), &appended, report, &e), e);
     return {appended, notice.take(e)};
+  }
+  // Revision `revision` of this study with what `results`, a study without
+  // file_id, holds for some of its rows: quantities this study lacks and
+  // values it is missing.  Nothing it holds changes.  `assume_same_study` states that
+  // the two belong together where results do not name this study
+  // (computed_from_version_id).  missing_reason, a reason code, says why a
+  // new quantity misses the rows results lack.  `status` gives rows of
+  // results another category of the status label: look at the status of the
+  // rows filled in, which can still say that a run failed.
+  Added add_results(const StudyView& results, int64_t revision, const std::string& path, bool assume_same_study = false,
+                    int missing_reason = 0, const std::map<int64_t, std::string>& status = {},
+                    const Options& options = {}, Remarks* remarks = nullptr) const {
+    auto** report = remarks ? remarks->reset() : nullptr;
+    const detail::Given given(options);
+    std::vector<int64_t> rows;
+    std::vector<const char*> categories;
+    for (const auto& [row, category] : status) {
+      rows.push_back(row);
+      categories.push_back(detail::text(category, "a status"));
+    }
+    Added out;
+    detail::Notice notice;
+    gamut_error e{};
+    detail::check(gamut_exchange_add_results(s_, results.s_, revision, detail::text(path, "the path"),
+                                             assume_same_study ? 1 : 0, missing_reason, rows.data(), categories.data(),
+                                             detail::count(rows.size()), given.get(), &out.values, &out.repeated,
+                                             &out.compared, report, &e), e);
+    out.notice = notice.take(e);
+    return out;
   }
   // A model contract whose layout is this study, of no rows and no
   // identity of its own.
   std::string create_contract(const std::string& model_id, int64_t revision,
                               const std::vector<Operation>& operations, const std::string& path,
-                              std::optional<int64_t> parent = std::nullopt) const {
+                              std::optional<int64_t> parent = std::nullopt, const Options& options = {}) const {
+    const detail::Given given(options);
     std::vector<std::vector<const char*>> inputs, results, outputs;
     std::vector<gamut_exchange_operation> ops;
     inputs.reserve(operations.size());
@@ -996,7 +1287,7 @@ class StudyView {
                                                detail::count(ops.size())};
     detail::Notice notice;
     gamut_error e{};
-    detail::check(gamut_exchange_create_contract(&spec, detail::text(path, "the path"), &e), e);
+    detail::check(gamut_exchange_create_contract_with(&spec, detail::text(path, "the path"), given.get(), &e), e);
     return notice.take(e);
   }
 
@@ -1020,7 +1311,7 @@ class StudyView {
   std::vector<std::string> label_categories(CategoryReader read, int64_t index, int64_t n) const {
     std::vector<std::string> out;
     for (int64_t k = 0; k < n; ++k) {
-      char category[GAMUT_EXCHANGE_NAME_SIZE] = "";
+      char category[GAMUT_EXCHANGE_CATEGORY_SIZE] = "";
       size_t length = 0;
       gamut_error e{};
       detail::check(read(s_, index, k, category, sizeof category, &length, &e), e);
@@ -1103,7 +1394,9 @@ class StudyView {
 // which the builders refuse.
 class Study : public StudyView {
  public:
-  // An empty study: no rows, supports, quantities or metadata.
+  // An empty study: no rows, supports, quantities or metadata.  It is held in memory
+  // until it is published; gamut::create_study with its rows given first writes one
+  // larger than that.
   Study() : StudyView(nullptr) {
     gamut_exchange* s = nullptr;
     gamut_error e{};
@@ -1127,6 +1420,12 @@ class Study : public StudyView {
   gamut_exchange* handle() & { return const_cast<gamut_exchange*>(s_); }   // owned here, never const
   using StudyView::handle;
 
+  // Checks every value of the study.
+  void validate() {
+    gamut_error e{};
+    detail::check(gamut_exchange_validate(handle(), &e), e);
+  }
+
   // --- building --------------------------------------------------------------
   // Each piece is checked as it is added; a refused piece leaves the study
   // as it was.
@@ -1137,24 +1436,23 @@ class Study : public StudyView {
     detail::check(gamut_exchange_set_text(handle(), detail::text(key, "the key"),
                                           detail::text_or_null(value, key.c_str()), &e), e);
   }
+  // A name for people, such as "L/D"; nullopt removes it.
+  void set_long_name(const std::string& name, const std::optional<std::string>& long_name) {
+    gamut_error e{};
+    detail::check(gamut_exchange_set_long_name(handle(), detail::text(name, "the name"),
+                                                  detail::text_or_null(long_name, "the long name"), &e), e);
+  }
+  // In words, 1 to 4096 bytes: what a name and units leave open, such as a sign
+  // convention, a reference or a coordinate frame.
+  void set_description(const std::string& name, const std::optional<std::string>& description) {
+    gamut_error e{};
+    detail::check(gamut_exchange_set_description(handle(), detail::text(name, "the name"),
+                                                  detail::text_or_null(description, "the description"), &e), e);
+  }
   // Replaces every keyed note; an empty map clears them.  A key never
   // sets the marking or other text().
   void set_notes(const std::map<std::string, Note>& notes) {
-    std::vector<gamut_exchange_note> given;
-    given.reserve(notes.size());
-    for (const auto& [key, value] : notes) {
-      gamut_exchange_note n{detail::text(key, "a note's key"), GAMUT_EXCHANGE_NOTE_TEXT, nullptr, 0, 0.0};
-      if (const auto* s = std::get_if<std::string>(&value)) {
-        n.text = detail::text(*s, "a note's text");
-      } else if (const auto* i = std::get_if<int64_t>(&value)) {
-        n.kind = GAMUT_EXCHANGE_NOTE_INT64;
-        n.integer = *i;
-      } else {
-        n.kind = GAMUT_EXCHANGE_NOTE_FLOAT64;
-        n.real = std::get<double>(value);
-      }
-      given.push_back(n);
-    }
+    const std::vector<gamut_exchange_note> given = detail::notes_given(notes);
     gamut_error e{};
     detail::check(gamut_exchange_set_notes(handle(), given.data(), detail::count(given.size()), &e), e);
   }
@@ -1175,7 +1473,7 @@ class Study : public StudyView {
                                                 detail::count(site_ids.size()), points.data(),
                                                 detail::count(points.size()), &e), e);
   }
-  // Cells on a fixed or moving support: cell i joins the site IDs
+  // Cells on any support that is not changing: cell i joins the site IDs
   // node_ids[offsets[i]..offsets[i + 1]) in order.
   void set_cells(const std::string& support, const std::vector<int64_t>& cell_ids,
                  const std::vector<uint8_t>& types, const std::vector<int64_t>& offsets,
@@ -1363,6 +1661,53 @@ class Study : public StudyView {
                                                component ? detail::text(component->axis, "the axis") : nullptr, &e),
                   e);
   }
+  // Adds a frame.  Its parent and its vectors can come after it; what names the
+  // frame cannot.
+  void add_frame(const Frame& f) {
+    gamut_error e{};
+    detail::check(gamut_exchange_add_frame(handle(), detail::text(f.name, "the name"),
+                                           detail::text_or_null(f.parent, "the parent"),
+                                           detail::text_or_null(f.origin, "the origin"),
+                                           detail::text_or_null(f.x_axis, "the x axis"),
+                                           detail::text_or_null(f.y_axis, "the y axis"),
+                                           detail::text_or_null(f.z_axis, "the z axis"),
+                                           detail::text_or_null(f.cylindrical_axis, "the cylindrical axis"), &e),
+                  e);
+  }
+  // Says which frame the points of a support are in; nullopt takes it back.
+  void set_support_frame(const std::string& name, const std::optional<SupportFrame>& placed) {
+    std::string coordinates;
+    if (placed) {
+      for (const std::string& c : placed->coordinates) coordinates += (coordinates.empty() ? "" : "/") + c;
+    }
+    gamut_error e{};
+    detail::check(gamut_exchange_set_support_frame(handle(), detail::text(name, "the name"),
+                                                   placed ? detail::text(placed->frame, "the frame") : nullptr,
+                                                   placed ? detail::text(coordinates, "the coordinates") : nullptr,
+                                                   &e), e);
+  }
+  // Says along which direction a quantity is given; nullopt clears it.
+  void set_frame_component(const std::string& name, const std::optional<FrameComponent>& component) {
+    const FrameComponent c = component.value_or(FrameComponent{});
+    gamut_error e{};
+    detail::check(gamut_exchange_set_frame_component(handle(), detail::text(name, "the name"),
+                                                     detail::text_or_null(c.vector, "the vector"),
+                                                     detail::text_or_null(c.frame, "the frame"),
+                                                     component ? detail::text(c.direction, "the direction") : nullptr,
+                                                     &e), e);
+  }
+  // Replaces what a quantity, or every component of a vector, was made with; an
+  // empty map clears it.
+  void set_reference_values(const std::string& name, const std::map<std::string, std::string>& values) {
+    std::vector<const char*> words, names;
+    for (const auto& [word, value] : values) {
+      words.push_back(detail::text(word, "a word"));
+      names.push_back(detail::text(value, "a name"));
+    }
+    gamut_error e{};
+    detail::check(gamut_exchange_set_reference_values(handle(), detail::text(name, "the name"), words.data(),
+                                                      names.data(), detail::count(words.size()), &e), e);
+  }
   // Names a group label as a time input's run group; nullopt clears it.
   void set_run_group(const std::string& name, const std::optional<std::string>& label) {
     gamut_error e{};
@@ -1370,7 +1715,8 @@ class Study : public StudyView {
                                                detail::text_or_null(label, "the label"), &e), e);
   }
   // codes: a position in categories per row, int32_t or int64_t, the
-  // width stored.  role "group", "categorical", "split" or "status".
+  // width stored.  role "group", "categorical", "design",
+  // "condition", "result", "split" or "status".
   template <class C>
   void add_row_label(const std::string& name, const std::string& role, const std::vector<std::string>& categories,
                      const std::vector<C>& codes) {
@@ -1436,12 +1782,15 @@ class Study : public StudyView {
   }
 };
 
-// Reads a whole study file, checked against gamut/2, into a study the
-// builders refuse.
-inline Study open(const std::string& path) {
+// Opens a study file as a study the builders refuse.  The values stay in the
+// file, open until the study is released, and each is checked before it is
+// returned; validate() checks the rest.  With the options' check "all" the
+// whole file is checked and read into memory first.
+inline Study open(const std::string& path, const Options& options = {}) {
+  const detail::Given given(options);
   gamut_exchange* s = nullptr;
   gamut_error e{};
-  detail::check(gamut_exchange_open(detail::text(path, "the path"), &s, &e), e);
+  detail::check(gamut_exchange_open_with(detail::text(path, "the path"), given.get(), &s, &e), e);
   return Study(s);
 }
 
@@ -1496,6 +1845,21 @@ class Request {
   Request& operator=(const Request&) = delete;
   ~Request() { gamut_exchange_request_release(r_); }
 
+  // What you say of the prediction in words: key "source" for the program
+  // that computed it, "title", "license", "references" or "note"; nullopt
+  // removes it.  The predictions published from here on have it.
+  void set_text(const std::string& key, const std::optional<std::string>& value) {
+    gamut_error e{};
+    detail::check(gamut_exchange_request_set_text(r_, detail::text(key, "the key"),
+                                                  detail::text_or_null(value, "the value"), &e), e);
+  }
+  // Replaces every keyed note of the prediction, as Study::set_notes does.
+  void set_notes(const std::map<std::string, Note>& notes) {
+    const std::vector<gamut_exchange_note> given = detail::notes_given(notes);
+    gamut_error e{};
+    detail::check(gamut_exchange_request_set_notes(r_, given.data(), detail::count(given.size()), &e), e);
+  }
+
   const gamut_exchange_request* handle() const& { return r_; }
   const gamut_exchange_request* handle() const&& = delete;
   // gamut_exchange_request_view's view, valid while this request lives.
@@ -1506,6 +1870,14 @@ class Request {
   // constants.  It has no identity and is read-only.
   StudyView inputs() const& { return StudyView(info().inputs); }
   StudyView inputs() const&& = delete;
+  // What the query says that the request does not use: where a constant, or
+  // a support or axis of results alone, differs from the contract's; then how
+  // many of the requested rows have each status.
+  std::vector<std::string> remarks() const {
+    std::vector<std::string> out;
+    while (const char* text = gamut_exchange_request_remark(r_, detail::count(out.size()))) out.emplace_back(text);
+    return out;
+  }
   std::vector<int64_t> rows() const { return std::vector<int64_t>(info().rows, info().rows + info().n_rows); }
   std::vector<Expected> expected() const {
     std::vector<Expected> out;
@@ -1528,7 +1900,8 @@ class Request {
   // binding.  Returns the notice, as StudyView::create.  A refusal leaves
   // the request as it was, to answer again.
   std::string publish(const std::vector<int64_t>& rows, const std::vector<Answer>& answers,
-                      const std::string& path) const {
+                      const std::string& path, const Options& options = {}) const {
+    const detail::Given how(options);
     std::vector<std::vector<gamut_exchange_dimension>> dimensions;
     std::vector<gamut_exchange_answer> given;
     dimensions.reserve(answers.size());
@@ -1553,9 +1926,9 @@ class Request {
     }
     detail::Notice notice;
     gamut_error e{};
-    detail::check(gamut_exchange_publish_prediction(r_, rows.data(), detail::count(rows.size()), given.data(),
-                                                    detail::count(given.size()), detail::text(path, "the path"),
-                                                    &e), e);
+    detail::check(gamut_exchange_publish_prediction_with(r_, rows.data(), detail::count(rows.size()), given.data(),
+                                                         detail::count(given.size()),
+                                                         detail::text(path, "the path"), how.get(), &e), e);
     return notice.take(e);
   }
 
@@ -1620,22 +1993,29 @@ class Contract {
   }
   NumbersView numbers(const std::string&) const&& = delete;
   // The whole contract at a new path; returns the notice.
-  std::string copy(const std::string& path) const {
+  std::string copy(const std::string& path, const Options& options = {}) const {
+    const detail::Given given(options);
     detail::Notice notice;
     gamut_error e{};
-    detail::check(gamut_exchange_create_contract(&spec(), detail::text(path, "the path"), &e), e);
+    detail::check(gamut_exchange_create_contract_with(&spec(), detail::text(path, "the path"), given.get(), &e),
+                  e);
     return notice.take(e);
   }
   // Checks a request to apply every operation to the rows of query named
   // in `rows`, in that order, for a result identified as result_id,
-  // result_revision.  Nothing is computed.
+  // result_revision.  Nothing is computed.  A query that states another value
+  // of a constant than the contract is refused, unless the option use_model_constants
+  // asks for the contract's.  Request::remarks says what else to look at, such
+  // as inputs outside their bounds; it is also shown as the request is made,
+  // and the option strict refuses it.
   Request prepare_request(const StudyView& query, const std::vector<int64_t>& rows, const std::string& result_id,
-                          int64_t result_revision) const {
+                          int64_t result_revision, const Options& options = {}) const {
+    const detail::Given given(options);
     gamut_exchange_request* r = nullptr;
     gamut_error e{};
-    detail::check(gamut_exchange_prepare_request(c_, query.handle(), rows.data(), detail::count(rows.size()),
-                                                 detail::text(result_id, "the result_id"), result_revision, &r,
-                                                 &e), e);
+    detail::check(gamut_exchange_prepare_request_with(c_, query.handle(), rows.data(), detail::count(rows.size()),
+                                                      detail::text(result_id, "the result_id"), result_revision,
+                                                      given.get(), &r, &e), e);
     return Request(r);
   }
 
@@ -1648,10 +2028,11 @@ class Contract {
   const gamut_exchange_contract_spec* spec_ = nullptr;
 };
 
-inline Contract open_contract(const std::string& path) {
+inline Contract open_contract(const std::string& path, const Options& options = {}) {
+  const detail::Given given(options);
   gamut_exchange_contract* c = nullptr;
   gamut_error e{};
-  detail::check(gamut_exchange_open_contract(detail::text(path, "the path"), &c, &e), e);
+  detail::check(gamut_exchange_open_contract_with(detail::text(path, "the path"), given.get(), &c, &e), e);
   return Contract(c);
 }
 
@@ -1663,6 +2044,23 @@ inline int identify(const std::string& path) {
   gamut_error e{};
   detail::check(gamut_exchange_identify(detail::text(path, "the path"), &reader, &e), e);
   return reader;
+}
+
+// Writes the study or model at `from` again to a new file at `to` as Gamut
+// stores it, every value checked: a file that netCDF, xarray, h5py or
+// h5repack saved, one of version 3.0 to compress, or one for a reader that
+// has Gamut 3.0 (options.for_reader).  `complete` names arrays you know to be
+// wholly written where the file does not show it; a refusal lists them.
+// Returns the notice.
+inline std::string repack(const std::string& from, const std::string& to,
+                          const std::vector<std::string>& complete = {}, const Options& options = {}) {
+  const detail::Given given(options);
+  const std::vector<const char*> names = detail::texts(complete, "an array");
+  detail::Notice notice;
+  gamut_error e{};
+  detail::check(gamut_exchange_repack(detail::text(from, "the path"), detail::text(to, "the new path"),
+                                      names.data(), detail::count(names.size()), given.get(), &e), e);
+  return notice.take(e);
 }
 
 // The format this header writes, "gamut/2"; gamut::format() gives gamut/1's.

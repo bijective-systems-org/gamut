@@ -1,5 +1,9 @@
 # 7. Models
 
+This example uses the `gamut/1` model interface. For `gamut/2`, start
+with [Comparing a model with measurements](compare.md) or
+[predict a shape](exchange.md#ask-a-model-for-a-prediction).
+
 A model fitted to a study, such as a response surface, a reduced-order
 model or a Gaussian process, is saved as a file of the same format with no
 runs in it. The file carries what the model needs to be used correctly:
@@ -20,23 +24,28 @@ read those predictions without installing your model software.
 
 The example writes its own sweep with run status and fits a quadratic
 to the runs that converged. [`Polynomial`](#a-model-type-of-your-own)
-is the model type.
+is the model type. A model file of `gamut/1` is declared with `create_model`,
+in the [earlier form](../reference/earlier-calls.md): its inputs are
+`parameters` and its results `scalars` or `fields`. The study before it and
+the answers after it are read with the calls of the other pages.
+Models of [`gamut/2`](exchange.md#ask-a-model-for-a-prediction) have calls of
+their own.
 
 /// tab | Python
 
 ```python
 with gamut.open("training_sweep.gamut") as study:
-    rows = study.select("status == converged")
-    alpha, cl = study.get_parameter("alpha", rows=rows), study.get_scalar("cl", rows=rows)
-    sweep_id = study.describe()["file_id"]
+    good = study.values("status") == "converged"
+    alpha, cl = study.values("alpha", rows=good), study.values("cl", rows=good)
+    sweep_id = study.describe().file_id
 
 with gamut.create_model("lift_model.gamut", writer="example fit", trained_on=[sweep_id],
-                         parameters={"alpha": {"units": "degree", "lower": 0.0, "upper": 10.0}},
-                         scalars={"cl": {"units": "1", "model": "fit", "output": "cl"}}) as model:
+                        parameters={"alpha": {"units": "degree", "role": "condition", "lower": 0.0, "upper": 10.0}},
+                        scalars={"cl": {"units": "1", "model": "fit", "output": "cl"}}) as model:
     model.add_model("fit", Polynomial(np.polyfit(alpha, cl, 2)), inputs=["alpha"])
 
 with gamut.evaluate("lift_model.gamut", {"alpha": [2.2, 7.9]}, path="lift_answer.gamut") as answer:
-    lift = answer.get_scalar("cl")
+    lift = answer.values("cl")
 print("the model's lift at 2.2 and 7.9 degrees:", " ".join(f"{v:.2f}" for v in lift))
 print("the answer is a valid study file:", "yes" if gamut.validate("lift_answer.gamut").ok else "no")
 ```
@@ -49,20 +58,20 @@ print("the answer is a valid study file:", "yes" if gamut.validate("lift_answer.
 gamut.registerModelType('Polynomial');
 
 study = gamut.open('training_sweep.gamut');
-rows = study.select('status == converged');
-alpha = study.getParameter('alpha', 'rows', rows);
-cl = study.getScalar('cl', 'rows', rows);
-sweepId = study.describe().file_id;
+good = study.values('status') == "converged";
+alpha = study.values('alpha', rows=good);
+cl = study.values('cl', rows=good);
+sweepId = study.describe().fileId;
 study.close();
 
 model = gamut.createModel('lift_model.gamut', 'writer', 'example fit', 'trainedOn', {sweepId}, ...
-    'parameters', struct('alpha', struct('units', 'degree', 'lower', 0, 'upper', 10)), ...
+    'parameters', struct('alpha', struct('units', 'degree', 'role', 'condition', 'lower', 0, 'upper', 10)), ...
     'scalars', struct('cl', struct('units', '1', 'model', 'fit', 'output', 'cl')));
 model.addModel('fit', Polynomial(polyfit(alpha, cl, 2)), {'alpha'});
 model.close();
 
 answer = gamut.evaluate('lift_model.gamut', struct('alpha', [2.2; 7.9]), 'path', 'lift_answer.gamut');
-lift = answer.getScalar('cl');
+lift = answer.values('cl');
 answer.close();
 fprintf('the model''s lift at 2.2 and 7.9 degrees: %s\n', strjoin(compose('%.2f', lift), ' '));
 found = gamut.validate('lift_answer.gamut');
@@ -90,7 +99,9 @@ the answer is a valid study file: yes
   output, `cl`. `trained_on` records the `file_id` of each study the model
   was fitted on.
 - `add_model` (`addModel`) stores the numbers the model's `save` returns,
-  and the inputs it reads.
+  and the inputs it reads. `gamut info`, `print` and `names("inputs")` list them in that order,
+  which matters where a tool takes them as one array. In a file with several models it is the order of the
+  first, and `gamut info` and `print` show each model's own where they differ.
 - `evaluate` takes the inputs, a value per row, and returns the answer, a
   data file open to read. Without `path` it is a temporary file, removed
   when closed; with one, it stays. It records the model file it came from
@@ -106,11 +117,12 @@ of the model's software installed:
 
 ```console
 $ gamut info lift_model.gamut
-lift_model.gamut: model file
-  parameters  alpha [degree] 0 to 10
-  results     cl [1]
+Model 'lift_model.gamut' (gamut/1)
+  rows        none; evaluate computes the results for the inputs given
+  inputs      alpha  degree  one per row, condition from 0 to 10
+  results     cl     1       one per row
   model       fit: example.polynomial reading alpha
-  trained on  ...
+  trained on...
   file        ... kB
 ```
 
@@ -126,7 +138,7 @@ by row, which inputs lie outside and how far:
 
 ```python
 with gamut.evaluate("lift_model.gamut", {"alpha": [5.0, 12.0]}) as answer:
-    lift, outside = answer.get_scalar("cl"), answer.outside("alpha")
+    lift, outside = answer.values("cl"), answer.outside("alpha")
 print("the model's lift at 5 and 12 degrees:", " ".join(f"{v:.2f}" for v in lift))
 print("degrees outside the fitted range:", " ".join(f"{v:g}" for v in outside))
 ```
@@ -137,7 +149,7 @@ print("degrees outside the fitted range:", " ".join(f"{v:g}" for v in outside))
 
 ```matlab
 answer = gamut.evaluate('lift_model.gamut', struct('alpha', [5; 12]));
-lift = answer.getScalar('cl');
+lift = answer.values('cl');
 outside = answer.outside('alpha');
 answer.close();
 fprintf('the model''s lift at 5 and 12 degrees: %s\n', strjoin(compose('%.2f', lift), ' '));
@@ -156,9 +168,9 @@ degrees outside the fitted range: 0 2
 `outside(name)` gives a number per row, in the parameter's units: 0
 inside the bounds or on one, the distance below the lower bound as a
 negative number, above the upper as a positive one. For a model of
-several inputs, ask it of each of `answer.names("parameters")`. It reads
-any data file whose parameters have bounds, which `gamut validate` checks
-the same way (W4), and refuses a parameter with none rather than call it
+several inputs, ask it of each of `answer.names("inputs")`. It reads
+any `gamut/1` study whose inputs have bounds, which `gamut validate` checks
+the same way (W4), and refuses an input with none rather than call it
 inside.
 
 ## A model type of your own
@@ -305,7 +317,7 @@ same coefficients and supplies its own implementation of `example.polynomial`.
 
 ```julia
 answer = GamutFile.evaluate("lift_model.gamut", Dict("alpha" => [2.2, 7.9]))
-lift = GamutFile.get_scalar(answer, "cl")
+lift = GamutFile.values(answer, "cl")
 close(answer)
 ```
 
@@ -316,7 +328,7 @@ close(answer)
 ```rust
 let (answer, _) =
     gamut::evaluate("lift_model.gamut", &[("alpha", vec![2.2, 7.9].into())], "rust_answer.gamut", polynomial)?;
-let lift = answer.get_scalar("cl", ..)?;
+let lift = OpenStudy::of_file(&answer)?.values::<f64>("cl", ..)?.values;
 println!("the model's lift at 2.2 and 7.9 degrees:{}",
          lift.iter().map(|v| format!(" {v:.2}")).collect::<String>());
 ```
@@ -356,14 +368,14 @@ passes all four values through and checks each against the bounds.
 
 ```python
 with gamut.create_model("heating_model.gamut", writer="example fit",
-                         arrays={"wall_t": {"units": "K", "length": 4, "role": "condition",
-                                            "lower": 300.0, "upper": 620.0}},
-                         scalars={"q": {"units": "kW m-2", "model": "fit", "output": "q"}}) as model:
+                        arrays={"wall_t": {"units": "K", "length": 4, "role": "condition",
+                                           "lower": 300.0, "upper": 620.0}},
+                        scalars={"q": {"units": "kW m-2", "model": "fit", "output": "q"}}) as model:
     model.add_model("fit", Polynomial([-0.03, 52]), inputs=["wall_t"])
 
 profiles = [[320.0, 350.0, 390.0, 430.0], [480.0, 530.0, 600.0, 640.0]]
 with gamut.evaluate("heating_model.gamut", {"wall_t": profiles}) as answer:
-    q, outside = answer.get_scalar("q"), answer.outside("wall_t")
+    q, outside = answer.values("q"), answer.outside("wall_t")
 print("heat flux for two walls:", " ".join(f"{v:g}" for v in q), "kW m-2")
 print("kelvin outside the fitted range, second wall:", " ".join(f"{v:g}" for v in outside[1]))
 ```
@@ -382,7 +394,7 @@ model.close();
 
 profiles = [320 350 390 430; 480 530 600 640];
 answer = gamut.evaluate('heating_model.gamut', struct('wall_t', profiles));
-q = answer.getScalar('q');
+q = answer.values('q');
 outside = answer.outside('wall_t');
 answer.close();
 fprintf('heat flux for two walls: %s kW m-2\n', strjoin(compose('%g', q), ' '));
@@ -403,11 +415,12 @@ inside every bound and still be unlike any profile used for fitting.
 
 ```console
 $ gamut info heating_model.gamut
-heating_model.gamut: model file
-  arrays      wall_t [K] (4 values) 300 to 620
-  results     q [kW m-2]
-  model       fit: example.polynomial reading wall_t
-  file        ... kB
+Model 'heating_model.gamut' (gamut/1)
+  rows      none; evaluate computes the results for the inputs given
+  inputs    wall_t  K       4 per row, condition from 300 to 620
+  results   q       kW m-2  one per row
+  model     fit: example.polynomial reading wall_t
+  file      ... kB
 ```
 
 ## Existing nearest-run files
@@ -421,6 +434,8 @@ The former `Nearest` classes and automatic evaluation have been removed.
 
 ## Notes
 
+- A model kept as a `gamut/1` file, as on this page, has no [frames](13-frames.md). A
+  [`gamut/2` model](exchange.md#ask-a-model-for-a-prediction) has them.
 - `save` may return nested dictionaries of numbers, text, booleans,
   `None`, lists of numbers, of booleans or of text, and NumPy arrays of booleans,
   int32, int64 or float64 (in MATLAB, a struct of the same). Anything

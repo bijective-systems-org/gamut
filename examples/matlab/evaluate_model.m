@@ -5,7 +5,7 @@
 
 gamut.registerModelType('Polynomial');
 answer = gamut.evaluate('lift_model.gamut', struct('alpha', [2.2; 7.9]));
-lift = answer.getScalar('cl');
+lift = answer.values('cl');
 answer.close();
 fprintf('the model''s lift at 2.2 and 7.9 degrees: %s\n', strjoin(compose('%.2f', lift), ' '));
 

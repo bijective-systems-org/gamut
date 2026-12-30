@@ -13,6 +13,7 @@
 #include "capi_common.hpp"
 #include "contract.hpp"
 #include "exchange_capi.hpp"
+#include "notice.hpp"
 #include "publish.hpp"
 #include "request.hpp"
 
@@ -37,6 +38,7 @@ struct gamut_exchange_contract {
       : operations(std::move(c.operations)), ports(operations.size()) {
     layout.study = std::move(c.layout);
     layout.opened = true;
+    layout.of_contract = &spec;
     auto& m = layout.study.metadata;
     id = std::move(*m.file_id);
     for (auto& entry : operations) {
@@ -101,6 +103,7 @@ struct gamut_exchange_request {
   const ex::Request request;
   gamut_exchange inputs;
   std::vector<std::vector<gamut_exchange_dimension>> dims;
+  ex::Metadata words;   // what the application says of the prediction
   std::vector<gamut_exchange_answer> answers;
   gamut_exchange_request_info view{};
 };
@@ -117,16 +120,30 @@ using namespace gamut_core::exchange::capi;
 
 ex::Contract contract_in(const gamut_exchange_contract_spec& spec) {
   const auto& layout = study_of(spec.layout);
-  const auto& m = layout.metadata;
-  need(!m.file_id && !m.revision && !m.parent_revision,
-       "the layout already has an identity; give the model identity separately");
   need(spec.has_parent == 0 || spec.has_parent == 1, "has_parent must be 0 or 1");
-  const auto count = count_in(spec.n_operations, ex::kMaxOperations, "operations");
+  const auto count = count_in(spec.n_operations, limit(layout, ex::kMaxOperations), "operations");
   need(count == 0 || spec.operations != nullptr, "operations is NULL");
 
   ex::Contract c;
   c.layout = layout;
   auto& meta = c.layout.metadata;
+  // A layout read from a file is not that file: the model has its own identity.
+  meta.file_id.reset();
+  meta.parent_revision.reset();
+  // Only the contract published again as it is stays that version, with what
+  // it says of its past.
+  if (spec.layout->of_contract != &spec) {
+    meta.version_id.reset();
+    meta.created.reset();
+    meta.ancestors.clear();
+    meta.ancestor_rows.clear();
+    meta.added.clear();
+    if (spec.layout->opened) {
+      meta.trained_on.clear();
+      meta.derived_from.clear();
+    }
+  }
+  meta.computed_from.reset();
   if (spec.file_id) meta.file_id = text_in(spec.file_id, kMaxInputBytes, "file_id");
   meta.revision = spec.revision;
   if (spec.has_parent) meta.parent_revision = spec.parent_revision;
@@ -170,8 +187,9 @@ const ex::Request& request_of(const gamut_exchange_request* r) {
 
 // The caller's answers, borrowed: each count is checked against its limit
 // before the array it describes is read, and no value is read here.
-std::vector<ex::Answer> answers_in(const gamut_exchange_answer* answers, int64_t n) {
-  const std::size_t count = count_in(n, ex::kMaxQuantities, "answers");
+std::vector<ex::Answer> answers_in(const gamut_exchange_answer* answers, int64_t n,
+                                   const ex::Study& inputs) {
+  const std::size_t count = count_in(n, limit(inputs, ex::kMaxQuantities), "answers");
   need(count == 0 || answers != nullptr, "the pointer to the answers is NULL");
   std::vector<ex::Answer> out(count);
   for (std::size_t k = 0; k < count; ++k) {
@@ -185,10 +203,10 @@ std::vector<ex::Answer> answers_in(const gamut_exchange_answer* answers, int64_t
     for (std::size_t d = 0; d < rank; ++d) {
       const gamut_exchange_dimension& dim = a.dimensions[d];
       x.dims.push_back({role_in(dim.role), text_in(dim.name, kMaxInputBytes, "the dimension"),
-                        count_in(dim.extent, ex::kMaxValues, "positions of a dimension")});
+                        count_in(dim.extent, limit(inputs, ex::kMaxValues), "positions of a dimension")});
     }
-    x.entities = {a.entities, count_in(a.n_entities, ex::kMaxSites, "site or cell IDs")};
-    const std::size_t nv = count_in(a.n_values, ex::kMaxValues, "values");
+    x.entities = {a.entities, count_in(a.n_entities, limit(inputs, ex::kMaxSites), "site or cell IDs")};
+    const std::size_t nv = count_in(a.n_values, limit(inputs, ex::kMaxValues), "values");
     switch (quantity_dtype_in(a.dtype)) {
       case DType::Float32:
         x.values = ex::Borrowed<float>{static_cast<const float*>(a.values), nv};
@@ -222,13 +240,22 @@ extern "C" {
 
 int gamut_exchange_create_contract(const gamut_exchange_contract_spec* spec, const char* path,
                                    gamut_error* err) {
+  return gamut_exchange_create_contract_with(spec, path, nullptr, err);
+}
+
+int gamut_exchange_create_contract_with(const gamut_exchange_contract_spec* spec, const char* path,
+                                        const gamut_exchange_options* options, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
     need(spec != nullptr, "the contract description is NULL");
     const auto target = text_in(path, kMaxPathBytes, "the path");
     need(!target.empty(), "the path is empty");
-    ex::publish_contract(contract_in(*spec), target, message_of(err), message_size(err));
+    const ex::Contract made = contract_in(*spec);
+    const ex::WriteOptions how = write_options(options);
+    ex::publish_contract(made, target, message_of(err), message_size(err), how);
+    tell_left_out(target, made.layout, how.version, true);
     return 0;
   } catch (...) {
     return fail(err);
@@ -236,12 +263,22 @@ int gamut_exchange_create_contract(const gamut_exchange_contract_spec* spec, con
 }
 
 int gamut_exchange_open_contract(const char* path, gamut_exchange_contract** out, gamut_error* err) {
+  return gamut_exchange_open_contract_with(path, nullptr, out, err);
+}
+
+int gamut_exchange_open_contract_with(const char* path, const gamut_exchange_options* options,
+                                      gamut_exchange_contract** out, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
     need(out != nullptr, "out is NULL");
     *out = nullptr;
-    auto model = ex::read_contract(text_in(path, kMaxPathBytes, "the path"));
+    const std::string from = text_in(path, kMaxPathBytes, "the path");
+    auto model = ex::read_contract(from, read_options(options));
+    const ex::Metadata& m = model.layout.metadata;
+    gamut_core::internal::marking_opened(m.marking.value_or(""), m.file_id.value_or(""), from);
+    if (auto issue = ex::repeated_statistic(model.layout)) gamut_core::internal::tell(from, issue->what());
     *out = new gamut_exchange_contract(std::move(model));
     return 0;
   } catch (...) {
@@ -267,16 +304,45 @@ int gamut_exchange_prepare_request(const gamut_exchange_contract* c, const gamut
                                    const int64_t* rows, int64_t n_rows, const char* result_id,
                                    int64_t result_revision, gamut_exchange_request** out,
                                    gamut_error* err) {
+  return gamut_exchange_prepare_request_with(c, query, rows, n_rows, result_id, result_revision,
+                                             nullptr, out, err);
+}
+
+int gamut_exchange_prepare_request_with(const gamut_exchange_contract* c,
+                                        const gamut_exchange* query, const int64_t* rows,
+                                        int64_t n_rows, const char* result_id,
+                                        int64_t result_revision,
+                                        const gamut_exchange_options* options,
+                                        gamut_exchange_request** out, gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
+    const Lock lock(hdf5_mutex());
     clear(err);
     need(out != nullptr, "out is NULL");
     *out = nullptr;
     const ex::ContractView model = contract_of(c);
-    const ex::Study& q = study_of(query);
-    const std::vector<int64_t> ids = array_in(rows, n_rows, ex::kMaxRows, "row IDs");
-    *out = new gamut_exchange_request(
-        ex::Request(model, q, ids, text_in(result_id, kMaxInputBytes, "the result_id"),
-                    result_revision));
+    const ex::Study q = saved_study(query);
+    const std::vector<int64_t> ids = rows_in(q, rows, n_rows, "P3");
+    ex::Request::Differing how;
+    if (options != nullptr) {
+      need(!options->stated.fill_missing_results, "fill_missing_results is for append and create_revision");
+      how.use_model_constants = options->use_model_constants;
+      how.strict = options->strict;
+      how.marking = options->stated.marking;
+    }
+    const std::string id = text_in(result_id, kMaxInputBytes, "the result_id");
+    auto made = std::make_unique<gamut_exchange_request>(
+        ex::Request(model, q, ids, id, result_revision, how));
+    // Seen without asking for the remarks, as a marking is.
+    const std::vector<std::string>& remarks = made->request.remarks();
+    const std::size_t told = made->request.told(), most = 8;
+    if (told != 0) {
+      std::string text = "the request \"" + id + "\" to the model \"" + model.model_id + "\"";
+      for (std::size_t k = 0; k < std::min(told, most); ++k) text += "\n  " + remarks[k];
+      if (told > most) text += "\n  and " + std::to_string(told - most) + " more remarks";
+      gamut_core::internal::tell(q.metadata.file_id.value_or(""), text);
+    }
+    *out = made.release();
     return 0;
   } catch (...) {
     return fail(err);
@@ -295,18 +361,80 @@ int gamut_exchange_request_view(const gamut_exchange_request* r,
   }
 }
 
+const char* gamut_exchange_request_remark(const gamut_exchange_request* r, int64_t k) {
+  if (r == nullptr || k < 0) return nullptr;
+  const std::vector<std::string>& remarks = r->request.remarks();
+  const auto at = static_cast<std::uint64_t>(k);
+  return at < remarks.size() ? remarks[at].c_str() : nullptr;
+}
+
+int gamut_exchange_request_set_text(gamut_exchange_request* r, const char* key, const char* value,
+                                    gamut_error* err) {
+  try {
+    clear(err);
+    need(r != nullptr, "the request is NULL");
+    const std::string given = text_in(key, ex::kMaxNameBytes, "the key");
+    need(given == "title" || given == "license" || given == "source" || given == "references" ||
+             given == "note",
+         "a prediction has the texts title, license, source, references and note, and not " + given +
+             "; its identity and marking are the request's");
+    ex::Metadata next = r->words;
+    std::optional<std::string> text;
+    if (value != nullptr) text = text_in(value, kMaxInputBytes, "the value");
+    *ex::capi::text_slot(next, given) = std::move(text);
+    ex::check_metadata(next);
+    r->words = std::move(next);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
+int gamut_exchange_request_set_notes(gamut_exchange_request* r, const gamut_exchange_note* notes,
+                                     int64_t count, gamut_error* err) {
+  try {
+    clear(err);
+    need(r != nullptr, "the request is NULL");
+    r->words.keyed_notes = notes_in(notes, count, ex::kLatest);
+    return 0;
+  } catch (...) {
+    return fail(err);
+  }
+}
+
 int gamut_exchange_publish_prediction(const gamut_exchange_request* r, const int64_t* rows,
                                       int64_t n_rows, const gamut_exchange_answer* answers,
                                       int64_t n_answers, const char* path, gamut_error* err) {
+  return gamut_exchange_publish_prediction_with(r, rows, n_rows, answers, n_answers, path, nullptr,
+                                                err);
+}
+
+int gamut_exchange_publish_prediction_with(const gamut_exchange_request* r, const int64_t* rows,
+                                           int64_t n_rows, const gamut_exchange_answer* answers,
+                                           int64_t n_answers, const char* path,
+                                           const gamut_exchange_options* options,
+                                           gamut_error* err) {
+  const gamut_core::internal::DeliverNotices notices;
   try {
     const Lock lock(hdf5_mutex());
     clear(err);
     const std::string target = text_in(path, kMaxPathBytes, "the path");
     need(!target.empty(), "the path is empty");
     const ex::Request& request = request_of(r);
-    const std::size_t nr = count_in(n_rows, ex::kMaxRows, "row IDs");
-    const ex::Study result = request.answered({rows, nr}, answers_in(answers, n_answers));
-    ex::publish_study(result, target, message_of(err), message_size(err));
+    const std::size_t nr = count_in(n_rows, limit(request.inputs(), ex::kMaxRows), "row IDs");
+    ex::Study result = request.answered({rows, nr}, answers_in(answers, n_answers, request.inputs()));
+    const std::string other = request.other_meaning(result);
+    ex::Metadata& m = result.metadata;
+    m.title = r->words.title;
+    m.license = r->words.license;
+    m.source = r->words.source;
+    m.references = r->words.references;
+    m.note = r->words.note;
+    m.keyed_notes = r->words.keyed_notes;
+    const ex::WriteOptions how = write_options(options);
+    ex::publish_study(result, target, message_of(err), message_size(err), how);
+    tell_left_out(target, result, how.version);
+    if (!other.empty()) gamut_core::internal::tell(target, other);
     return 0;
   } catch (...) {
     return fail(err);

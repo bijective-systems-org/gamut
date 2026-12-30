@@ -1,36 +1,52 @@
 """gamut: one file for a parametric simulation study and the models fitted to it.
 
-A study is a table of runs. Each run has inputs (parameters), names
-(labels, such as whether it converged) and results (scalars, and fields
-on a mesh), all with units. The whole pattern:
+A study is a table of runs. Each run has inputs, labels (such as whether it
+converged) and results, one number or a value at every node or cell of a mesh,
+all with units. The whole pattern:
+
+    import math
 
     import gamut
 
-    with gamut.create("polar.gamut", writer="my sweep",
-                      parameters={"alpha": {"units": "degree", "role": "condition"}},
+    with gamut.create("sweep.gamut", source="my sweep",
+                      inputs={"alpha": {"units": "degree", "role": "condition"}},
                       labels={"status": {"role": "status", "categories": ["converged", "failed"]}},
-                      scalars={"cl": "1"}) as study:
-        for alpha, cl in ((0.0, 0.01), (2.0, 0.23), (4.0, 0.45)):
-            study.add_run({"alpha": alpha, "status": "converged", "cl": cl})
+                      results={"cl": "1", "pressure": {"units": "Pa", "at": "cell"}},
+                      meshes={"mesh": "m"}) as study:
+        wing = gamut.Mesh([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],   # points
+                          ([5, 5], [0, 3, 6], [0, 1, 2, 0, 2, 3]))            # two triangles
+        study.add_run({"alpha": 0.0, "status": "converged", "cl": 0.01, "pressure": [10.0, 12.0]}, mesh=wing)
+        study.add_run({"alpha": 2.0, "status": "converged", "cl": 0.23, "pressure": [11.0, 15.0]}, mesh=wing)
+        study.add_run({"alpha": 4.0, "status": "failed", "cl": math.nan, "pressure": [math.nan] * 2})
 
-    with gamut.open("polar.gamut") as study:
-        rows = study.select("alpha > 1 and status == converged")   # positions, from 0
-        print(study.get_scalar("cl", rows=rows))
+    with gamut.open("sweep.gamut") as study:
+        print(study)                                          # what it holds, with units
+        alpha, cl = study.values("alpha"), study.values("cl")
+        good = study.values("status") == "converged"          # true or false for each run
+        print(alpha[good], cl[good])
+        print(study.values("pressure", rows=good).shape)      # runs x cells
+        mesh = study.mesh(row=1)                              # the mesh of the second run
+        print(mesh.points.shape, mesh.cell_data["pressure"])  # mesh.to_pyvista() with PyVista
 
-    print(gamut.validate("polar.gamut").ok)
+    print(gamut.validate("sweep.gamut").ok)
 
-Meshes and fields, families of shapes, time series, uncertainty and fitted
-models build on the same calls; the documentation has an example of each,
-in Python, MATLAB, Julia and C++: https://bijective-systems-org.github.io/gamut/
+A run brings its mesh as a gamut.Mesh or a PyVista mesh, with the fields on it.
+Families of shapes, time series, uncertainty and fitted models build on the same
+calls; the documentation has an example of each, in Python, MATLAB, Julia, C++ and
+Rust: https://bijective-systems-org.github.io/gamut/
 
-These calls write gamut/1 (FORMAT). gamut.exchange reads and writes
-gamut/2: coupled studies, model contracts and predictions.
+These calls write gamut/2 by default. Use format="gamut/1" for an older reader.
+The earlier calls still write gamut/1 (FORMAT). gamut.exchange has what
+only gamut/2 has: models that take and give fields, predictions and revisions.
 
 Every call goes to the shared core (a C library); this package is its
 Python face, with NumPy as its one dependency.
 """
 
 from ._lib import GamutError, format_string as _format, path as _path, version as _version
+from ._mesh import Mesh
+from ._new import NewStudy
+from ._open import OpenStudy
 from ._study import Study, create, open
 from ._validate import Finding, Report, validate
 from ._models import create_model, evaluate, register_model_type
@@ -49,6 +65,6 @@ def library_path() -> str:
     return _path
 
 
-__all__ = ["FORMAT", "Finding", "GamutError", "Report", "Study", "append", "create",
+__all__ = ["FORMAT", "Finding", "GamutError", "Mesh", "NewStudy", "OpenStudy", "Report", "Study", "append", "create",
            "create_model", "evaluate", "extract", "library_path", "open", "register_model_type",
            "set_marking_notice", "validate", "write_copy"]
