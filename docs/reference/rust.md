@@ -48,7 +48,8 @@ The module `gamut::study` reads and writes studies of both formats.
 | `study.values("p", rows=1, nodes=[0, 4])` | `study.values::<f64>("p", row(1).nodes(&[0, 4]))?` |
 | `study.values("status")` | `study.values::<String>("status", ..)?` |
 | `study.reasons("cl")` | `study.reasons("cl", ..)?`: a `Reason` for each value, whose `word()` is the text |
-| `study.reasons("wing")`, one reason per row for a changing mesh. For positions stored as fields, give the vector name for one reason per coordinate | `study.reasons("wing", ..)?` |
+| `study.reasons("wing")`, one reason per row for a changing mesh | `study.reasons("wing", ..)?` |
+| `study.reasons("position")`, one per coordinate for [positions stored as fields](../guide/03-geometry-families.md#when-a-design-has-no-mesh) in the vector `position` | `study.reasons("position", ..)?` |
 | `study.mesh("wing", row=1)` | `study.mesh("wing", row(1))?`, or `""` for the one mesh of a study |
 | `gamut.Mesh(points, cells)` | `Mesh { points, dimensions, celltypes, cell_offsets, cell_connectivity, ..Default::default() }` |
 | `mesh.frame`, `mesh.coordinates` | the same; a vector on a mesh from a study has its own, `mesh.point_data["v"].frame` and `.directions` |
