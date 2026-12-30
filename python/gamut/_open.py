@@ -85,6 +85,7 @@ def _positions(given: Any, n: int, what: str) -> tuple[np.ndarray | None, bool]:
         if (start, step) == (0, 1) and stop >= n:
             return None, False
         return np.arange(start, stop, step, dtype=np.int64), False
+    _lib.refuse_masked(given, what, required=True)
     asked = np.asarray(given)
     if asked.dtype == np.bool_:
         if asked.shape != (n,):

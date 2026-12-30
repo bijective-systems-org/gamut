@@ -293,6 +293,43 @@ def test_what_a_format_has_no_place_for_is_refused(tmp_path):
     refused("row_id", new(path, "gamut/1").add_run, {"angle": 1.0, "cl": 1.0}, mesh=solved(1.0), row_id=7)
 
 
+@pytest.mark.parametrize("pair", [[np.uint64(2**53 + 1), np.int64(7)], (2**53 + 1, 7.0),
+                                  [np.array(2**53 + 1), np.float32(7)]])
+def test_id_lists_keep_each_integer_before_numpy_chooses_a_common_type(tmp_path, pair):
+    # If the first ID rounds down, it selects a different, valid measurement.
+    path = tmp_path / "measurements"
+    with gamut.create(path, row_ids=[2**53, *pair]) as s:
+        s.add_quantity("pressure", "Pa", [10.0, 20.0, 30.0])
+    with gamut.open(path) as s:
+        assert s.row_ids.tolist() == [2**53, 2**53 + 1, 7]
+        assert s.values("pressure", row_ids=pair).tolist() == [20.0, 30.0]
+    assert gamut.Mesh(np.zeros((2, 2)), point_ids=pair).point_ids.tolist() == [2**53 + 1, 7]
+
+
+def test_a_number_cannot_turn_a_boolean_into_an_id(tmp_path):
+    for given in ([True, 7], (np.bool_(False), 7.0)):
+        refused("row_ids", gamut.create, tmp_path / "study", row_ids=given)
+
+
+@pytest.mark.parametrize("reasons", [["", "not applicable"], [0, 5]])
+def test_a_mask_cannot_hide_a_missing_value_reason(tmp_path, reasons):
+    with gamut.create(tmp_path / "study", n_rows=2) as s:
+        values = [1.0, NAN]
+        refused("masked", s.add_quantity, "x", "1", values, reasons=np.ma.array(reasons, mask=[False, True]))
+        s.add_quantity("x", "1", values, reasons=np.ma.array(reasons))
+    with gamut.open(tmp_path / "study") as s:
+        assert s.reasons("x").tolist() == ["", "not applicable"]
+
+
+@pytest.mark.parametrize("rows", [[True, True], [0, 1]])
+def test_a_mask_cannot_choose_rows(tmp_path, rows):
+    with gamut.create(tmp_path / "study", n_rows=2) as s:
+        s.add_quantity("x", "1", [1.0, 2.0])
+    with gamut.open(tmp_path / "study") as s:
+        refused("masked", s.values, "x", rows=np.ma.array(rows, mask=[False, True]))
+        assert s.values("x", rows=np.ma.array(rows)).tolist() == [1.0, 2.0]
+
+
 def test_rows_are_positions_and_row_ids_are_numbers(tmp_path):
     path = tmp_path / "s.gamut"
     with new(path, "gamut/2", varies="points") as study:

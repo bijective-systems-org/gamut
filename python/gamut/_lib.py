@@ -348,11 +348,13 @@ def file_path(path: Any) -> bytes:
     return b(os.fspath(path))
 
 
-def refuse_masked(values: Any, what: str) -> None:
+def refuse_masked(values: Any, what: str, *, required: bool = False) -> None:
     """NumPy drops a mask on conversion, and the fill value under it would be
     stored as data."""
     if isinstance(values, np.ma.MaskedArray):
         n = int(np.ma.count_masked(values))
+        if n and required:
+            raise GamutError("E5", f"{what}: {n} of {values.size} entries are masked; give every entry", what)
         if n:
             raise GamutError("E5", f"{what}: {n} of {values.size} values are masked; give a missing "
                                    "result as NaN (values.astype(float).filled(np.nan)). "
@@ -360,8 +362,8 @@ def refuse_masked(values: Any, what: str) -> None:
     elif isinstance(values, (list, tuple)):
         for v in values:
             # NumPy reads the constant `masked`, one missing value of a list, as NaN.
-            if isinstance(v, (np.ma.MaskedArray, list, tuple)) and v is not np.ma.masked:
-                refuse_masked(v, what)
+            if isinstance(v, (np.ma.MaskedArray, list, tuple)) and (required or v is not np.ma.masked):
+                refuse_masked(v, what, required=required)
 
 
 def real(value: Any, what: str) -> Any:
@@ -488,12 +490,14 @@ def int64_exactly(values: Any, what: str) -> np.ndarray:
     """Values as int64 when each is a whole number within its range, compared
     exactly; a cast would round a fraction or wrap a large unsigned value
     without a word."""
-    refuse_masked(values, what)
-    arr = np.asarray(values)
+    refuse_masked(values, what, required=True)
+    # A common dtype can change an ID before we check it. Even int64 and
+    # uint64 together promote to float64. Keep list elements as supplied.
+    arr = np.asarray(values, dtype=object if isinstance(values, (list, tuple)) else None)
     if arr.dtype.kind == "i" or (arr.dtype.kind == "u" and arr.dtype.itemsize < 8):
         return arr.astype(np.int64)
     if arr.dtype.kind == "u":                     # 64-bit unsigned, in either byte order
-        if arr.size and arr.max() > np.iinfo(np.int64).max:
+        if arr.size and int(arr.max()) > np.iinfo(np.int64).max:
             raise GamutError("E4", f"{what}: {arr.max()} is above int64's range")
         return arr.astype(np.int64)
     if arr.dtype.kind == "b":
@@ -510,11 +514,18 @@ def int64_exactly(values: Any, what: str) -> np.ndarray:
         return arr.astype(np.int64)
     out = np.empty(arr.shape, dtype=np.int64)
     flat = out.reshape(-1)
-    for k, v in enumerate(arr.reshape(-1).tolist()):
-        if isinstance(v, (str, bytes, bool)):     # Fraction would parse "1e3"
+    for k, v in enumerate(arr.flat):
+        if isinstance(v, np.ndarray) and v.ndim == 0:
+            v = v[()]
+        if isinstance(v, (str, bytes, bool, np.bool_, np.timedelta64)):
             raise GamutError("E4", f"{what} is int64 and takes numbers; {v!r} is not one")
+        if isinstance(v, (int, np.integer)):
+            if not -2**63 <= int(v) < 2**63:
+                raise GamutError("E4", f"{what}: {v} is outside int64's range")
+            flat[k] = int(v)
+            continue
         try:
-            exact = Fraction(v)                   # ints, floats and Decimals exactly
+            exact = Fraction(*v.as_integer_ratio()) if isinstance(v, np.floating) else Fraction(v)
         except (TypeError, ValueError, OverflowError):
             raise GamutError("E4", f"{what} is int64 and takes whole numbers; {v!r} is not one") from None
         if exact.denominator != 1 or not -2**63 <= exact.numerator < 2**63:

@@ -179,6 +179,7 @@ def _mesh(given: Any, what: str) -> Mesh | str:
 
 def _reasons(name: str, given: Any) -> np.ndarray:
     """Why each value is missing, in words or codes, as codes."""
+    _lib.refuse_masked(given, f"{name} reasons", required=True)
     words = np.asarray(given)
     if words.dtype.kind == "O" and any(not isinstance(w, str) for w in words.flat):
         raise GamutError("", f"{name}: a reason is text, \"\" where there is a value")
